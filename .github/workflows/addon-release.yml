@@ -38,3 +38,120 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 dist/SHA256SUMS --title "Addon ${GITHUB_REF_NAME#addon-v}" --notes "SHA-256 is in SHA256SUMS. Verify provenance with: gh attestation verify <zip> --repo ${{ github.repository }}"
+
+  # Uploads the zip the release above carries (the same file, checked against its .sha256) to CurseForge project 1842680.
+  # CurseForge's own packager is off, so this is the only way a build gets there. It's a job of its own so a CurseForge
+  # failure leaves the GitHub release alone and "Re-run failed jobs" retries just the upload. The game version is looked
+  # up from the zip's `## Interface` line on every run, never hard-coded. Without the CURSEFORGE_API_TOKEN secret (forks,
+  # dry runs) it skips with a notice. The token goes only to the upload step, in its environment, and is never printed.
+  curseforge:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      HAS_CF_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN != '' }}
+    steps:
+      - name: No CurseForge token
+        if: env.HAS_CF_TOKEN != 'true'
+        run: echo "::notice::CURSEFORGE_API_TOKEN is not set; skipping the CurseForge upload"
+      - uses: actions/checkout@v4
+        if: env.HAS_CF_TOKEN == 'true'
+      - name: Download the release zip
+        if: env.HAS_CF_TOKEN == 'true'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir dist && cd dist
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --pattern '*.zip.sha256'
+          sha256sum -c ./*.zip.sha256
+      - name: Upload to CurseForge
+        if: env.HAS_CF_TOKEN == 'true'
+        env:
+          CF_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+          CF_API: https://wow.curseforge.com/api
+          CF_PROJECT: "1842680"
+        run: |
+          python3 - "${GITHUB_REF_NAME#addon-v}" <<'PY'
+          import glob, json, os, re, sys, urllib.error, urllib.request, uuid, zipfile
+
+          version = sys.argv[1]
+          api, project, token = os.environ["CF_API"], os.environ["CF_PROJECT"], os.environ.get("CF_TOKEN", "")
+          if not token:
+              print("::notice::CURSEFORGE_API_TOKEN is not set; skipping the CurseForge upload")
+              sys.exit(0)
+
+          def fail(msg):
+              print(f"::error::{msg}")
+              sys.exit(1)
+
+          def call(req, timeout):
+              req.add_header("X-Api-Token", token)
+              req.add_header("User-Agent", "addon-release-workflow")
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  fail(f"{req.get_method()} {req.full_url} answered {e.code}: {e.read().decode('utf-8', 'replace')[:2000]}")
+              except (urllib.error.URLError, OSError, ValueError) as e:
+                  fail(f"{req.get_method()} {req.full_url} failed: {e}")
+
+          # The zip and its toc's Interface line (from ADDON_INTERFACE at build time).
+          zips = glob.glob("dist/*.zip")
+          if len(zips) != 1:
+              fail(f"expected one zip in dist/, found {zips}")
+          path = zips[0]
+          with zipfile.ZipFile(path) as z:
+              tocs = [n for n in z.namelist() if n.count("/") == 1 and n.endswith(".toc")]
+              if len(tocs) != 1:
+                  fail(f"expected one toc at the top of the addon folder in {path}, found {tocs}")
+              toc = z.read(tocs[0]).decode("utf-8-sig")
+          m = re.search(r"^## Interface:\s*(.+?)\s*$", toc, re.M)
+          if not m or not re.fullmatch(r"\d+(\s*,\s*\d+)*", m.group(1)):
+              fail(f"{tocs[0]} has no usable '## Interface:' line")
+          interfaces = [int(x) for x in m.group(1).split(",")]
+
+          # This version's CHANGELOG.md section: the lines under '## <version> (...)' up to the next '## '.
+          lines = open("CHANGELOG.md", encoding="utf-8").read().splitlines()
+          start = next((i for i, l in enumerate(lines) if re.match(rf"## {re.escape(version)}(\s|$)", l)), None)
+          if start is None:
+              fail(f"CHANGELOG.md has no '## {version}' section")
+          end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+          notes = "\n".join(lines[start + 1:end]).strip()
+          if not notes:
+              fail(f"the '## {version}' section of CHANGELOG.md is empty")
+
+          # Interface number -> CurseForge game version id: 16001 -> 1.60.1, 11500 -> 1.15.0, 110007 -> 11.0.7.
+          versions = call(urllib.request.Request(f"{api}/game/versions"), 60)
+          if not isinstance(versions, list):
+              fail(f"GET {api}/game/versions did not return a list: {str(versions)[:500]}")
+          ids = []
+          for n in interfaces:
+              want = f"{n // 10000}.{n // 100 % 100}.{n % 100}"
+              hits = [v for v in versions if v.get("name") == want or v.get("slug") == want.replace(".", "-")]
+              if not hits:
+                  major, minor = want.split(".")[:2]
+                  def near(v):
+                      name = str(v.get("name") or "")
+                      return "forever" in name.lower() or "1.60" in name or name.startswith(f"{major}.{minor}") \
+                          or name.startswith(f"{major}.")
+                  print(f"Interface {n} is game version {want}; CurseForge lists no version with that name or slug.")
+                  print("Nearby CurseForge game versions (name, slug, id, type id):")
+                  for v in sorted(filter(near, versions), key=lambda v: str(v.get("name")))[-60:]:
+                      print(f"  {v.get('name')!s:24} {v.get('slug')!s:24} {v.get('id')!s:8} {v.get('gameVersionTypeID')}")
+                  fail(f"no CurseForge game version '{want}' for Interface {n}; not uploading (see the list above)")
+              for v in hits:
+                  print(f"Interface {n} -> {want} -> CurseForge game version id {v['id']} (type {v.get('gameVersionTypeID')})")
+                  ids.append(v["id"])
+
+          metadata = {"changelog": notes, "changelogType": "markdown", "displayName": version,
+                      "releaseType": "release", "gameVersions": sorted(set(ids))}
+          b = uuid.uuid4().hex
+          body = (f'--{b}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n{json.dumps(metadata)}\r\n'
+                  f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="{os.path.basename(path)}"\r\n'
+                  f'Content-Type: application/zip\r\n\r\n').encode() + open(path, "rb").read() + f"\r\n--{b}--\r\n".encode()
+          req = urllib.request.Request(f"{api}/projects/{project}/upload-file", data=body, method="POST",
+                                       headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+          res = call(req, 300)
+          print(f"Uploaded {os.path.basename(path)} to CurseForge project {project} as file {res.get('id') if isinstance(res, dict) else res}")
+          PY
