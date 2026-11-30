@@ -3,6 +3,10 @@
 The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
 source carries it. Pushing the tag publishes the release.
 
+## 0.2.4 (Nov 30, 2026)
+- No changes to the addon itself since 0.2.3. This is the first release also published to CurseForge, uploaded by the
+  release workflow's new curseforge job.
+
 ## 0.2.3 (Nov 21, 2026)
 - Linking takes two steps instead of three (link v2, `contract/SPEC.md` §3.3). With the long 26-character code the site
   will show, `<cmd> link <code>` derives the character's signing secret from the code (HKDF-SHA256, bound to the
