@@ -4,7 +4,7 @@ A guild addon and optional uploader for WoW: Forever. Open source so anyone can 
 ## What's here
 - `addon/`: the in-game addon. Captures the guild bank (every tab you can view, with item icons and gold) when you open it, saves your profession recipes when you open a profession window, links your character to the site, and shares your zone with online guildmates (in game only; `<cmd> location off` to stop).
 - `uploader/`: optional uploader. It reads only the addon's SavedVariables file and posts the signed strings to the site. It never opens, inspects or talks to the game process. Today it's a command-line tool; the desktop app is next.
-- Releases are built by GitHub Actions from tags (`addon-vX.Y.Z`, `uploader-vX.Y.Z`) with a SHA-256 file and a build provenance attestation. Builds are unsigned for now.
+- Releases are built by GitHub Actions from tags (`addon-vX.Y.Z`, `uploader-vX.Y.Z`) with a SHA-256 file and a build provenance attestation. Builds are unsigned for now. Each addon release also uploads that same GitHub-built zip to CurseForge (project 1842680); CurseForge's own packager isn't used.
 
 ## Install the addon
 1. Download the zip from Releases and check it: `sha256sum -c <zip>.sha256` and `gh attestation verify <zip> --repo <owner>/<repo>`.
