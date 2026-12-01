@@ -1,0 +1,29 @@
+{
+  "status": 200,
+  "body": {
+    "results": [
+      {
+        "type": "signup",
+        "ok": false,
+        "error": "refused",
+        "reason": "level"
+      },
+      {
+        "type": "loot",
+        "ok": true,
+        "applied": 2,
+        "entries": [
+          {
+            "k": "fedcba9876543210",
+            "error": "superseded"
+          }
+        ]
+      },
+      {
+        "type": "link",
+        "ok": false,
+        "error": "taken"
+      }
+    ]
+  }
+}

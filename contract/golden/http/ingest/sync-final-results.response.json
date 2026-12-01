@@ -1,0 +1,22 @@
+{
+  "status": 200,
+  "body": {
+    "results": [
+      {
+        "type": "signup",
+        "ok": false,
+        "error": "superseded"
+      },
+      {
+        "type": "loot",
+        "ok": false,
+        "error": "no_event"
+      },
+      {
+        "type": "link",
+        "ok": false,
+        "error": "rate_limited"
+      }
+    ]
+  }
+}

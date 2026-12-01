@@ -7,29 +7,53 @@
       1,
       2
     ],
+    "loot": [
+      1
+    ],
     "ranks": [
       1
     ],
     "recipes": [
       1
+    ],
+    "signup": [
+      2
     ]
   },
   "uploaderProtocol": 1,
   "generators": {
     "strings/": "python tests/run.py --write-golden",
     "http/*.request.json": "WRITE_GOLDEN=1 cargo test -p guild-uploader-core golden",
-    "http/*.response.json": "written by hand from contract/SPEC.md section 4.2; checked by the site"
+    "http/*.response.json": "written by hand from contract/SPEC.md section 4.2; checked by the site",
+    "strings/signup.v2.*, strings/loot.v1.*, feed/feed.v1.*.json, feed/feed.v1.msg.txt, feed/feed.v1.pub.hex": "made by the site (npm run gen:addon-sync-golden), copied unchanged",
+    "feed/feed.v1.lua": "tests/golden.py feed_lua (the uploader's Feed.lua rules), checked by the cargo golden test"
   },
   "pending": [
-    "link-ok, signup, attendance, kills, signups strings: produced or read only by the site; added by a site PR",
+    "link-ok, signup v1, attendance, kills, signups strings: produced or read only by the site; added by a site PR",
     "oauth-* http pairs: A5",
     "stale and bad-envelope strings: need the site's rules"
   ],
   "files": {
+    "feed/SITE-README.md": "b46d33c54727375109ad7a182e5a13384dbef59c87a4e9bf5b9d133d57d165ce",
+    "feed/feed.v1.bad-sig.json": "9b85fa0c6aeca8d45350eb2de39039dadb940b3b962a9509d443b15766ef0aa8",
+    "feed/feed.v1.json": "b65a0f451cb31c79b354104781945193a6b8f48d42184b532523d80cc43fcc54",
+    "feed/feed.v1.lua": "12838f66c92f25e70ba4ee0fb7dd1a561cc1eaf6a0efd86632cd981987c80d42",
+    "feed/feed.v1.msg.txt": "8d7f5368824e5c1c906f2da2bfe0fc0b048f80420aa701733a273ef4c9f6fc6b",
+    "feed/feed.v1.pub.hex": "ef5d759f7608f49322bcb47de61380c1e69890140bd298a3d594a569cd11d195",
     "http/addon-latest/not-published.request.json": "20a13df8466e51929bd2f642f284b40e68fa155db031c7c8e063a0e3ffb686fb",
     "http/addon-latest/not-published.response.json": "97cfff46952d3fec79055bf829bec6a4f447c016ed8ef5683729cb2e88500354",
     "http/addon-latest/ok.request.json": "20a13df8466e51929bd2f642f284b40e68fa155db031c7c8e063a0e3ffb686fb",
     "http/addon-latest/ok.response.json": "f98d917b1a856bbfd7d99a1c2e037283c4485ef8f96205d87e6abefc21bde3b3",
+    "http/feed/bad-token.request.json": "f40ec514e23d88a270faf73479195eedf8e57c53d529484815a1bdee153b0e68",
+    "http/feed/bad-token.response.json": "1d853f6eb3e857ad1a86c0864be916109c375a7dd09c58bc1ab4942711fc874e",
+    "http/feed/not-configured.request.json": "f40ec514e23d88a270faf73479195eedf8e57c53d529484815a1bdee153b0e68",
+    "http/feed/not-configured.response.json": "e128e639d006fbb1c547e96c948171899ddb8f8d450a2c353020c734a32d5e96",
+    "http/feed/ok.request.json": "f40ec514e23d88a270faf73479195eedf8e57c53d529484815a1bdee153b0e68",
+    "http/feed/ok.response.json": "f7a4788876fa42229f5ff8ee7f17c4b9e77ca015f69fd9dfcb3f675b3fad205d",
+    "http/feed/rate-limited.request.json": "f40ec514e23d88a270faf73479195eedf8e57c53d529484815a1bdee153b0e68",
+    "http/feed/rate-limited.response.json": "0c8ef2327b0cf8b64dda48f6ca647ce1acf3a65cae7f95d14a9c4684479b5db9",
+    "http/feed/same.request.json": "fc460926c49c079c876f1c7c9304fdaafd5d6274d8372a29ed149150fec2b120",
+    "http/feed/same.response.json": "ea07d1b527089be774e172d410638f56af768313facb948e1e1429ce739f21ba",
     "http/ingest/bad-request.request.json": "0a6c36541372e3c8cdaee27afd2397787a8aaaf7c134bae94ae74ccc07194903",
     "http/ingest/bad-request.response.json": "e0334b88c2fe8b673df429c04f5af8d9ae101ff1d3f93b4f6667197833fe9122",
     "http/ingest/bad-token.request.json": "0a6c36541372e3c8cdaee27afd2397787a8aaaf7c134bae94ae74ccc07194903",
@@ -38,6 +62,10 @@
     "http/ingest/ok-mixed-results.response.json": "c21d4c14626cf265c309bdfa99f8eba7f8ce4ae79633070d04acfe5f2191a64a",
     "http/ingest/rate-limited.request.json": "0a6c36541372e3c8cdaee27afd2397787a8aaaf7c134bae94ae74ccc07194903",
     "http/ingest/rate-limited.response.json": "0c8ef2327b0cf8b64dda48f6ca647ce1acf3a65cae7f95d14a9c4684479b5db9",
+    "http/ingest/sync-final-results.request.json": "f733947237eea3ddb948f0cb0ac0521a4c936124294b249883da13a5bbb837a2",
+    "http/ingest/sync-final-results.response.json": "61614d5fae01e96f615994c3daa31243104d72271636307c81df0975542c8bec",
+    "http/ingest/sync-results.request.json": "f733947237eea3ddb948f0cb0ac0521a4c936124294b249883da13a5bbb837a2",
+    "http/ingest/sync-results.response.json": "5ae036fb87edd92afe7a7c1ad0aadd81bdb26aa529b3435690bd8e075b6e59d2",
     "http/ingest/too-large.request.json": "0a6c36541372e3c8cdaee27afd2397787a8aaaf7c134bae94ae74ccc07194903",
     "http/ingest/too-large.response.json": "71c877923655847410390348b4a55c769a6fd6128ce759ab927c568966f2afaf",
     "http/logs/bad-error-code.request.json": "42e57e57ebdaea6d9e16d28ebee14fdcc317372ebf662774219e8a653d27af2f",
@@ -77,10 +105,16 @@
     "strings/link.v1.txt": "5239edb67f0aa5a941a630debe36f9b8f034261a33a8f2f30be00d214b3fedb1",
     "strings/link.v2.json": "ce317cd130a1bd4f4500a7c20d1cca39ef679bf953dccf401a1722266cc74954",
     "strings/link.v2.txt": "fcaec944e0782dc4d9629fb90b3dce4ef9723db473addd10c64c961abd49d73c",
+    "strings/loot.v1.json": "9f51c2a027686d971e0af8fe7c4431a9ac72f50b98b7e7d71e755fb3a5df6a4c",
+    "strings/loot.v1.txt": "5ffa6eb35e2f1b526e995b9789016557fa5256b71c6f42d7b965e6b7b2b7727b",
     "strings/ranks.v1.json": "7d1a34804229a732ae349bd30d1c8cde76a0b03de92ae6835149f0d0592856cc",
     "strings/ranks.v1.txt": "0ca627147fabaa9be2dc7e1bfa20b6ec87dcbb89fe40bc723199a12e72f87825",
     "strings/recipes.v1.json": "eb78359fe4220f4d1277be21b0418adff8749a3af0e5b0c002877723849f78e1",
     "strings/recipes.v1.txt": "67e3b2a4f08eebdb81be75eb70b32c149f52858f9d27b0b9322780934a4d3b3b",
-    "strings/secret.v1.hex": "88095ece32a68a2c42cce91e501e931f5eeba2820b959cb8da99abe1700c4150"
+    "strings/secret.v1.hex": "88095ece32a68a2c42cce91e501e931f5eeba2820b959cb8da99abe1700c4150",
+    "strings/signup.v2.set.json": "d18f161b5674e624c51a31d27c4c53a01782d242d28ad3be95bd3f632b02ad12",
+    "strings/signup.v2.set.txt": "b1db1b083a4128fdcfc89312b0222ee249cf13026d8ee8377e89628d5c5fbcf0",
+    "strings/signup.v2.withdraw.json": "af6e7f7346dc9a17c6a12b1bc923f6ec1ed27f5960d909431476add2e1521621",
+    "strings/signup.v2.withdraw.txt": "656703c336c306d75283edbd11864b159db9a86745fa08cbb8883bbac8d0f0db"
   }
 }

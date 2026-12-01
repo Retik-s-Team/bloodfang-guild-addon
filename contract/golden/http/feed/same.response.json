@@ -1,0 +1,22 @@
+{
+  "status": 200,
+  "body": {
+    "feed": 1,
+    "t": 1764548100,
+    "kid": "56475aa75463474c",
+    "sections": [
+      {
+        "name": "raids",
+        "scope": "guild",
+        "rev": "2ac06b1d3da4c83a",
+        "same": true
+      },
+      {
+        "name": "me",
+        "scope": "chars:Player-1234-0ABCDEF1",
+        "rev": "221e1962307c4b17",
+        "same": true
+      }
+    ]
+  }
+}
