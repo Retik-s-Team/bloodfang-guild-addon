@@ -33,7 +33,7 @@ Each task is one PR with **goal, read, deliver, acceptance**. Every task follows
 | A6 ∥ | **Uploader UI tests** (AD11). Deliver: `uploader/app/ui/e2e/` (Playwright pinned, Chromium), `fake-tauri.js`, one test per state with ARIA snapshot and the window-fit layout check, in the `ui` job; step summary. Acceptance: green; removing a button from one state fails exactly that test with a YAML diff. | M |
 | A7 | **Native smoke** (AD12). Deliver: `--smoke` flag in the app writing state JSON and exiting 0; assertions in the `native` job on Windows (extend `launch-smoke.ps1`) and macOS (`launch-smoke.sh`); `docs/testing/native-checklist.md` for the rest. Acceptance: both OS jobs assert on the JSON; a broken window title fails. | M |
 | A8 | **In-game release checklist** (AD13): `docs/testing/in-game-checklist.md` (only what wowless can't do), release PR section. Acceptance: under 15 steps, each with an expected result. | XS |
-| A9 | **Import signatures** (SPEC §6 gap 3; the owner's 2026-11-04 deferral). Deliver: ship the site's public key in the build config and verify Ed25519 on `link-ok` before replacing a secret, with a Lua implementation tested against site-generated golden strings. **[Owner]** decides when (Q2). | M |
+| A9 | **Import signatures** (SPEC §6 gap 3; the owner's 2026-11-04 deferral). Deliver: ship the site's public key in the build config and verify Ed25519 on `link-ok` before replacing a secret, with a Lua implementation tested against site-generated golden strings. **[Owner]** decides when (Q2). *Done with A14 (2026-12-01): `addon/Crypto.lua` (SHA-512, Ed25519, sliced jobs), RFC 8032 vectors and the site feed golden in `tests/crypto_test.py`; `link-ok` and `signups` verified with `ADDON_SITE_PUBKEY` (Q9). Not run in wowless (Q2's default said after A4).* | M |
 
 ## Fixes
 | ID | Task | Size |
@@ -43,12 +43,18 @@ Each task is one PR with **goal, read, deliver, acceptance**. Every task follows
 | A12 | **One-click app update on Windows** (the owner, 2026-11-20: Update now opened the setup wizard, which uninstalled and reinstalled the app). Deliver: run the verified installer with the Tauri NSIS update flags (`/P /UPDATE /R`), exit the app so its files aren't locked, let the installer start the new version; wait for a running upload first; keep the SHA-256 and signature checks as they are; check in the Windows build that the generated installer reads those flags. Acceptance: unit tests for the arguments and the launch (no installer runs in CI); the owner's manual update from the previous version shows no installer pages. Automatic background updates: proposed in the PR, the owner decides. | S |
 | A13 | **Link v2: two hand-offs** (the owner, 2026-11-21: drop the `link-ok` import from linking without weakening security). Deliver: `contract/SPEC.md` §3.3 (code, HKDF-SHA256 derivation, signature, state rule, site steps, compatibility, threat comparison), AD15, golden `link.v2` and `link-kdf.v2.json` vectors, addon `link` v2 with v1 kept; the site follows in its own PR. Acceptance: `run.py` cases fail on `main` and pass after; the vectors match a Python (and Node) derivation written from the SPEC; existing golden files unchanged. | M |
 
+## Addon sync
+| ID | Task | Size |
+|---|---|---|
+| A14 | **Addon sync** (site P6.3 built first; owner 2026-11-30). Read: `contract/SPEC.md` 3.3.9-3.7, the addon UI mockups v1 and the owner's answers Q1-Q10 (all option A). Deliver: the site's addon sync contract moved into SPEC and its golden files copied; Lua SHA-512 / Ed25519 (A9); `signup` v2 and `loot` v1 producers and outbox states; link v2 into the outbox; Feed.lua reader with the 3.7.3 rules and a cache; guild relay (3.7.6); the window and frames a-f1 plus Settings; the uploader extracts the new types, reads the new result fields, fetches the feed and writes Feed.lua; harness renders for review (`tools/render/`). Acceptance: `tests/sync_test.py`, `crypto_test.py`, `ui_test.py` (through `run.py`), the cargo tests and `node --test` green; golden add-only. *Built 2026-12-01 on `feat/addon-sync`; nothing verified in game or natively.* | L |
+
 ## Order
 ```
 A0.2 → A1.1 → A1.2
 A1.1 → A2 → (A2.1 ∥ A5 ∥ site P5.1)
 A1.1 → A3 → A4
 A1.1 → A6;  A1.1 → A7;  A8 any time;  A9 when the owner says;  A10, A11, A12, A13 any time
+site P6.3 → A14 (includes A9)
 ```
 Before Tuesday 13:00 (Claude Code only): A0.2, A1.1, A1.2, A2 are realistic.
 

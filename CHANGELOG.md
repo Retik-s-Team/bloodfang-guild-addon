@@ -3,6 +3,31 @@
 The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
 source carries it. Pushing the tag publishes the release.
 
+## Unreleased
+- A window (`<cmd>` with no argument): Home, Characters, Raids & Signups, Loot, Sync and Settings, built from the approved
+  mockups (flat dark, gold edges, crimson buttons, the client's own fonts). A Settings slider scales it.
+- Raid sign-ups in game: sign up, edit or withdraw for a site raid with a character linked on this account, its spec
+  (grouped by role, the active talent tree preselected) and an optional note only officers see. Each one is a signed
+  `signup` v2 string the uploader posts (`contract/SPEC.md` §3.5).
+- Loot tracker: records who got what in a raid (loot window, "receives loot" chat lines, `/roll` results with the
+  configured MS/OS convention, the boss from the encounter), lets the master looter, raid leader or an officer fix rows
+  and send the night's list as one signed `loot` v1 string, and docks Roll / Give / Bank / DE buttons to the master
+  looter's loot window. A one-line loot toast is on for senders and off by default for everyone else (§3.6).
+- Site data in game: the uploader writes the site feed to `Feed.lua` in the addon folder; the addon checks every
+  section's Ed25519 signature with the site key from the build config before using it, and keeps what it checked
+  (§3.7). Guildmates without the uploader get the guild-wide sections from one who runs it, and hand their sign-ups and
+  loot lists to that guildmate's uploader (the relay), over addon messages within the client's limits. Personal
+  sections and notes are never relayed.
+- Linking: the link string also goes to the outbox, so the uploader on this PC posts it; pasting on the site still works.
+  The window has a paste-the-code flow.
+- Site strings pasted with `<cmd> import` (`link-ok`, `signups`) are accepted only with the site's signature (plan A9).
+  A build without the site key (`ADDON_SITE_PUBKEY`) refuses them and says so.
+- Outbox states for sign-ups, loot lists and links: Pending, Relayed, Sent, Accepted, Refused (with the site's reason),
+  Conflict (the site has a newer change: keep the site's or send yours again) and Expired.
+- Uploader: posts `signup` v2, `loot` v1 and `link` v2 strings (its own and relayed ones), reads the new result fields
+  and treats the new final answers as handled, fetches the feed after each upload and every 15 minutes, writes
+  `Feed.lua`, and keeps `Feed.lua` through addon updates. Its window says it writes that file.
+
 ## 0.2.4 (Nov 30, 2026)
 - No changes to the addon itself since 0.2.3. This is the first release also published to CurseForge, uploaded by the
   release workflow's new curseforge job.
