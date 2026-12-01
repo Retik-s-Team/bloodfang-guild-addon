@@ -306,6 +306,31 @@ function Canvas:get(key, ctor)
 end
 function Canvas:has(key) return self.used[key] == true end
 
+-- A wrapped string gets an explicit height (its measured lines), so every line shows whether or not the renderer grows
+-- an unsized string to fit; an unwrapped one goes back to its natural height (0 = automatic).
+function K.fitHeight(fs, wrapped)
+  if not fs.SetHeight then return 0 end
+  fs:SetHeight(0)
+  if not wrapped then return 0 end
+  local h = math.ceil(fs:GetStringHeight() or 0)
+  fs:SetHeight(h)
+  return h
+end
+-- Height of `text` wrapped at `w` in a mockup font (nonSpace: long tokens break anywhere, like an edit box).
+local measurer
+function K.textHeight(text, size, narrow, w, nonSpace)
+  if not measurer then
+    measurer = UIParent:CreateFontString(nil, "OVERLAY")
+    measurer:Hide()
+  end
+  measurer:SetFontObject(K.font(size or 13, narrow))
+  measurer:SetWidth(w)
+  if measurer.SetWordWrap then measurer:SetWordWrap(true) end
+  if measurer.SetNonSpaceWrap then measurer:SetNonSpaceWrap(nonSpace and true or false) end
+  measurer:SetText(text or "")
+  return math.ceil(measurer:GetStringHeight() or 0)
+end
+
 -- Text. o: size, narrow, color, w (width; wraps when o.wrap), justify, right (x is the right edge), mid (row height:
 -- centred vertically in a row starting at y), layer.
 function Canvas:text(key, str, x, y, o)
@@ -318,6 +343,7 @@ function Canvas:text(key, str, x, y, o)
   fs:SetJustifyH(o.justify or (o.right and "RIGHT" or "LEFT"))
   fs:SetJustifyV("TOP")
   if o.spacing and fs.SetSpacing then fs:SetSpacing(o.spacing) end
+  K.fitHeight(fs, o.wrap and (o.w or 0) > 0)
   local f = self.frame
   if o.mid then
     fs:SetPoint(o.right and "RIGHT" or "LEFT", f, "TOPLEFT", x, -(y + o.mid / 2))
@@ -459,7 +485,7 @@ function Canvas:banner(key, x, y, w, tone, bold, text, o)
   if bn.label.SetWordWrap then bn.label:SetWordWrap(true) end
   if bn.label.SetSpacing then bn.label:SetSpacing(3) end
   bn.label:SetJustifyH("LEFT")
-  local th = math.ceil(bn.label:GetStringHeight())
+  local th = K.fitHeight(bn.label, true)
   local h = math.max(th, 15) + 18 + (o.extra or 0)
   K.color(bn.bg, bt[1], bt[2]) at(bn.bg, self.frame, x, y, w, h)
   placeEdges({ bn.t, bn.b, bn.l, bn.r }, self.frame, x, y, w, h, bt[3], bt[4])
@@ -547,16 +573,35 @@ function Canvas:hit(key, x, y, w, h, onClick, tip)
   return b
 end
 
--- GameTooltip on hover. fn(tooltip) fills it.
+-- GameTooltip on hover. fn(tooltip) fills it. The tooltip takes the owner's scale (the window's), so its text matches the
+-- window at any window scale; its own scale comes back when it hides, for whoever uses it next.
+local tipScaled
+local function tipRestore()
+  if tipScaled and GameTooltip then
+    local s = tipScaled
+    tipScaled = nil
+    GameTooltip:SetScale(s)
+  end
+end
+K.tipRestore = tipRestore
 function K.tip(frame, fn)
   if not fn then frame:SetScript("OnEnter", nil) frame:SetScript("OnLeave", nil) return end
   frame:SetScript("OnEnter", function(self)
     if not GameTooltip then return end
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    if not K.tipHooked and GameTooltip.HookScript then
+      K.tipHooked = true
+      GameTooltip:HookScript("OnHide", tipRestore)
+    end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT") -- may hide it (and restore an earlier scale) first
+    tipRestore()
+    local ui = UIParent:GetEffectiveScale()
+    local s = (ui and ui > 0) and self:GetEffectiveScale() / ui or 1
+    tipScaled = GameTooltip:GetScale()
+    GameTooltip:SetScale(s)
     fn(GameTooltip)
     GameTooltip:Show()
   end)
-  frame:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  frame:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end tipRestore() end)
 end
 
 -- ---------------------------------------------------------------- inputs
