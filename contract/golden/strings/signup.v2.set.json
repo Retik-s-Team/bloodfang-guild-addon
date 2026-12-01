@@ -1,0 +1,18 @@
+{
+  "addon": "0.3.0",
+  "char": {
+    "guid": "Player-1234-0ABCDEF1",
+    "name": "Testchar",
+    "realm": "Example"
+  },
+  "id": "00112233445566778899aabbccddeeff",
+  "p": {
+    "group": 2,
+    "level": 60,
+    "note": "Late on Tuesday",
+    "op": "set",
+    "spec": "Holy"
+  },
+  "sig": "4bc4915458274379316e229d48650e49b543691c4838c098ca37fcb14aa9ff72",
+  "t": 1764547200
+}

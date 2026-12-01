@@ -8,74 +8,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import golden
 SECRET = os.environ.get("E2E_SECRET", "11" * 32)
 GUID = os.environ.get("E2E_GUID", "Player-4395-0ABCDEF1")
-STUBS = r'''
-local t0 = E2E_T0
-GetServerTime = function() return t0 end
-GetTime = function() return 12.5 end
--- Deterministic math.random (Park-Miller; products stay exact in doubles on Lua 5.1 and LuaJIT), so export ids
--- are the same on both runtimes. E2E_SEED resets the sequence before the golden strings are made.
-local seed = 1
-function E2E_SEED(n) seed = n end
-math.random = function(a, b)
-  seed = (seed * 16807) % 2147483647
-  if a == nil then return seed / 2147483647 end
-  if b == nil then a, b = 1, a end
-  return a + seed % (b - a + 1)
-end
-math.randomseed = function() end
-time = GetServerTime
-UnitGUID = function() return E2E_GUID end
-UnitFullName = function() return "Testchar", "Testrealm" end
-GetRealmName = function() return "Testrealm" end
-UnitClass = function() return "Mage", "MAGE" end
-UnitRace = function() return "Gnome", "Gnome" end
-UnitLevel = function() return 60 end
-GetAddOnMetadata = function() return "0.1.0" end
-printed = {}
-DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) printed[#printed+1] = m end }
-local frame = {} frame.__index = function() return function() end end
--- Frames remember the events they register; E2E_FIRE delivers an event to them the way the client does. Like the
--- client, RegisterEvent raises an error for an event the client doesn't know (E2E_KNOWN_EVENTS, when set).
-local frames = {}
-CreateFrame = function()
-  local f = setmetatable({ events = {}, SetScript = function(self, k, fn) self[k] = fn end }, frame)
-  f.RegisterEvent = function(self, e)
-    if E2E_KNOWN_EVENTS and not E2E_KNOWN_EVENTS[e] then error('Attempt to register unknown event "' .. tostring(e) .. '"') end
-    self.events[e] = true
-  end
-  frames[#frames + 1] = f
-  return f
-end
-function E2E_FIRE(e, ...) for _, f in ipairs(frames) do if f.events[e] and f.OnEvent then f.OnEvent(f, e, ...) end end end
-function E2E_REGISTERED(e) for _, f in ipairs(frames) do if f.events[e] then return true end end return false end
--- The events the addon may register that the WoW Forever client knows (wowless data/products/wowf/events.yaml,
--- client 1.60.1.70888). CRAFT_SHOW is not one of them. GUILDBANKFRAME_OPENED/_CLOSED are known but never fire there:
--- the guild bank opens through PLAYER_INTERACTION_MANAGER_FRAME_SHOW with Enum.PlayerInteractionType.GuildBanker.
-E2E_KNOWN_EVENTS = {}
-for _, e in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_GUILD_UPDATE", "GUILD_ROSTER_UPDATE",
-  "CHAT_MSG_ADDON", "TRADE_SKILL_SHOW", "GUILDBANKFRAME_OPENED", "GUILDBANKFRAME_CLOSED", "GUILDBANKBAGSLOTS_CHANGED",
-  "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do E2E_KNOWN_EVENTS[e] = true end
-Enum = { PlayerInteractionType = { Merchant = 5, GuildBanker = 10 } }
-C_Timer = { After = function(_, f) end, NewTimer = function() return { Cancel = function() end } end, NewTicker = function() end }
-SlashCmdList = {}
-UISpecialFrames = {}
-tinsert = table.insert
-GetItemInfoInstant = function(id) return id, nil, nil, nil, 100000 + id end
-IsInGuild = function() return E2E_IN_GUILD end
-GetGuildInfo = function(u) return "Example Guild", "Officer", 1 end
-GuildControlGetNumRanks = function() return #E2E_RANKS end
-GuildControlGetRankName = function(i) return E2E_RANKS[i] end
-E2E_IN_GUILD = true
-E2E_RANKS = { "Guild Master", " Officer ", "Raid Lead", "Guild Member", "Trial", "Alt" }
-'''
+from harness import STUBS
+import signing
+# A9: link-ok imports must carry the site's Ed25519 signature; these are signed with the site golden's test key.
+LINKOK = {h: signing.site_import("link-ok", {"id": "0" * 32, "t": 1793836800, "char": {"guid": GUID}, "p": {"secret": h * 32}})
+          for h in ("11", "22")}
 def load(lua, shim):
     g = lua.globals()
     ns = lua.table()
+    ns.sitePubKey = signing.TEST_PUB
+    g.E2E_LINKOK_11, g.E2E_LINKOK_22 = LINKOK["11"], LINKOK["22"]
     lua.globals().E2E_GUID = GUID
     lua.globals().E2E_T0 = int(os.environ.get("E2E_T0", "1793836800"))
     lua.execute(STUBS)
     if shim: lua.execute(open(__import__("os").path.dirname(__file__) + "/bitshim.lua").read())
-    for f in ["Libs/LibDeflate.lua", "Codec.lua", "Core.lua", "Bank.lua", "Recipes.lua", "Guild.lua"]:
+    for f in ["Libs/LibDeflate.lua", "Codec.lua", "Crypto.lua", "Core.lua", "Bank.lua", "Recipes.lua", "Guild.lua"]:
         lua.eval("function(src, name, ns) local f = assert(loadstring(src, name)) return f('Guildaddon', ns) end")(open(root + f).read(), f, ns)
     lua.execute("GuildaddonDB = { chars = { [E2E_GUID] = { secret = '%s' } }, outbox = {}, settings = {} }" % SECRET)
     return ns
@@ -253,8 +200,7 @@ for label, mk, shim in [("luajit", LJ.LuaRuntime, False), ("lua51", L51.LuaRunti
         reset() GuildaddonDB.chars[E2E_GUID] = nil
         open(GB) drain()
         local before = saved()
-        local s = ns.encodeString("link-ok", 1, { char = { guid = E2E_GUID }, p = { secret = string.rep("11", 32) } }, nil)
-        ns.commands.import(s) drain()
+        ns.commands.import(E2E_LINKOK_11) drain()
         local after = saved() close(GB)
         return before .. " / " .. after
       end)
@@ -324,7 +270,7 @@ for label, mk, shim in [("luajit", LJ.LuaRuntime, False), ("lua51", L51.LuaRunti
     _, lookup4, want4 = golden.link_keys(other, GUID, env4["p"]["n"])
     assert (env4["p"]["lookup"], secret4) == (lookup4, want4) and secret4 != secret, (label, "link R3 new code")
     assert "already linked" in msg4, (label, "link R3 relink warning", msg4)
-    lua.eval("""function(ns) ns.commands.import(ns.encodeString("link-ok", 1, { char = { guid = E2E_GUID }, p = { secret = string.rep("22", 32) } }, nil)) end""")(ns)
+    lua.eval("""function(ns) ns.commands.import(E2E_LINKOK_22) end""")(ns)
     assert lua.eval("function() return GuildaddonDB.chars[E2E_GUID].secret end")() == "22" * 32, (label, "link R3 link-ok")
     _, env5, secret5, _, _ = link(code)
     assert env5["p"]["n"] != p2["n"] and golden.link_keys(code, GUID, env5["p"]["n"])[2] == secret5, (label, "link R3 after import")
@@ -350,6 +296,14 @@ for k, r in out.items():
     assert r["roundtrip"] == ["gbank", 1, 25], k
     assert r["gbank"].startswith("!BF:gbank:v1:") and r["recipes"].startswith("!BF:recipes:v1:"), k
 print("all addon tests passed")
+
+# ---------- newer requirement tests (each module also runs alone) ----------
+import crypto_test, sync_test
+crypto_test.main()
+sync_test.main()
+if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui_test.py")):
+    import ui_test
+    ui_test.main()
 
 # ---------- golden fixtures (contract/golden/strings) ----------
 made = {}

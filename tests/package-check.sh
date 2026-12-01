@@ -3,9 +3,15 @@
 set -eu
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 python3 -c "from PIL import Image; Image.new('RGBA', (96, 80), (200, 20, 30, 255)).save('$tmp/logo.png')"
-ADDON_NAME=Guildaddon ADDON_TITLE="Guild Addon" ADDON_SLASH=ga ADDON_ICON="$tmp/logo.png" SOURCE_DATE_EPOCH=1793836800 \
-  sh scripts/build-addon.sh 9.9.9 >/dev/null
-python3 tests/package_check.py dist/Guildaddon-9.9.9.zip Guildaddon /ga /guildaddon
+# The site key is the contract golden's test key (contract/golden/feed/feed.v1.pub.hex), never a real one.
+KEY=$(cat contract/golden/feed/feed.v1.pub.hex)
+ADDON_NAME=Guildaddon ADDON_TITLE="Guild Addon" ADDON_SLASH=ga ADDON_ICON="$tmp/logo.png" ADDON_SITE_PUBKEY="$KEY" \
+  SOURCE_DATE_EPOCH=1793836800 sh scripts/build-addon.sh 9.9.9 >/dev/null
+python3 tests/package_check.py dist/Guildaddon-9.9.9.zip Guildaddon /ga /guildaddon "$KEY"
+# A malformed key stops the build.
+if ADDON_NAME=Guildaddon ADDON_SLASH=ga ADDON_SITE_PUBKEY=xyz SOURCE_DATE_EPOCH=1793836800 sh scripts/build-addon.sh 9.9.9 >/dev/null 2>&1; then
+  echo "package check: a malformed ADDON_SITE_PUBKEY was accepted"; exit 1
+fi
 # Without an icon the TOC has no IconTexture line.
 ADDON_NAME=Guildaddon ADDON_SLASH=ga SOURCE_DATE_EPOCH=1793836800 sh scripts/build-addon.sh 9.9.9 >/dev/null
 python3 - <<'PY'

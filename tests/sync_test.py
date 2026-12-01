@@ -1,0 +1,569 @@
+"""A14 addon sync requirement tests (contract/SPEC.md 3.3.9-3.7; mockups README "Sync design"). Both runtimes.
+
+R1  signup v2 strings match the site's golden files (decoded canonical envelope and HMAC).
+R2  loot v1 strings match the site's golden file.
+R3  signup v2 rules: spec of the character's class, note <= 140 characters, withdraw, one entry per raid.
+R4  feed reader: Feed.lua sections verified before use; kid, rev, scope, newest-t and bad-signature rules; no key = nothing.
+R5  feed verification is sliced over frames, verified once per (name, rev) and cached for the right character only.
+R6  outbox states from feed receipts: Pending, Sent, Accepted, Refused (with reason), Conflict, Expired.
+R7  A9: link-ok and signups imports need the site's Ed25519 signature; a build without the key refuses them.
+R8  link v2 goes to the outbox for the uploader and is never relayed; the feed's me.links confirms it.
+R9  loot tracker: sessions, chat parsing with the client's locale strings, rolls, master loot, review checks, who may send,
+    toast defaults.
+R10 guild relay: beacon, request, 240-byte chunks under the 255-byte limit and 600 B/s, verification on receipt, no chars:
+    sections, outbox strings carried unchanged and acknowledged, paused in combat, reassembly timeout.
+"""
+import json, os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness, golden, signing
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "contract", "golden")
+GOLD_GUID = "Player-1234-0ABCDEF1"
+GOLD_T = 1764547200
+FEED_LUA = open(os.path.join(ROOT, "feed", "feed.v1.lua"), encoding="utf-8").read()
+BAD_FEED = json.load(open(os.path.join(ROOT, "feed", "feed.v1.bad-sig.json"), encoding="utf-8"))
+
+
+def gold(name):
+    s = open(os.path.join(ROOT, "strings", name + ".txt"), encoding="utf-8").read().strip()
+    return golden.decode(s)
+
+
+def check(cond, *what):
+    if not cond:
+        raise AssertionError(" | ".join(str(w) for w in what))
+
+
+def lua_list(t):
+    return [t[i] for i in range(1, len(t) + 1)] if t is not None else []
+
+
+def priest(lua, ns, version="0.3.0"):
+    """The golden files' character: Testchar of realm Example, a level 60 priest, Player-1234-0ABCDEF1."""
+    lua.execute('UnitFullName = function() return "Testchar", "Example" end UnitClass = function() return "Priest", "PRIEST" end')
+    ns.version = version
+
+
+def fixed_id(lua, ns, hexid):
+    lua.eval("function(ns, h) local orig = ns.randomHex ns.randomHex = function(n) if n == 16 then ns.randomHex = orig return h end return orig(n) end end")(ns, hexid)
+
+
+def decoded(s):
+    _, _, text, env = golden.decode(s)
+    return text, env
+
+
+# ---------- R1, R2: producers against the site golden ----------
+def r1_signup_golden(label):
+    for name, hexid, t, call in [("signup.v2.set", "00112233445566778899aabbccddeeff", GOLD_T, "set"),
+                                 ("signup.v2.withdraw", "0123456789abcdef0123456789abcdef", GOLD_T + 60, "withdraw")]:
+        lua, ns = harness.new(label, guid=GOLD_GUID, t0=t)
+        priest(lua, ns)
+        harness.login(lua)
+        fixed_id(lua, ns, hexid)
+        if call == "set":
+            ok = lua.eval("function(ns, g) return ns.signup.set(g, 2, 'Holy', '  Late on Tuesday ') end")(ns, GOLD_GUID)
+        else:
+            ok = lua.eval("function(ns, g) return ns.signup.withdraw(g, 2) end")(ns, GOLD_GUID)
+        check(ok is True, label, "R1", name, "not made", ok)
+        s = lua.eval("function() return GuildaddonDB.outbox['signup:2'].s end")()
+        check(s.startswith("!BF:signup:v2:"), label, "R1", name, s[:20])
+        _, _, gtext, genv = gold(name)
+        text, env = decoded(s)
+        check(env == genv, label, "R1", name, "envelope differs", env, genv)
+        check(text == golden.canonical(env), label, "R1", name, "not canonical")
+        check(env["sig"] == genv["sig"] and golden.sig_ok(env, harness.SECRET), label, "R1", name, "HMAC")
+
+
+def loot_session_lua():
+    return r'''function(ns)
+      local s = { id = "s1", group = 2, event = "cgoldenevent0000000000000", raid = "Example raid", instance = "Molten Core",
+        startedAt = 1764540000, recording = true, rows = {
+        { k = "0123456789abcdef", boss = "Ragnaros", enc = 672, item = 17204, name = "Eye of Sulfuras", note = "Council vote",
+          winner = "Player-1234-0ABCDEF2", wname = "Testwin", method = "MS", at = 1764543600, ed = 1764543600, rolls = {} },
+        { k = "89abcdef01234567", boss = "Ragnaros", enc = 672, item = 16922, name = "Leggings of Transcendence", method = "TIER",
+          winner = "Player-1234-0ABCDEF1", was = "Player-1234-0ABCDEF3", at = 1764543700, ed = 1764545400, rolls = {} },
+        { k = "fedcba9876543210", boss = "Golemagg the Incinerator", enc = 670, item = 17203, method = "BANK", gone = true,
+          winner = "Player-1234-0ABCDEF3", at = 1764540000, ed = 1764546300, rolls = {} } } }
+      GuildaddonDB.loot.sessions.s1 = s
+      GuildaddonDB.loot.current = "s1"
+      return s
+    end'''
+
+
+def r2_loot_golden(label):
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T)
+    priest(lua, ns)
+    harness.login(lua)
+    lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
+    s = lua.eval(loot_session_lua())(ns)
+    fixed_id(lua, ns, "fedcba9876543210fedcba9876543210")
+    ok = lua.eval("function(ns, s) return ns.loot.markReady(s) end")(ns, s)
+    check(ok is True, label, "R2 markReady", ok)
+    out = lua.eval("function() return GuildaddonDB.outbox['loot:s1'].s end")()
+    check(out.startswith("!BF:loot:v1:"), label, "R2", out[:20])
+    _, _, _, genv = gold("loot.v1")
+    text, env = decoded(out)
+    check(env == genv, label, "R2 envelope differs", json.dumps(env, sort_keys=True), json.dumps(genv, sort_keys=True))
+    check(text == golden.canonical(env) and env["sig"] == genv["sig"], label, "R2 canonical/HMAC")
+
+
+# ---------- R3: signup rules ----------
+def r3_signup_rules(label):
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T)
+    priest(lua, ns)
+    harness.login(lua)
+    f = lua.eval("function(ns, ...) return ns.signup.set(...) end")
+    r = lambda *a: list(f(ns, *a)) if isinstance(f(ns, *a), tuple) else [f(ns, *a)]
+    check(r(GOLD_GUID, 2, "Fury", "") == [None, "spec"], label, "R3 spec of another class", r(GOLD_GUID, 2, "Fury", ""))
+    check(r(GOLD_GUID, 2, "Holy", "x" * 141) == [None, "note"], label, "R3 note 141")
+    check(r(GOLD_GUID, 2, "Holy", "é" * 140) == [True], label, "R3 note 140 multibyte")
+    _, env = decoded(lua.eval("function() return GuildaddonDB.outbox['signup:2'].s end")())
+    check(env["p"] == {"group": 2, "op": "set", "spec": "Holy", "note": "é" * 140, "level": 60}, label, "R3 payload", env["p"])
+    check(r(GOLD_GUID, 2, "Discipline", "") == [True], label, "R3 edit")
+    _, env = decoded(lua.eval("function() return GuildaddonDB.outbox['signup:2'].s end")())
+    check("note" not in env["p"] and env["p"]["spec"] == "Discipline", label, "R3 empty note left out", env["p"])
+    st = lua.eval("function(ns) local a, b = ns.signup.status(2) return a, b and b.spec end")(ns)
+    check(list(st) == ["pending", "Discipline"], label, "R3 status pending", st)
+    n = lua.eval("function() local n = 0 for k in pairs(GuildaddonDB.outbox) do n = n + 1 end return n end")()
+    check(n == 1, label, "R3 one outbox entry per raid", n)
+    # The panel lists linked characters of this account; level 60 only can sign up.
+    lua.execute("GuildaddonDB.chars['Player-1234-0ABCDEF9'] = { secret = string.rep('33', 32) } "
+                "GuildaddonDB.toons['Player-1234-0ABCDEF9'] = { name = 'Testalt', realm = 'Example', class = 'WARRIOR', level = 42 }")
+    el = lua.eval("function(ns) local t = {} for _, e in ipairs(ns.signup.eligible()) do t[#t+1] = e.name .. ':' .. tostring(e.ok) .. ':' .. tostring(e.why) end return table.concat(t, ',') end")(ns)
+    check(el == "Testchar:true:nil,Testalt:false:level", label, "R3 eligible", el)
+    # Signing as another linked character of this account uses that character's identity and secret.
+    lua.execute("GuildaddonDB.toons['Player-1234-0ABCDEF9'].level = 60")
+    ok = f(ns, "Player-1234-0ABCDEF9", 3, "Protection", "")
+    _, env = decoded(lua.eval("function() return GuildaddonDB.outbox['signup:3'].s end")())
+    check(ok is True and env["char"] == {"guid": "Player-1234-0ABCDEF9", "name": "Testalt", "realm": "Example"}, label, "R3 alt", env["char"])
+    check(golden.sig_ok(env, "33" * 32), label, "R3 alt signed with its own secret")
+
+
+# ---------- R4, R5: feed reader ----------
+def sections(lua, ns):
+    return sorted(lua_list(lua.eval("function(ns) local t = {} for k in pairs(ns.feed.sections()) do t[#t+1] = k end return t end")(ns)))
+
+
+ALL = ["chars", "loot", "me", "officer", "raids", "receipts", "rosters", "specs"]
+GUILD = ["chars", "loot", "raids", "receipts", "rosters", "specs"]
+
+
+def r4_feed_rules(label):
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+    harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    check(sections(lua, ns) == ALL, label, "R4 all sections", sections(lua, ns))
+    check(lua.eval("function(ns) return ns.feed.get('raids').raids[1].instance end")(ns) == "Molten Core", label, "R4 parsed")
+    check(lua.eval("function(ns) return ns.feed.isOfficer() end")(ns) is True, label, "R4 officer")
+    check(lua.eval("function(ns) return ns.feed.uploaderHere() end")(ns) is True, label, "R4 uploader here")
+    # Another character on the same account: the chars: sections are not for it.
+    lua, ns = harness.new(label, guid="Player-1234-0ABCDEF3", t0=GOLD_T + 60, feed_lua=FEED_LUA)
+    harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    check(sections(lua, ns) == GUILD, label, "R4 chars scope", sections(lua, ns))
+    # A bad signature drops that section only.
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=golden.feed_lua(BAD_FEED))
+    harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    check(sections(lua, ns) == [x for x in ALL if x != "raids"], label, "R4 bad sig", sections(lua, ns))
+    # Another key (kid mismatch) or no key at all: nothing is used.
+    other = signing.ed25519_ref.secret_to_public(bytes(32)).hex()
+    for key in (other, ""):
+        lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA, pubkey=key)
+        harness.login(lua)
+        lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+        check(sections(lua, ns) == [], label, "R4 key", key[:8], sections(lua, ns))
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA, pubkey="")
+    check(lua.eval("function(ns) return ns.feed.available() end")(ns) is False, label, "R4 available without key")
+    # rev must match the body; an older section never replaces a newer one; a newer one does.
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+    harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    offer = lua.eval("function(ns, s) local r = ns.feed.offer(s, 'file') ns.feed.verifyNow() return r end")
+    def tbl(d):
+        return lua.table_from({k: v for k, v in d.items()})
+    old = signing.section("raids", "guild", GOLD_T - 10, {"raids": []})
+    check(offer(ns, tbl(old)) == "older", label, "R4 older")
+    bad = dict(signing.section("raids", "guild", GOLD_T + 10, {"raids": []}), rev="0" * 16)
+    check(offer(ns, tbl(bad)) == "rev", label, "R4 rev")
+    new = signing.section("raids", "guild", GOLD_T + 10, {"raids": []})
+    check(offer(ns, tbl(new)) == "queued", label, "R4 newer queued")
+    check(lua.eval("function(ns) return #ns.feed.get('raids').raids end")(ns) == 0, label, "R4 newer wins")
+    forged = dict(signing.section("chars", "guild", GOLD_T + 10, {"chars": []}, seed=bytes(32)))
+    offer(ns, tbl(forged))
+    check(lua.eval("function(ns) return #ns.feed.get('chars').chars end")(ns) == 3, label, "R4 forged section dropped")
+    # A relayed chars: section is never used, even for the right character.
+    me = signing.section("me", "chars:" + GOLD_GUID, GOLD_T + 10, {"chars": []})
+    r = lua.eval("function(ns, s) return ns.feed.offer(s, 'relay:Testwin') end")(ns, tbl(me))
+    check(r == "scope", label, "R4 relayed chars:", r)
+    # The Lua 5.1 lexer refuses "[[" in a level-0 long string: the writer's rule picks level 1 and the file loads.
+    tricky = signing.feed([signing.section("raids", "guild", GOLD_T, {"raids": [], "x": [[1, 2]], "y": "]]"})])
+    text = golden.feed_lua(tricky).replace("GuildaddonFeed", "GuildaddonFeed")
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=text)
+    harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    check(lua.eval("function(ns) return ns.feed.get('raids').y end")(ns) == "]]", label, "R4 long bracket")
+
+
+def r5_feed_slices_and_cache(label):
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+    lua.eval("""function(ns)
+      E2E_JOBS, E2E_STEPS = 0, 0
+      local mk = ns.ed25519Job
+      ns.ed25519Job = function(...)
+        E2E_JOBS = E2E_JOBS + 1
+        local j = mk(...)
+        local step = j.step
+        j.step = function(self, b) E2E_STEPS = E2E_STEPS + 1 return step(self, b) end
+        return j
+      end
+    end""")(ns)
+    harness.login(lua)
+    check(sections(lua, ns) == [], label, "R5 nothing used before verification")
+    lua.globals().E2E_ADVANCE(0)
+    g = lua.globals()
+    check(sections(lua, ns) == ALL, label, "R5 verified over frames", sections(lua, ns))
+    check(g.E2E_JOBS == 8 and g.E2E_STEPS > 8, label, "R5 sliced", g.E2E_JOBS, g.E2E_STEPS)
+    db = lua.eval("function() return GuildaddonDB end")()
+    check(sorted(lua_list(lua.eval("function(t) local r = {} for k in pairs(t) do r[#r+1] = k end return r end")(db.feedCache.guild))) == GUILD,
+          label, "R5 guild cache")
+    # Next login with the same Feed.lua: nothing verified again.
+    lua.eval("function(ns) E2E_JOBS = 0 ns.feed.load() ns.feed.verifyNow() end")(ns)
+    check(g.E2E_JOBS == 0 and sections(lua, ns) == ALL, label, "R5 once per name+rev", g.E2E_JOBS)
+    # The cache serves the next session without Feed.lua, and only this character gets its chars: sections.
+    dump = lua.eval("""function()
+      local function ser(v, out)
+        if type(v) == "table" then out[#out+1] = "{" for k, x in pairs(v) do out[#out+1] = "[" ser(k, out) out[#out+1] = "]=" ser(x, out) out[#out+1] = "," end out[#out+1] = "}"
+        elseif type(v) == "string" then out[#out+1] = string.format("%q", v) else out[#out+1] = tostring(v) end
+      end
+      local out = {} ser(GuildaddonDB, out) return table.concat(out)
+    end""")()
+    for guid, want in [(GOLD_GUID, ALL), ("Player-1234-0ABCDEF3", GUILD)]:
+        lua2, ns2 = harness.new(label, guid=guid, t0=GOLD_T + 3600, db=dump)
+        harness.login(lua2)
+        check(sections(lua2, ns2) == want, label, "R5 cache for", guid, sections(lua2, ns2))
+        check(lua2.eval("function(ns) return ns.feed.uploaderHere() end")(ns2) is False, label, "R5 no Feed.lua: no uploader")
+
+
+# ---------- R6: outbox states ----------
+def r6_outbox(label):
+    # The golden feed's receipts: the signup 0011.. refused (level); the loot list fedc.. accepted, 1 entry superseded.
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T - 600)
+    priest(lua, ns)
+    harness.login(lua)
+    fixed_id(lua, ns, "00112233445566778899aabbccddeeff")
+    lua.eval("function(ns, g) ns.signup.set(g, 2, 'Holy', '') end")(ns, GOLD_GUID)
+    lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
+    s = lua.eval(loot_session_lua())(ns)
+    fixed_id(lua, ns, "fedcba9876543210fedcba9876543210")
+    lua.eval("function(ns, s) ns.loot.markReady(s) end")(ns, s)
+    lua.eval("function(ns, g) ns.signup.set(g, 7, 'Shadow', '') end")(ns, GOLD_GUID)  # no receipt for this one
+    st = lambda: {k: lua.eval("function(k) local e = GuildaddonDB.outbox[k] return e and e.state end")(k) for k in ("signup:2", "loot:s1", "signup:7")}
+    check(st() == {"signup:2": "Pending", "loot:s1": "Pending", "signup:7": "Pending"}, label, "R6 pending", st())
+    check(lua.eval("function(ns) return ns.outbox.waiting() end")(ns) == 3, label, "R6 waiting")
+    # Next login: Feed.lua written after the strings by this PC's uploader, with receipts.
+    dump = lua.eval("function(ns) return ns.jsonEncode(GuildaddonDB.outbox) end")(ns)
+    lua2, ns2 = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+    priest(lua2, ns2)
+    lua2.eval("function(ns, j) GuildaddonDB.outbox = ns.jsonDecode(j) end")(ns2, dump)
+    lua2.execute("GuildaddonDB.loot = { sessions = {} }")
+    lua2.eval(loot_session_lua())(ns2)
+    lua2.eval("function() for _, r in ipairs(GuildaddonDB.loot.sessions.s1.rows) do r.sentAt = 1764546900 end end")()
+    harness.login(lua2)
+    lua2.eval("function(ns) ns.feed.verifyNow() end")(ns2)
+    st2 = {k: lua2.eval("function(k) local e = GuildaddonDB.outbox[k] return e and e.state end")(k) for k in ("signup:2", "loot:s1", "signup:7")}
+    check(st2 == {"signup:2": "Refused", "loot:s1": "Accepted", "signup:7": "Sent"}, label, "R6 receipts", st2)
+    why = lua2.eval("function(ns) return ns.outbox.reasonText(GuildaddonDB.outbox['signup:2']) end")(ns2)
+    check("level 60" in why, label, "R6 reason", why)
+    rows = lua2.eval("function(ns) local t = {} for _, r in ipairs(GuildaddonDB.loot.sessions.s1.rows) do t[#t+1] = r.k .. '=' .. ns.loot.status(r) end return table.concat(t, ',') end")(ns2)
+    check(rows == "0123456789abcdef=uploaded,89abcdef01234567=uploaded,fedcba9876543210=removed", label, "R6 loot rows", rows)
+    # superseded -> Conflict; Send mine re-signs with a newer time; Keep site drops it.
+    lua2.execute("GuildaddonDB.outbox['signup:2'].state = 'Pending' GuildaddonDB.outbox['signup:2'].id = 'c0ffee'")
+    lua2.eval("""function(ns) local r = ns.feed.receipt('00112233445566778899aabbccddeeff') r.id = 'c0ffee' r.error = 'superseded' r.reason = nil ns.outbox.refresh() end""")(ns2)
+    check(lua2.eval("function() return GuildaddonDB.outbox['signup:2'].state end")() == "Conflict", label, "R6 conflict")
+    t_before = lua2.eval("function() return GuildaddonDB.outbox['signup:2'].t end")()
+    lua2.globals().E2E_ADVANCE(5)
+    lua2.eval("function(ns) ns.signup.sendMine(2) end")(ns2)
+    e = lua2.eval("function() local e = GuildaddonDB.outbox['signup:2'] return e.state, e.t end")()
+    check(e[0] == "Pending" and e[1] > t_before, label, "R6 send mine", e, t_before)
+    lua2.eval("function(ns) GuildaddonDB.outbox['signup:2'].state = 'Conflict' ns.signup.keepSite(2) end")(ns2)
+    check(lua2.eval("function() return GuildaddonDB.outbox['signup:2'] == nil end")(), label, "R6 keep site")
+    # No receipt in 7 days: Expired; 7 days after an answer: removed.
+    lua2.globals().E2E_ADVANCE(8 * 86400)
+    lua2.eval("function(ns) ns.outbox.refresh() end")(ns2)
+    check(lua2.eval("function() local e = GuildaddonDB.outbox['signup:7'] return e and e.state end")() == "Expired", label, "R6 expired")
+    lua2.globals().E2E_ADVANCE(8 * 86400)
+    lua2.eval("function(ns) ns.outbox.refresh() end")(ns2)
+    check(lua2.eval("function() return GuildaddonDB.outbox['loot:s1'] == nil and GuildaddonDB.outbox['signup:7'] == nil end")(), label, "R6 pruned")
+
+
+# ---------- R7: A9 import signatures ----------
+def r7_imports(label):
+    env = {"id": "a" * 32, "t": harness.T0, "char": {"guid": harness.GUID}, "p": {"secret": "44" * 32}}
+    good = signing.site_import("link-ok", env)
+    unsigned = signing.string("link-ok", 1, env)
+    tampered = signing.site_import("link-ok", env, tamper=lambda e: e["p"].update(secret="55" * 32))
+    otherkey = signing.site_import("link-ok", env, seed=bytes(32))
+    roster = {"eventId": "e1", "instanceId": 409, "startsAt": harness.T0, "raidGroup": 2,
+              "roster": [{"name": "Testwin", "class": "WARRIOR", "role": None, "status": "ACCEPTED", "confirmed": True, "party": None, "slot": None}]}
+    signups = signing.site_import("signups", {"id": "b" * 32, "t": harness.T0, "char": {"guid": harness.GUID}, "p": roster})
+    run = """function(ns, s)
+      for k in pairs(printed) do printed[k] = nil end
+      ns.commands.import(s)
+      return GuildaddonDB.chars[E2E_GUID] and GuildaddonDB.chars[E2E_GUID].secret, printed[#printed] or ""
+    end"""
+    for key, cases in [(signing.TEST_PUB, [(good, "44" * 32, "Linked"), (unsigned, harness.SECRET, "isn't signed"),
+                                           (tampered, harness.SECRET, "isn't signed"), (otherkey, harness.SECRET, "isn't signed")]),
+                       ("", [(good, harness.SECRET, "no site key")])]:
+        for s, want, msg in cases:
+            lua, ns = harness.new(label, pubkey=key)
+            harness.login(lua)
+            secret, said = lua.eval(run)(ns, s)
+            check(secret == want and msg in said, label, "R7", key[:6], msg, secret, said)
+    lua, ns = harness.new(label)
+    harness.login(lua)
+    _, said = lua.eval(run)(ns, signups)
+    check("checked: 1" in said, label, "R7 signups with nulls verified", said)
+
+
+# ---------- R8: link v2 by the uploader ----------
+def r8_link_outbox(label):
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T - 3600)
+    priest(lua, ns)
+    harness.login(lua)
+    r = lua.eval("function(ns, c) local r = ns.linkStart(c, true) return r.ok, r.version, r.s end")(ns, golden.LINK_TEST_CODE)
+    check(list(r)[:2] == [True, 2], label, "R8 linkStart", r)
+    e = lua.eval("function() local e = GuildaddonDB.outbox['link:' .. E2E_GUID] return e.type, e.s, e.state end")()
+    check(list(e) == ["link", r[2], "Pending"], label, "R8 outbox", e)
+    check(lua.eval("function(ns) return #ns.outbox.relayable() end")(ns) == 0, label, "R8 never relayable")
+    bad = lua.eval("function(ns) local r = ns.linkStart('nope', true) return r.ok, r.err end")(ns)
+    check(list(bad) == [False, "code"], label, "R8 bad code", bad)
+    # The feed's me.links lists the link: Accepted.
+    me = signing.section("me", "chars:" + GOLD_GUID, GOLD_T, {"chars": [{"guid": GOLD_GUID, "name": "Testchar", "class": "PRIEST", "level": 60, "main": True}],
+                                                             "links": [{"guid": GOLD_GUID, "at": GOLD_T - 3000}], "signups": [], "user": {"display": "Testuser"}})
+    f = golden.feed_lua(signing.feed([me]), fetched=GOLD_T)
+    dump = lua.eval("function(ns) return ns.jsonEncode(GuildaddonDB.outbox) end")(ns)
+    lua2, ns2 = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=f)
+    lua2.eval("function(ns, j) GuildaddonDB.outbox = ns.jsonDecode(j) end")(ns2, dump)
+    harness.login(lua2)
+    lua2.eval("function(ns) ns.feed.verifyNow() end")(ns2)
+    check(lua2.eval("function() return GuildaddonDB.outbox['link:' .. E2E_GUID].state end")() == "Accepted", label, "R8 confirmed")
+
+
+# ---------- R9: loot tracker ----------
+T9 = 1793836800
+RAID = [["Testchar", "PRIEST", "Player-4395-0ABCDEF1", 2, True], ["Testwin", "WARRIOR", "Player-4395-0ABCDEF2", 0],
+        ["Testbench", "MAGE", "Player-4395-0ABCDEF3", 0], ["Testpug", "ROGUE", "Player-4395-0ABCDEF4", 0]]
+
+
+def loot_feed(officer=False):
+    secs = [signing.section("raids", "guild", T9, {"raids": [{"group": 2, "name": "Example raid", "instance": "Molten Core", "size": 40,
+                            "mode": "open", "kind": "recurring", "oneOff": None, "nights": [],
+                            "next": [{"event": "ev1", "start": T9 - 1800, "end": T9 + 9000, "cancelled": False}],
+                            "counts": {"TANK": 0, "HEALER": 0, "MELEE": 0, "RANGED": 0, "none": 0, "total": 0}}]}),
+            signing.section("chars", "guild", T9, {"chars": [{"guid": "Player-4395-0ABCDEF2", "name": "Testwin", "class": "WARRIOR", "level": 60},
+                                                            {"guid": "Player-4395-0ABCDEF1", "name": "Testchar", "class": "PRIEST", "level": 60}]})]
+    if officer:
+        secs.append(signing.section("officer", "chars:" + harness.GUID, T9, {"notes": [], "lootNotes": []}))
+    return golden.feed_lua(signing.feed(secs), fetched=T9)
+
+
+def loot_runtime(label, officer=False, ml=False, leader=False):
+    lua, ns = harness.new(label, t0=T9 + 60, feed_lua=loot_feed(officer))
+    harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    g = lua.globals()
+    g.E2E_RAID = lua.table_from([lua.table_from(m) for m in RAID])
+    g.E2E_ITEMS = lua.table_from({17204: lua.table_from(["Eye of Sulfuras", 5, 135000]), 16922: lua.table_from(["Leggings of Transcendence", 4]),
+                                  18814: lua.table_from(["Choker of the Fire Lord", 4]), 9999: lua.table_from(["Plain Ring", 3])})
+    if ml:
+        lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
+    if leader:
+        lua.execute("E2E_LEADER = true")
+    return lua, ns
+
+
+def link(item, name, q="a335ee"):
+    return "|cff%s|Hitem:%d::::::::60:::::|h[%s]|h|r" % (q, item, name)
+
+
+def r9_loot(label):
+    lua, ns = loot_runtime(label, ml=True)
+    fire = lua.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    fire("ENCOUNTER_START", 672, "Ragnaros", 9, 40)
+    fire("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
+    sess = lua.eval("function(ns) local s = ns.loot.current() return s and s.group, s and s.event, s and s.recording end")(ns)
+    check(list(sess) == [2, "ev1", True], label, "R9 session from ENCOUNTER_END and the feed", sess)
+    # Rolls with the configured convention, then the chat line naming the winner.
+    lua.execute("E2E_LOOT = { { item = 17204, name = 'Eye of Sulfuras', quality = 5 }, { item = 9999, name = 'Plain Ring', quality = 3 } }")
+    fire("LOOT_OPENED")
+    rows = lua.eval("function(ns) return #ns.loot.current().rows end")(ns)
+    check(rows == 1, label, "R9 loot window: epic and better only", rows)
+    pop = lua.eval("function(ns) local p = ns.loot.popupState() return p and p.name, p and #p.candidates end")(ns)
+    check(list(pop) == ["Eye of Sulfuras", 4], label, "R9 popup: the item and the raid as candidates", pop)
+    fire("CHAT_MSG_SYSTEM", "Testwin rolls 96 (1-100)")
+    fire("CHAT_MSG_SYSTEM", "Testbench rolls 98 (1-99)")
+    fire("CHAT_MSG_SYSTEM", "Testwin rolls 12 (1-100)")  # the first roll counts
+    rolls = lua.eval("function(ns) local t = {} for _, r in ipairs(ns.loot.rollsFor(ns.loot.current().rows[1].k)) do t[#t+1] = r.name .. r.roll .. r.kind end return table.concat(t, ',') end")(ns)
+    check(rolls == "Testwin96MS,Testbench98OS", label, "R9 rolls", rolls)
+    ok = lua.eval("function(ns) return ns.loot.give(1, 'Testwin') end")(ns)
+    given = lua.eval("function() return #E2E_GIVEN, E2E_GIVEN[1] and E2E_GIVEN[1].i end")()
+    check(ok and list(given) == [1, 2], label, "R9 GiveMasterLoot", given)
+    fire("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(17204, "Eye of Sulfuras", "ff8000"))
+    r = lua.eval("function(ns) local r = ns.loot.current().rows[1] return r.winner, r.wname, r.method, r.boss, r.enc, #ns.loot.current().rows end")(ns)
+    check(list(r) == ["Player-4395-0ABCDEF2", "Testwin", "MS", "Ragnaros", 672, 1], label, "R9 award", r)
+    # A raider's chat line adds a row; an OS roll sets OS; rare items are ignored; another locale parses with its strings.
+    fire("CHAT_MSG_SYSTEM", "Testpug rolls 55 (1-99)")
+    fire("CHAT_MSG_LOOT", "Testpug receives loot: %s." % link(16922, "Leggings of Transcendence"))
+    fire("CHAT_MSG_LOOT", "Testpug receives loot: %s." % link(9999, "Plain Ring", "0070dd"))
+    lua.execute('LOOT_ITEM = "%s bekommt Beute: %s."')
+    fire("CHAT_MSG_LOOT", "Testbench bekommt Beute: %s." % link(18814, "Choker of the Fire Lord"))
+    lua.execute("LOOT_ITEM = '%s receives loot: %s.'")
+    got = lua.eval("function(ns) local t = {} for _, r in ipairs(ns.loot.current().rows) do t[#t+1] = r.item .. ':' .. tostring(r.wname) .. ':' .. tostring(r.method) end return table.concat(t, ',') end")(ns)
+    check(got == "17204:Testwin:MS,16922:Testpug:OS,18814:Testbench:nil", label, "R9 rows", got)
+    # A row without a winner blocks sending; the review lists it, and winners not linked on the site.
+    lua.eval("function(ns) ns.loot.addRow({ item = 17063, name = 'Band of Accuria' }) end")(ns)
+    rv = lua.eval("function(ns) local v = ns.loot.review() local c = {} for _, x in ipairs(v.checks) do c[#c+1] = x.level .. ':' .. x.code end return v.total, v.withWinner, v.needsWinner, v.notLinked, table.concat(c, ',') end")(ns)
+    check(list(rv) == [4, 3, 1, 2, "error:needs-winner,warn:not-linked,warn:not-linked"], label, "R9 review", rv)
+    nr = lua.eval("function(ns) return ns.loot.markReady() end")(ns)
+    check(list(nr) == [None, "needs-winner"], label, "R9 blocked", nr)
+    k = lua.eval("function(ns) return ns.loot.current().rows[4].k end")(ns)
+    lua.eval("function(ns, k) ns.loot.edit(k, { wname = 'Testwin', method = 'COUNCIL', note = 'vote' }) end")(ns, k)
+    ok = lua.eval("function(ns) return ns.loot.markReady() end")(ns)
+    check(ok is True, label, "R9 ready", ok)
+    s = lua.eval("function(ns) return GuildaddonDB.outbox['loot:' .. ns.loot.current().id].s end")(ns)
+    _, env = decoded(s)
+    items = env["p"]["items"]
+    check(env["p"]["group"] == 2 and env["p"]["event"] == "ev1" and env["p"]["ml"] == harness.GUID and len(items) == 4, label, "R9 payload", env["p"])
+    check(items[3]["method"] == "COUNCIL" and items[3]["note"] == "vote" and items[3]["winner"] == "Player-4395-0ABCDEF2", label, "R9 edited row", items[3])
+    check(golden.sig_ok(env, harness.SECRET), label, "R9 signed")
+    # After sending, a changed winner carries `was`; a removed row is sent as gone.
+    lua.globals().E2E_ADVANCE(30)
+    k1 = lua.eval("function(ns) return ns.loot.current().rows[1].k end")(ns)
+    lua.eval("function(ns, k) ns.loot.edit(k, { wname = 'Testbench' }) end")(ns, k1)
+    st = lua.eval("function(ns) local r = ns.loot.current().rows[1] return r.was, ns.loot.status(r) end")(ns)
+    check(list(st) == ["Player-4395-0ABCDEF2", "edited"], label, "R9 was", st)
+    # Who may send: not the ML, not the leader, no officer section -> refused; the leader or an officer may.
+    for kw, want in [({}, False), ({"leader": True}, True), ({"officer": True}, True)]:
+        lua3, ns3 = loot_runtime(label, **kw)
+        can = lua3.eval("function(ns) return (ns.loot.canSend()) end")(ns3)
+        toast = lua3.eval("function(ns) return ns.loot.toastEnabled() end")(ns3)
+        check(can is want and toast is want, label, "R9 who may send / toast default", kw, can, toast)
+    lua3.execute("GuildaddonDB.settings.toast = false")
+    check(lua3.eval("function(ns) return ns.loot.toastEnabled() end")(ns3) is False, label, "R9 toast setting")
+    lua4, ns4 = loot_runtime(label)
+    lua4.eval("function(ns) ns.loot.start(true) ns.loot.addRow({ item = 1, name = 'x', wname = 'Testwin' }) end")(ns4)
+    check(list(lua4.eval("function(ns) return ns.loot.markReady() end")(ns4)) == [None, "perm"], label, "R9 raider can't send")
+    # The toast fires for a sender with the item and winner.
+    toasts = lua.eval("function(ns) local t = {} ns.loot.onToast[#ns.loot.onToast+1] = function(x) t[#t+1] = x end E2E_FIRE('CHAT_MSG_LOOT', 'Testwin receives loot: |cffa335ee|Hitem:19137::|h[Onslaught Girdle]|h|r.') return t[1] end")(ns)
+    check(toasts and "Testwin" in toasts and "Onslaught Girdle" in toasts, label, "R9 toast", toasts)
+
+
+# ---------- R10: guild relay ----------
+def wire(src, dst, dst_name, src_sender):
+    """Hand every message src sent (since the last call) to dst, as the server would: GUILD to everyone, WHISPER to its target."""
+    sent = src.globals().E2E_TAKE_SENT()
+    out = []
+    for i in range(1, len(sent) + 1):
+        m = sent[i]
+        raw = bytes.fromhex(m.hex)
+        out.append((m.prefix, raw.decode("latin-1"), m.channel, m.target))
+        if m.channel == "GUILD" or (m.channel == "WHISPER" and m.target and m.target.split("-")[0] == dst_name):
+            dst.globals().E2E_DELIVER_HEX(m.prefix, m.hex, m.channel, src_sender)
+    return out
+
+
+def r10_relay(label):
+    # A: uploader on this PC (Feed.lua fresh). B: a guildmate without the uploader, nothing cached.
+    a, nsa = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+    harness.login(a)
+    a.eval("function(ns) ns.feed.verifyNow() end")(nsa)
+    b, nsb = harness.new(label, guid="Player-1234-0ABCDEF3", t0=GOLD_T + 60, db="{ chars = { ['Player-1234-0ABCDEF3'] = { secret = '%s' } }, outbox = {}, settings = {} }" % ("66" * 32))
+    b.execute("E2E_NAME = 'Testbench' UnitFullName = function() return 'Testbench', 'Example' end UnitClass = function() return 'Mage', 'MAGE' end")
+    harness.login(b)
+    check(sections(b, nsb) == [] and b.eval("function(ns) return ns.relay.status() end")(nsb) == "none", label, "R10 B starts empty")
+    # B queues a signup (and a link string, which must never travel).
+    b.eval("function(ns) ns.signup.set('Player-1234-0ABCDEF3', 2, 'Frost', 'secret note') end")(nsb)
+    b.execute("GuildaddonDB.outbox['link:x'] = { type = 'link', s = '!BF:link:v2:abc', t = GetServerTime(), state = 'Pending' }")
+    log, sizes = [], []
+    combat_checked = False
+    for step in range(400):
+        for x in (a, b):
+            x.globals().E2E_ADVANCE(0.5)
+        log += [("A",) + m for m in wire(a, b, "Testbench", "Testchar-Example")]
+        log += [("B",) + m for m in wire(b, a, "Testchar", "Testbench-Example")]
+        if not combat_checked and any(m[0] == "A" and m[2].startswith("D") for m in log):
+            # Combat pauses bulk transfers.
+            a.execute("E2E_COMBAT = true")
+            a.globals().E2E_ADVANCE(5)
+            paused = wire(a, b, "Testbench", "Testchar-Example")
+            check(not any(m[1].startswith("D") for m in paused), label, "R10 combat pause", len(paused))
+            a.execute("E2E_COMBAT = false")
+            combat_checked = True
+        if sections(b, nsb) == GUILD and b.eval("function() local e = GuildaddonDB.outbox['signup:2'] return e and e.state end")() == "Relayed":
+            break
+    check(sections(b, nsb) == GUILD, label, "R10 B got the guild sections only", sections(b, nsb))
+    check(any(m[0] == "A" and m[2].startswith("HI uploader=1 rev=") and m[3] == "GUILD" for m in log), label, "R10 beacon")
+    check(any(m[0] == "B" and m[2].startswith("REQ ") and m[3] == "WHISPER" for m in log), label, "R10 request")
+    bulk = [m for m in log if re.match(r"^[DO]\w{4}:\d+:\d+:", m[2]) and m[3] == "WHISPER"]
+    check(bulk and all(len(m[2]) <= 255 and len(m[2].split(":", 3)[3]) <= 240 for m in bulk), label, "R10 chunk sizes")
+    check(not any(m[3] in ("GUILD", "RAID") and re.match(r"^[DO]\w{4}:", m[2]) for m in log), label, "R10 bulk only by whisper")
+    check(b.eval("function() return GuildaddonDB.feedCache.guild.raids ~= nil end")(), label, "R10 B cached")
+    # The relay holds B's signup string unchanged; B's entry is Relayed to A; the link string never left B.
+    held = a.eval("function() local t = {} for _, r in ipairs(GuildaddonDB.relay) do t[#t+1] = r.s end return t end")()
+    bs = b.eval("function() return GuildaddonDB.outbox['signup:2'].s end")()
+    check(lua_list(held) == [bs], label, "R10 relay[] holds the string unchanged", lua_list(held))
+    e = b.eval("function() local e = GuildaddonDB.outbox['signup:2'] return e.state, e.relayedTo end")()
+    check(list(e) == ["Relayed", "Testchar"], label, "R10 relayed", e)
+    check(not any("link" in m[2] for m in log), label, "R10 no link strings on the wire")
+    # 600 B/s: no window of 1 s carries more than 600 bytes of A's bulk messages plus the burst.
+    check(b.eval("function() return GuildaddonDB.outbox['link:x'].state end")() == "Pending", label, "R10 link stays")
+    # Reassembly timeout: a partial transfer is dropped after 30 s and a late chunk doesn't complete it.
+    b.globals().E2E_DELIVER("GUILDADDON", "Dzzzz:1:2:abc", "WHISPER", "Testchar-Example")
+    b.globals().E2E_ADVANCE(31)
+    b.globals().E2E_DELIVER("GUILDADDON", "Dzzzz:2:2:def", "WHISPER", "Testchar-Example")
+    check(sections(b, nsb) == GUILD, label, "R10 reassembly timeout")
+
+
+def throttle_check(label):
+    """600 B/s: A's sends over time never exceed the cap (plus one second of burst)."""
+    a, nsa = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+    harness.login(a)
+    a.eval("function(ns) ns.feed.verifyNow() end")(nsa)
+    a.execute("""E2E_TIMES = {}
+      local send = C_ChatInfo.SendAddonMessage
+      C_ChatInfo.SendAddonMessage = function(p, m, c, t) E2E_TIMES[#E2E_TIMES+1] = { GetTime(), #m + #p } return send(p, m, c, t) end""")
+    a.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testbench-Example")
+    a.globals().E2E_ADVANCE(60)
+    times = [(a.globals().E2E_TIMES[i][1], a.globals().E2E_TIMES[i][2]) for i in range(1, len(a.globals().E2E_TIMES) + 1)]
+    total = sum(n for _, n in times)
+    check(total > 1500, label, "throttle: something was sent", total)
+    for t0, _ in times:
+        window = sum(n for t, n in times if t0 <= t < t0 + 1)
+        check(window <= 1200, label, "throttle: more than 600 B/s (+burst)", t0, window)
+    span = times[-1][0] - times[0][0]
+    check(span >= (total - 600) / 600 - 0.5, label, "throttle: too fast", total, span)
+
+
+TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
+         r8_link_outbox, r9_loot, r10_relay, throttle_check]
+
+
+def main():
+    failed = 0
+    for label in ("luajit", "lua51"):
+        for t in TESTS:
+            try:
+                t(label)
+            except Exception as e:  # report every requirement, not only the first failure
+                failed += 1
+                print("FAIL", label, t.__name__, repr(e)[:600])
+    if failed:
+        raise AssertionError("%d sync requirement test(s) failed" % failed)
+    print("sync tests passed (%d requirements x 2 runtimes)" % len(TESTS))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

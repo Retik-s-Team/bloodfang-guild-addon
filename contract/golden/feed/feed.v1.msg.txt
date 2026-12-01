@@ -1,0 +1,5 @@
+BF-FEED-1
+raids
+guild
+1764547200
+{"raids":[{"counts":{"HEALER":1,"MELEE":0,"RANGED":0,"TANK":1,"none":1,"total":3},"group":2,"instance":"Molten Core","kind":"recurring","mode":"open","name":"Example raid","next":[{"cancelled":false,"end":1764741600,"event":"cgoldenevent0000000000001","start":1764730800},{"cancelled":false,"end":1765346400,"event":"cgoldenevent0000000000002","start":1765335600},{"cancelled":true,"end":1765951200,"event":"cgoldenevent0000000000003","start":1765940400}],"nights":[{"end":"22:00","start":"19:00","tz":"America/Los_Angeles","weekday":2}],"oneOff":null,"size":40}]}
