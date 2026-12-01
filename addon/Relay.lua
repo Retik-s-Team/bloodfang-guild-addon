@@ -6,6 +6,11 @@
 -- and link strings. Limits: 255-byte messages, 240-byte chunks with a reassembly timeout, bulk only by WHISPER,
 -- ChatThrottleLib when loaded and an own cap of 600 B/s, one bulk transfer at a time, paused in combat and encounters,
 -- 2-8 s random wait before asking.
+-- Retries (owner round 3): a push that finds no relay, or gets no OK, stays queued and is tried again when a guildmate
+-- who runs the uploader comes online (their beacon, a guild roster update or the "has come online" line for a known
+-- uploader runner) and on a 60 s timer that backs off (1, 2, 5, 10, 15 minutes). One outbox transfer in flight at a time;
+-- an entry is Relayed only on the relay's OK. Asking the guild ("WHO") happens at most every 2 minutes (30 s right after
+-- a known uploader runner comes online). Each attempt goes to the sync log (Outbox.lua outbox.log).
 local _, ns = ...
 local relay = {}
 ns.relay = relay
@@ -27,6 +32,18 @@ local bulkActive = false
 local budget, lastTick = RATE, nil
 local lastBeacon, asked, askPending = -1e9, {}, false
 local ticker
+local RETRY = { 60, 120, 300, 600, 900 } -- seconds to the next try after 1, 2, 3, 4, 5+ failed tries
+local INFLIGHT = 90         -- seconds to wait for a relay's OK
+local WHO_EVERY = 120       -- the retry timer asks the guild at most this often
+local WHO_PRESENCE = 30     -- ... and this often right after a known uploader runner comes online
+local ROSTER_EVERY = 10     -- guild roster scans, at most this often
+local RETRY_TICK = 60
+local PEER_FORGET = 30 * 86400
+local inflight              -- { to, at, ids = { [envelope id] = true } }: the outbox transfer waiting for its OK
+local fails, nextTry = 0, 0 -- failed tries in a row (backoff) and the server time of the next retry
+local lastWho = -1e9
+local online                -- guild roster: short name -> true while online (nil before the first scan)
+local lastRoster, rosterLater = -1e9, false
 relay.onChange = {}
 
 local function db() return ns.db() end
@@ -162,17 +179,138 @@ local function answer(sender, list)
 end
 
 -- ---------- outbox relay ----------
--- Members without the uploader hand their pending signup and loot strings to the chosen relay.
-function relay.pushOutbox()
+local function plural(n, one) return n .. " " .. one .. (n == 1 and "" or "s") end
+local function waiting() return ns.outbox.relayable() end
+local function backoff()
+  fails = fails + 1
+  nextTry = now() + RETRY[math.min(fails, #RETRY)]
+end
+local function knownRunner(name)
+  local p = db().relayPeers
+  return type(p) == "table" and p[short(name)] ~= nil
+end
+
+-- Asks the guild who runs the uploader (relays answer with their beacon) and asks the client for a fresh guild roster.
+-- why: "login", "retry" (the timer) or "online" (a known uploader runner came online).
+function relay.askWho(why)
+  if ns.feed.uploaderHere() or not (IsInGuild and IsInGuild()) then return false end
+  if clock() - lastWho < (why == "online" and WHO_PRESENCE or WHO_EVERY) then return false end
+  lastWho = clock()
+  send("WHO", "GUILD")
+  local n = #waiting()
+  if n > 0 then
+    if why ~= "online" then backoff() end
+    ns.outbox.log(("No guildmate with the uploader online. Asked the guild who runs it (%s waiting)."):format(plural(n, "string")), "warn")
+    changed()
+  end
+  if C_GuildInfo and C_GuildInfo.GuildRoster then pcall(C_GuildInfo.GuildRoster) elseif GuildRoster then pcall(GuildRoster) end
+  return true
+end
+
+-- The transfer in flight got no OK in time: log it and back off.
+function relay.timedOut()
+  if not inflight then return end
+  ns.outbox.log(("No answer from %s. Will try again."):format(short(inflight.to)), "bad")
+  inflight = nil
+  backoff()
+  changed()
+end
+
+-- Members without the uploader hand their pending signup and loot strings to the chosen relay: one transfer at a time,
+-- not before the backoff allows (force: a relay just announced itself, so try at once).
+function relay.pushOutbox(force)
+  if ns.feed.uploaderHere() then return 0 end
   local to = relay.chosen()
   if not to then return 0 end
-  local items = ns.outbox.relayable()
+  if inflight then
+    if now() - inflight.at < INFLIGHT then return 0 end
+    relay.timedOut()
+  end
+  if force == true then fails, nextTry = 0, 0 end
+  if now() < nextTry then return 0 end
+  local items = waiting()
   if #items == 0 then return 0 end
-  local list = ns.array()
-  for _, e in ipairs(items) do if e.type == "signup" or e.type == "loot" then list[#list + 1] = e.s end end
-  if #list == 0 then return 0 end
+  local list, ids, try = ns.array(), {}, 0
+  for _, e in ipairs(items) do
+    list[#list + 1] = e.s
+    if e.id then ids[e.id] = true end
+    e.tries, e.lastTry, e.lastTo = (e.tries or 0) + 1, now(), short(to)
+    if e.tries > try then try = e.tries end
+  end
+  inflight = { to = to, at = now(), ids = ids }
   bulk(to, "O", ns.jsonEncode({ strings = list }))
+  ns.outbox.log(("Sent %s to %s for its uploader (try %d)."):format(plural(#list, "string"), short(to), try), "warn")
+  changed()
   return #list
+end
+
+-- The retry timer: a timed-out transfer, then the next try once the backoff allows (a push to the relay we know, else a
+-- WHO to find one).
+function relay.retryTick()
+  if ns.feed.uploaderHere() then return end
+  if #waiting() == 0 then fails, nextTry = 0, 0 return end
+  if inflight and now() - inflight.at >= INFLIGHT then relay.timedOut() end
+  if inflight or now() < nextTry then return end
+  if relay.chosen() then relay.pushOutbox() else relay.askWho("retry") end
+end
+
+-- Guildmates came online (short names): with strings waiting, send to a relay we know, or ask the guild when one of them
+-- is a known uploader runner (their beacon answers).
+function relay.presence(names)
+  if ns.feed.uploaderHere() or #waiting() == 0 then return end
+  if relay.chosen() then
+    if not inflight then relay.pushOutbox() end
+    return
+  end
+  for _, n in ipairs(names or {}) do
+    if not isMe(n) and knownRunner(n) then
+      if C_Timer and C_Timer.After then
+        C_Timer.After(2 + math.random() * 6, function() if not relay.chosen() then relay.askWho("online") end end)
+      end
+      return
+    end
+  end
+end
+
+-- GUILD_ROSTER_UPDATE (at most every 10 s): who came online since the last scan (the first scan: everyone online).
+function relay.scanRoster()
+  if not (GetNumGuildMembers and GetGuildRosterInfo) then return end
+  local t = clock()
+  if t - lastRoster < ROSTER_EVERY then
+    if not rosterLater and C_Timer and C_Timer.After then
+      rosterLater = true
+      C_Timer.After(ROSTER_EVERY - (t - lastRoster), function() rosterLater = false relay.scanRoster() end)
+    end
+    return
+  end
+  lastRoster = t
+  local total = tonumber((GetNumGuildMembers())) or 0
+  local nowOn, came, first = {}, {}, online == nil
+  for i = 1, math.min(total, 1000) do
+    local name, _, _, _, _, _, _, _, isOnline = GetGuildRosterInfo(i)
+    if type(name) == "string" and isOnline then
+      local n = short(name)
+      nowOn[n] = true
+      if first or not online[n] then came[#came + 1] = n end
+    end
+  end
+  online = nowOn
+  relay.presence(came)
+end
+
+-- What a waiting relayable entry is doing, for the Outbox (nil: not waiting for a relay): kind "waiting" (nobody with
+-- the uploader online), "sending" (handed to `to`, no OK yet) or "retry" (a relay is online; next try at `next`); tries.
+function relay.waitInfo(e)
+  if type(e) ~= "table" or not TYPES[e.type] or (e.state or "Pending") ~= "Pending" or ns.feed.uploaderHere() then return nil end
+  local info = { tries = e.tries or 0, last = e.lastTry }
+  if inflight and e.id and inflight.ids[e.id] then
+    info.kind, info.to = "sending", short(inflight.to)
+  else
+    local to = relay.chosen()
+    if to then info.kind, info.to, info.next = "retry", short(to), math.max(nextTry, now())
+    else info.kind = "waiting" end
+  end
+  return info
 end
 
 -- Relay side: keep each string unchanged; answer with the envelope ids kept.
@@ -185,7 +323,9 @@ local function keep(sender, strings)
       local ty, v, j = ns.decodeString(s)
       if ty and TYPES[ty] == v and type(j) == "table" and type(j.id) == "string" and type(j.sig) == "string" then
         if not seen[s] then
-          d.relay[#d.relay + 1] = { s = s, type = ty, id = j.id, from = short(sender), t = now() }
+          -- the signer's GUID and this (holding) WoW account ride along, like the outbox entries
+          d.relay[#d.relay + 1] = { s = s, type = ty, id = j.id, from = short(sender), t = now(),
+            guid = type(j.char) == "table" and j.char.guid or nil, account = d.account }
           seen[s] = true
         end
         ids[#ids + 1] = j.id
@@ -239,10 +379,13 @@ local function onMessage(prefix, msg, channel, sender)
     if up == "1" then
       local name = sender
       peers[name] = { name = name, rev = rev, t = tonumber(t), seen = now() }
+      local d = db()
+      d.relayPeers = d.relayPeers or {}
+      d.relayPeers[short(name)] = now() -- remembered, so their coming online later is a reason to ask
       if tonumber(t) > ns.feed.guildT() then ns.feed.newerAnnounced = true end
       changed()
       ask()
-      if not ns.feed.uploaderHere() then C_Timer.After(1 + math.random() * 4, relay.pushOutbox) end
+      if not ns.feed.uploaderHere() then C_Timer.After(1 + math.random() * 4, function() relay.pushOutbox(true) end) end
     elseif msg == "WHO" and ns.feed.uploaderHere() then
       C_Timer.After(2 + math.random() * 6, function() relay.beacon(true) end)
     end
@@ -250,7 +393,18 @@ local function onMessage(prefix, msg, channel, sender)
     local kind = msg:sub(1, 1)
     if msg:sub(1, 4) == "REQ " then answer(sender, msg:sub(5))
     elseif msg:sub(1, 3) == "OK " then
-      for id in msg:sub(4):gmatch("[^,]+") do ns.outbox.markRelayed(id, short(sender)) end
+      local n = 0
+      for id in msg:sub(4):gmatch("[^,]+") do
+        n = n + (ns.outbox.markRelayed(id, short(sender)) or 0)
+        if inflight then inflight.ids[id] = nil end
+      end
+      if inflight and short(inflight.to) == short(sender) then
+        local left = next(inflight.ids)
+        inflight = nil
+        if left then backoff() else fails, nextTry = 0, 0 end
+      end
+      if n > 0 then ns.outbox.log(("%s confirmed %s for its uploader."):format(short(sender), plural(n, "string")), "ok") end
+      if #waiting() > 0 and C_Timer and C_Timer.After then C_Timer.After(2, function() relay.pushOutbox() end) end
       changed()
     elseif kind == "D" or kind == "O" then chunk(sender, kind, msg) end
   end
@@ -258,16 +412,44 @@ end
 relay.onMessage = onMessage
 ns.on("CHAT_MSG_ADDON", onMessage)
 
--- Login: relays beacon after the feed is checked, then every 5 minutes; others ask once who runs the uploader.
+-- "<name> has come online." (ERR_FRIEND_ONLINE_SS, for friends and guild members): the name, or nil.
+local onlinePattern
+local function onlineName(msg)
+  if type(msg) ~= "string" then return nil end
+  if not onlinePattern then
+    if type(ERR_FRIEND_ONLINE_SS) ~= "string" then return nil end
+    local p = ERR_FRIEND_ONLINE_SS:gsub("([%^%$%(%)%.%[%]%*%+%-%?|])", "%%%1")
+    onlinePattern = "^" .. p:gsub("%%s", "(.-)") .. "$"
+  end
+  return msg:match(onlinePattern)
+end
+
+-- Login: relays beacon after the feed is checked, then every 5 minutes; others ask once who runs the uploader and run
+-- the retry timer.
 ns.on("PLAYER_LOGIN", function()
   if not (C_Timer and C_Timer.After) then return end
+  local d = db()
+  if type(d.relayPeers) == "table" then
+    for n, t in pairs(d.relayPeers) do if type(t) ~= "number" or now() - t > PEER_FORGET then d.relayPeers[n] = nil end end
+  end
   C_Timer.After(20 + math.random() * 20, function()
     if ns.feed.uploaderHere() then
       relay.beacon(true)
       if C_Timer.NewTicker then C_Timer.NewTicker(BEACON_EVERY, function() relay.beacon(true) end) end
-    elseif IsInGuild and IsInGuild() then
-      send("WHO", "GUILD")
+    else
+      relay.askWho("login")
     end
   end)
+  if C_Timer.NewTicker then C_Timer.NewTicker(RETRY_TICK, function() relay.retryTick() end) end
 end)
-ns.outbox.onChange[#ns.outbox.onChange + 1] = function() if relay.chosen() then C_Timer.After(1, relay.pushOutbox) end end
+ns.on("PLAYER_ENTERING_WORLD", function()
+  if C_Timer and C_Timer.After then C_Timer.After(10, function() if relay.chosen() then relay.pushOutbox() end end) end
+end)
+ns.on("GUILD_ROSTER_UPDATE", function() relay.scanRoster() end)
+ns.on("CHAT_MSG_SYSTEM", function(msg)
+  local n = onlineName(msg)
+  if n then relay.presence({ short(n) }) end
+end)
+ns.outbox.onChange[#ns.outbox.onChange + 1] = function()
+  if relay.chosen() then C_Timer.After(1, function() relay.pushOutbox() end) end
+end

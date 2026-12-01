@@ -570,9 +570,10 @@ ERR_FRIEND_ONLINE_SS = "|Hplayer:%s|h[%s]|h has come online."
 
 
 def bench(label, extra_db=""):
-    """A guildmate without the uploader (no Feed.lua), with a guild roster the test controls."""
+    """A guildmate without the uploader (no Feed.lua), with a guild roster the test controls. Location sharing is off, so
+    the guild channel carries only relay traffic."""
     b, nsb = harness.new(label, guid=BENCH, t0=GOLD_T + 60,
-                         db="{ chars = { ['%s'] = { secret = '%s' } }, outbox = {}, settings = {} %s }" % (BENCH, "66" * 32, extra_db))
+                         db="{ chars = { ['%s'] = { secret = '%s' } }, outbox = {}, settings = { location = false } %s }" % (BENCH, "66" * 32, extra_db))
     b.execute("E2E_NAME = 'Testbench' UnitFullName = function() return 'Testbench', 'Example' end UnitClass = function() return 'Mage', 'MAGE' end")
     b.execute(ROSTER_STUBS)
     harness.login(b)

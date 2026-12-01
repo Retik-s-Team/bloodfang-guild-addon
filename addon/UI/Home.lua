@@ -1,5 +1,6 @@
--- Home (mockup frames a and a2): three action tiles, the next three raid nights, your characters; on a first run (character
--- not linked, or no site data yet) the welcome page with the link prompt.
+-- Home (mockup frames a and a2): three action tiles, the next three raid nights, your characters (all of this WoW
+-- account's, scrolling when they don't fit); on a first run (character not linked, or no site data yet) the welcome page:
+-- Link this character as the main action, then an overview (linked characters, next raid night, sync).
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -136,16 +137,22 @@ local function drawRaids(c, y, bw)
 end
 
 local STATE_NOTE = { pending = "waiting for the site", relink = "log in to relink", ["not-linked"] = "log in to link" }
-local function drawChars(c, y, bw, bh)
-  y = c:sec("chSec", 0, y, bw, "Your characters", "ones you've logged in to with the addon")
-  c:hline("chTop", 0, y, bw)
-  local xs, ws = K.cols(bw, { "fr", 70, 190, 120 })
-  local me = UnitGUID("player")
+local ROW = 35
+-- Every character of this WoW account (up to 50 or more): rows of the mockup's 35 px, as many as fit; the mouse wheel
+-- scrolls by a row and a thin bar on the right shows where you are.
+local function drawChars(c, st, y, bw, bh)
   local rows = K.toons()
-  local fit = math.max(1, math.floor((bh - y - 1) / 35))
-  for i, t in ipairs(rows) do
-    if i > fit then break end
-    local ry = y + 1 + (i - 1) * 35
+  y = c:sec("chSec", 0, y, bw, "Your characters", "This WoW account: " .. K.plural(#rows, "character"))
+  c:hline("chTop", 0, y, bw)
+  local fit = math.max(1, math.floor((bh - y - 1) / ROW))
+  local first = math.max(0, math.min(st.chScroll or 0, #rows - fit))
+  st.chScroll = first
+  local scroll = #rows > fit
+  local xs, ws = K.cols(bw - (scroll and 12 or 0), { "fr", 70, 190, 120 })
+  local me = UnitGUID("player")
+  for i = 1, math.min(fit, #rows - first) do
+    local t = rows[first + i]
+    local ry = y + 1 + (i - 1) * ROW
     local key = "ch" .. i
     c:classIcon(key .. "Icon", xs[1], ry, 16, t.class, { mid = 34 })
     c:text(key .. "Name", t.name or "?", xs[1] + 23, ry, { size = 13, color = K.classHex(t.class), mid = 34 })
@@ -156,19 +163,72 @@ local function drawChars(c, y, bw, bh)
     local note = t.guid == me and "playing now" or STATE_NOTE[state]
     if t.guid == me and not K.isLinked(state) and state ~= "pending" then note = "link it now" end
     if note then c:text(key .. "Note", note, xs[4] + ws[4], ry, { size = 12, color = "ink3", right = true, mid = 34 }) end
-    c:hline(key .. "Line", 0, ry + 34, bw)
+    c:hline(key .. "Line", 0, ry + 34, bw - (scroll and 12 or 0))
+  end
+  if scroll then
+    local top, h = y + 1, fit * ROW - 1
+    c:rect("chTrack", bw - 3, top, 3, h, "line", 1, "BACKGROUND", 1)
+    local th = math.max(18, math.floor(h * fit / #rows))
+    c:rect("chThumb", bw - 3, top + math.floor((h - th) * first / (#rows - fit)), 3, th, "gold2", 1, "BORDER", 1)
   end
 end
+function page.wheel(st, d) st.chScroll = math.max(0, (st.chScroll or 0) - d) end
 
--- a2: first run.
+-- First run, the overview: what is linked, the next raid night, how sync stands (with the way to the Sync page).
+local function drawOverview(c, y, bw)
+  y = c:sec("ovSec", 0, y, bw, "Overview")
+  c:hline("ovTop", 0, y, bw)
+  local toons = K.toons()
+  local linked = 0
+  for _, t in ipairs(toons) do if K.isLinked(K.linkState(t.guid)) then linked = linked + 1 end end
+  local up = K.upcoming(1)[1]
+  local s = UI.syncSummary and UI.syncSummary() or {}
+  local last = api("feed", "lastUpdate")
+  local wait = api("outbox", "waiting") or 0
+  local rows = {
+    { "Characters", ("%d of %d characters linked"):format(linked, #toons), "Characters", function() UI.show("chars") end },
+    { "Next raid night", up and ("%s · %s %s"):format(up.raid.instance or up.raid.name or "?", K.day(up.start), K.range(up.start, up["end"]))
+      or "No raid nights in the site data", up and "Raids" or nil, function() UI.show("raids") end },
+    { "Sync", table.concat({ s.line2 ~= "" and s.line2 or "No uploader, no relay online",
+      wait > 0 and (K.plural(wait, "string") .. " waiting to send") or "nothing waiting to send",
+      last and ("site data from " .. K.when(last)) or "no site data yet" }, " · "), "Open Sync", function() UI.show("sync") end },
+  }
+  y = y + 1
+  for i, r in ipairs(rows) do
+    local key = "ov" .. i
+    local bwid = 0
+    if r[3] then
+      local _, w = c:button(key .. "Btn", bw - 8, y, r[3], { sm = true, right = true, onClick = r[4] })
+      bwid = w + 16
+    end
+    local fs = c:text(key .. "V", r[2], 170, y + 13, { size = 12.5, color = "ink2", w = bw - 170 - 8 - bwid, wrap = true, spacing = 2 })
+    local rh = math.max(44, math.ceil(fs:GetHeight()) + 26)
+    c:text(key .. "L", r[1], 8, y, { size = 13, mid = rh })
+    if r[3] then c:button(key .. "Btn", bw - 8, y, r[3], { sm = true, right = true, mid = rh, onClick = r[4] }) end
+    c:hline(key .. "Line", 0, y + rh, bw)
+    y = y + rh + 1
+  end
+  return y
+end
+
+-- a2: first run. The welcome card holds the main action, Link this character, with what linking does beside it.
 local function drawWelcome(c, bw, notLinked, noFeed)
   local y = 0
   local me = K.me()
   if notLinked then
-    local _, h = c:banner("linkBan", 0, y, bw, "warn", "Link " .. (me.name or "this character") .. " to get started.",
-      "Linking ties this character to your account on the guild site so its signups and loot count.",
-      { action = "Link this character", onAction = function() UI.show("chars", { tab = "link" }) end })
-    y = y + h + 8
+    local pad, tx = 16, 16 + 34 + 14
+    local btn, w = c:button("linkBtn", bw - pad, pad, "Link this character", { variant = "pri", right = true,
+      onClick = function() UI.show("chars", { tab = "link" }) end })
+    local tw = bw - pad - w - 24 - tx
+    c:classIcon("linkIcon", pad, pad, 34, me.class)
+    c:text("linkTitle", "Link " .. (me.name or "this character") .. " to get started", tx, pad - 1, { size = 15, color = "gold", w = tw })
+    local fs = c:text("linkText", "Linking ties this character to your account on the guild site, so its raid signups and loot count as yours. It takes a code from the site's Link page.",
+      tx, pad + 22, { size = 12, color = "ink2", w = tw, wrap = true, spacing = 2 })
+    local h = math.max(34 + 2 * pad, pad + 22 + math.ceil(fs:GetHeight()) + pad)
+    btn:ClearAllPoints()
+    btn:SetPoint("TOPLEFT", c.frame, "TOPLEFT", bw - pad - w, -math.floor((h - 26) / 2))
+    c:box("linkCard", 0, 0, bw, h, "bg2", "edge2")
+    y = h + 12
   end
   if noFeed then
     local _, h
@@ -177,29 +237,9 @@ local function drawWelcome(c, bw, notLinked, noFeed)
     else
       _, h = c:banner("dataBan", 0, y, bw, "info", "No site data yet.", "Raids and rosters show up after your first sync: install the uploader, or log in while a guildmate with the uploader is online.")
     end
-    y = y + h
+    y = y + h + 12
   end
-  y = c:sec("whatSec", 0, y + 18, bw, "What the addon does")
-  c:hline("whatTop", 0, y, bw)
-  local rows = { { "Characters", "Link your characters to the site." }, { "Raids & Signups", "Sign up for raids and see the roster." },
-    { "Loot", "Records who got what during a raid and sends it to the site." },
-    { "Guild bank and recipes", "Saved when you open the bank or a profession window (unchanged)." } }
-  local xs = K.cols(bw, { 180, "fr" })
-  for i, r in ipairs(rows) do
-    local ry = y + 1 + (i - 1) * 35
-    c:text("what" .. i, r[1], xs[1], ry, { size = 13, color = "ink", mid = 34 })
-    c:text("what" .. i .. "T", r[2], xs[2], ry, { size = 12, color = "ink2", mid = 34 })
-    c:hline("what" .. i .. "L", 0, ry + 34, bw)
-  end
-  y = y + 1 + #rows * 35 + 18
-  local x = 0
-  if notLinked then
-    local _, w = c:button("linkBtn", x, y, "Link this character", { variant = "pri", onClick = function() UI.show("chars", { tab = "link" }) end })
-    x = x + w + 8
-  end
-  if type(ns.siteUrl) == "string" and ns.siteUrl ~= "" then
-    c:button("uploaderBtn", x, y, "Get the uploader", { onClick = function() ns.showCopy("Copy this address into your browser", ns.siteUrl) end })
-  end
+  drawOverview(c, y + 6, bw)
 end
 
 function page.render(c, st, bw, bh)
@@ -207,7 +247,7 @@ function page.render(c, st, bw, bh)
   if notLinked or noFeed then return drawWelcome(c, bw, notLinked, noFeed) end
   local th = drawTiles(c, bw)
   local y = drawRaids(c, th + 20, bw)
-  drawChars(c, y + 20, bw, bh)
+  drawChars(c, st, y + 20, bw, bh)
 end
 
 UI.register(page)

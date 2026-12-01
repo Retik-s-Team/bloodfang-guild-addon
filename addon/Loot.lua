@@ -74,7 +74,8 @@ function loot.start(manual)
   local raid, event = ns.feed.raidAt(t)
   local inst = call(GetInstanceInfo)
   local s = { id = ns.randomHex(8), group = raid and raid.group, event = event, raid = raid and raid.name or inst or "Raid",
-    instance = raid and raid.instance or inst, startedAt = t, recording = true, manual = manual and true or false, rows = {}, bosses = 0 }
+    instance = raid and raid.instance or inst, startedAt = t, recording = true, manual = manual and true or false, rows = {}, bosses = 0,
+    recorder = UnitGUID("player"), account = db().account }
   local L = store()
   L.sessions[s.id] = s
   L.current = s.id
@@ -98,9 +99,11 @@ function loot.row(k, s)
   end
 end
 
+-- The guild's roll convention (mockup Q5): /roll 100 = main spec, /roll 99 = off spec.
+local ROLL_MAIN, ROLL_OFF = 100, 99
+loot.ROLL_MAIN, loot.ROLL_OFF = ROLL_MAIN, ROLL_OFF
 local function rollKind(max)
-  local st = db().settings
-  if max == st.rollMS then return "MS" elseif max == st.rollOS then return "OS" end
+  if max == ROLL_MAIN then return "MS" elseif max == ROLL_OFF then return "OS" end
   return nil
 end
 local function methodFromRolls(r)
@@ -433,11 +436,10 @@ function loot.popupState()
   st.items = items
   return st
 end
--- Roll: ask the raid to roll with the configured convention (Q5).
+-- Roll: ask the raid to roll with the guild's convention (Q5).
 function loot.announce(slot)
   local link = call(GetLootSlotLink, slot)
-  local st = db().settings
-  local msg = ("Roll for %s: /roll %d main spec, /roll %d off spec"):format(link or "this item", st.rollMS, st.rollOS)
+  local msg = ("Roll for %s: /roll %d main spec, /roll %d off spec"):format(link or "this item", ROLL_MAIN, ROLL_OFF)
   if SendChatMessage then pcall(SendChatMessage, msg, call(IsInRaid) and "RAID" or "PARTY") end
   return msg
 end

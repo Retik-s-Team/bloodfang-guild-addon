@@ -13,6 +13,13 @@ ns.title = ns.title or ADDON
 -- The site's Ed25519 public key (64 hex, build config ADDON_SITE_PUBKEY). Empty: site strings and the feed can't be checked,
 -- so they are refused (contract/SPEC.md 2.5 and 3.7.3).
 ns.sitePubKey = (type(ns.sitePubKey) == "string" and ns.sitePubKey:match("^%x+$") and #ns.sitePubKey == 64) and ns.sitePubKey:lower() or ""
+-- The guild site's address (build config ADDON_SITE_URL, else the origin of an https ADDON_ICON): https, no trailing slash,
+-- no quotes, backslashes or spaces. Empty: the addon names site pages by their path only.
+local function cleanUrl(u)
+  if type(u) ~= "string" or not u:match("^https://[^/%s\\\"']+") or u:find("[%s\\\"']") or u:sub(-1) == "/" then return "" end
+  return u
+end
+ns.siteUrl = cleanUrl(ns.siteUrl)
 
 function ns.print(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff4fc3f7" .. ADDON .. "|r " .. msg) end
 
@@ -60,9 +67,10 @@ function ns.export(ty, p)
 end
 
 -- Outbox: the newest string per key (e.g. "gbank", "recipes:<guid>:Alchemy"). The uploader reads it from
--- SavedVariables after a /reload or logout; members without the uploader copy it with "<cmd> export".
+-- SavedVariables after a /reload or logout; members without the uploader copy it with "<cmd> export". Each entry names
+-- the character that made it and this WoW account (db().account), so several accounts' files merge without doubt.
 function ns.queue(key, ty, s)
-  db().outbox[key] = { type = ty, s = s, t = GetServerTime() }
+  db().outbox[key] = { type = ty, s = s, t = GetServerTime(), guid = UnitGUID("player"), account = db().account }
 end
 
 -- ---------- copy / paste window ----------
@@ -260,6 +268,18 @@ function ns.on(event, fn)
   return true
 end
 ev:SetScript("OnEvent", function(_, event, ...) for _, fn in ipairs(ns.events[event]) do fn(...) end end)
+-- This WoW account's id: random, made once, kept in the account-wide SavedVariables. It doesn't use math.random, so the
+-- addon's other random values (export ids, link nonces) stay as they were.
+local function newAccountId()
+  local seed = table.concat({ tostring(GetServerTime()), tostring(GetTime and GetTime() or 0), tostring({}), tostring(UnitGUID("player")),
+    tostring(collectgarbage and collectgarbage("count") or 0) }, ":")
+  return ns.toHex(ns.sha256(seed)):sub(1, 16)
+end
+ns.WINDOW_SCALE_MIN, ns.WINDOW_SCALE_MAX = 0.6, 1.4
+-- The settings this build uses (Settings page, Comms, the window's position).
+local SETTINGS = { location = true, toast = true, pos = true }
+
+-- All saved data is account-wide (## SavedVariables, one file per WoW account); characters are keyed by GUID.
 ns.on("ADDON_LOADED", function(name)
   if name ~= ADDON then return end
   local d = _G[DBNAME] or {}
@@ -267,9 +287,15 @@ ns.on("ADDON_LOADED", function(name)
   d.toons, d.relay, d.verified = d.toons or {}, d.relay or {}, d.verified or {}
   d.feedCache = d.feedCache or { guild = {}, chars = {} }
   d.loot = d.loot or { sessions = {} }
+  if type(d.account) ~= "string" or not d.account:match("^%x+$") then d.account = newAccountId() end
   if d.settings.location == nil then d.settings.location = true end -- on by default, opt-out (SPEC §18)
-  if d.settings.rollMS == nil then d.settings.rollMS = 100 end      -- mockup Q5: /roll 100 = main spec
-  if d.settings.rollOS == nil then d.settings.rollOS = 99 end       -- /roll 99 = off spec
+  -- Older builds kept the window scale in settings.scale: it becomes windowScale (set by the window's resize grip; nil =
+  -- 100%). Then every setting this build doesn't use (the old roll convention, the old scale) is dropped.
+  local legacy = tonumber(d.settings.scale)
+  if legacy and d.windowScale == nil and math.abs(legacy - 1) > 0.005 then
+    d.windowScale = math.max(ns.WINDOW_SCALE_MIN, math.min(ns.WINDOW_SCALE_MAX, legacy))
+  end
+  for k in pairs(d.settings) do if not SETTINGS[k] then d.settings[k] = nil end end
   _G[DBNAME] = d
   pcall(math.randomseed, GetServerTime() + math.floor((GetTime() % 1) * 1e6))
   for _, fn in ipairs(ns.ready or {}) do fn() end
@@ -289,7 +315,8 @@ function ns.rememberMe()
     local ok, g = pcall(GetGuildInfo, "player")
     if ok and type(g) == "string" and g ~= "" then guild = g end
   end
-  d.toons[guid] = { name = me.name, realm = me.realm, class = class, level = UnitLevel("player"), guild = guild, t = GetServerTime() }
+  d.toons[guid] = { name = me.name, realm = me.realm, class = class, level = UnitLevel("player"), guild = guild, t = GetServerTime(),
+    account = d.account }
 end
 ns.on("PLAYER_LOGIN", ns.rememberMe)
 ns.on("PLAYER_GUILD_UPDATE", ns.rememberMe)

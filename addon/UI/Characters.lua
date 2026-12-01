@@ -1,5 +1,6 @@
 -- Characters (mockup frames b1-b5): every character this WoW account played with the addon and its state on the site, and
--- the link flow for the logged-in character: paste the site code (b2), copy the link string (b3), linked (b4), errors (b5).
+-- the link flow for the logged-in character: paste the site code (b2), copy the link string (b3), linked (b4), errors (b5),
+-- and the link page's address to copy (Open link page: <site>/settings/link, the site address from the build config).
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -158,7 +159,11 @@ local function drawPaste(c, st, bw, refused)
     c:text("refusedAt", "Receipt from the site feed · " .. K.when(refused.receiptAt or refused.t), 37, y + 12 + h - 25, { size = 11.5, narrow = true, color = "ink3" })
     y = y + 12 + h
   end
+  local y1 = y
   y = step(c, "s1", y, bw, 1, "done", refused and "Get a new code on the site" or "Get a code on the site: Settings, then Link a character")
+  local t1 = c.w.s1Title
+  c:button("openLink", 40 + math.ceil(t1:GetStringWidth()) + 12, y1 + 12, "Open link page", { sm = true, mid = 24,
+    onClick = function() st.urlPopup = true UI.redraw() end, tip = function(tt) tt:SetText("The site's Link page", 1, 1, 1) tt:AddLine("Shows its address to copy into your browser.", K.col("ink2")) end })
   local typed = st.codeText or ""
   local check = codeCheck(typed)
   local err = st.linkErr or (check ~= "ok" and check or nil)
@@ -170,7 +175,7 @@ local function drawPaste(c, st, bw, refused)
     -- The help sits under the 380-wide input (mockup .help) and wraps there.
     local help = c:text("codeHelp", err or "26 letters and numbers. Spaces and dashes are fine. Codes last 10 minutes.", x, cy + 39,
       { size = 11.5, color = err and "bad" or "ink3", w = 380, wrap = true, spacing = 2 })
-    c:button("make", x + 388, cy + 6, "Make link string", { variant = "pri", disabled = check ~= "ok",
+    c:button("make", x + 388, cy + 6, "Link character", { variant = "pri", disabled = check ~= "ok",
       onClick = function() makeString(st, st.codeText) end })
     return 6 + 28 + 5 + math.max(16, help:GetHeight() + 2)
   end)
@@ -253,9 +258,57 @@ local function drawDone(c, st, bw)
     c:hline("on" .. i .. "L", 0, ry + 34, bw)
   end
   y = y + 1 + #rows * 35 + 22
-  local b1w = 168
-  c:button("goRaids", cx - 4, y, "Go to Raids & Signups", { variant = "pri", right = true, onClick = function() UI.show("raids") end })
-  c:button("done", cx + 4, y, "Done", { onClick = function() st.tab = "list" UI.redraw() end })
+  -- One action; the window's own close button ends the flow.
+  local b, w = c:button("goRaids", cx, y, "Go to Raids & Signups", { variant = "pri", onClick = function() UI.show("raids") end })
+  b:ClearAllPoints()
+  b:SetPoint("TOPLEFT", c.frame, "TOPLEFT", math.floor(cx - w / 2), -y)
+end
+
+-- ---------------------------------------------------------------- the link page's address (Open link page)
+-- A small dialog with <site>/settings/link selected in a read-only box, so Ctrl+C copies it. A build without the site
+-- address (ns.siteUrl "") shows the path alone. X, Close or Esc closes it.
+local LINK_PATH = "/settings/link"
+function UI.linkPageUrl()
+  local site = type(ns.siteUrl) == "string" and ns.siteUrl or ""
+  return site .. LINK_PATH, site ~= ""
+end
+local function drawUrl(o, st, ow, oh)
+  local url, hasSite = UI.linkPageUrl()
+  local function close() st.urlPopup = nil UI.redraw() end
+  UI.dialog(function() st.urlPopup = nil UI.redraw() end)
+  o:rect("veil", 0, 0, ow, oh, "veil", .66, "BACKGROUND", -8)
+  local w = 460
+  local x0, y0 = math.floor((ow - w) / 2), 90
+  local ix, iw = x0 + 18, w - 36
+  o:text("urlTitle", "The site's Link page", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
+  local x = o:button("urlClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
+    tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
+  x.label:SetFontObject(K.font(14, true))
+  x.label:SetTextColor(K.col("ink3"))
+  o:hline("urlTL", x0, y0 + 48, w)
+  local cap = o:text("urlCap", hasSite and "Copy this address into your browser:" or "Add this to your guild site's address",
+    ix, y0 + 62, { size = 12, color = "ink2", w = iw, wrap = true, spacing = 2 })
+  local y = y0 + 62 + math.ceil(cap:GetHeight()) + 8
+  local eb = o:edit("urlBox", ix, y, iw, 30, { narrow = true, size = 13, focusLook = true,
+    onChange = function(text, user)
+      local box = o.w.urlBox
+      if user and box and text ~= url then box:SetText(url) box:HighlightText() end
+    end })
+  if eb:GetText() ~= url then eb:SetText(url) end
+  eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() close() end)
+  eb:HighlightText()
+  eb:SetFocus()
+  y = y + 30 + 8
+  local help = o:text("urlHelp", "Selected: press " .. K.paint("ink", "Ctrl+C") .. " to copy it. Get a code there and paste it in step 2.",
+    ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
+  y = y + math.ceil(help:GetHeight()) + 14
+  o:hline("urlFL", x0, y, w)
+  y = y + 12
+  o:button("urlDone", x0 + w - 18, y, "Close", { right = true, onClick = close })
+  local h = y + 26 + 14 - y0
+  o:box("urlFrame", x0, y0, w, h, "bg", "edge", { sub = -6 })
+  o:hit("veilHit", 0, 0, ow, oh, function() end)
+  o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
 end
 
 local function linkView(st)
@@ -276,15 +329,18 @@ function page.size(st)
   return 940, 640
 end
 
-function page.render(c, st, bw, bh)
+function page.onTab(st) st.urlPopup = nil end
+function page.render(c, st, bw, bh, o, ow, oh)
   if st.tab == "link" then
     local v, refused = linkView(st)
     st.view = v
-    if v == "copy" then return drawCopy(c, st, bw) end
-    if v == "done" then return drawDone(c, st, bw) end
-    return drawPaste(c, st, bw, refused)
+    if v == "copy" then drawCopy(c, st, bw)
+    elseif v == "done" then drawDone(c, st, bw)
+    else drawPaste(c, st, bw, refused) end
+    if st.urlPopup and o then drawUrl(o, st, ow, oh) end
+    return
   end
-  st.view = "list"
+  st.view, st.urlPopup = "list", nil
   drawList(c, st, bw, bh)
 end
 

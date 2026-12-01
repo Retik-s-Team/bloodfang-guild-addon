@@ -1,5 +1,7 @@
 -- Sync (mockup frame f1): uploader on this PC, the guild relay, how fresh each piece of site data is, and the outbox
--- (Pending / Relayed / Sent / Conflict with Keep site / Send mine). Also the sidebar's sync line.
+-- (Pending / Relayed / Sent / Conflict with Keep site / Send mine; a relayable string with no relay yet says it waits for
+-- a guildmate with the uploader and will be retried). Log: the sync log (sends, retries, answers) and the verified site
+-- data. Also the sidebar's sync line.
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -118,7 +120,34 @@ local function siteData(c, x, y, w)
   end
 end
 
--- One outbox row: label, sub, state chip (Conflict: Keep site / Send mine).
+-- A row's name: its label, else what kind of string it is.
+local TYPE_LABEL = { gbank = "Guild bank", ranks = "Guild ranks", link = "Link", signup = "Signup", loot = "Loot", recipes = "Recipes" }
+local function rowLabel(e)
+  if e.label then return e.label end
+  if e.type == "recipes" then
+    local prof = type(e.key) == "string" and e.key:match("^recipes:.+:([^:]+)$")
+    return "Recipes" .. (prof and (" · " .. prof) or "")
+  end
+  return TYPE_LABEL[e.type] or e.key or e.type or "?"
+end
+-- A signup or loot string waiting for a relay (Relay.lua waitInfo): chip text and the line under the row.
+local function relayWait(e)
+  local info = api("relay", "waitInfo", e)
+  -- A relay is online and this string wasn't tried yet: it goes out in a moment, plain Pending.
+  if not info or (info.kind == "retry" and (info.tries or 0) == 0) then return nil end
+  local chip, line
+  if info.kind == "sending" then
+    chip, line = "Sending · " .. tostring(info.to), "Handed to " .. tostring(info.to) .. "; waiting for their answer"
+  elseif info.kind == "retry" then
+    chip, line = "Retry · " .. tostring(info.to), "Will retry with " .. tostring(info.to) .. (info.next and (" at " .. K.time(info.next)) or "")
+  else
+    chip, line = "Waiting for uploader", "Will retry when a guildmate with the uploader comes online"
+  end
+  if (info.tries or 0) > 0 then line = line .. " · tried " .. K.plural(info.tries, "time") end
+  return chip, line
+end
+
+-- One outbox row: label, sub, state chip (Conflict: Keep site / Send mine; waiting for a relay: a retry line).
 local function outRow(c, key, x, y, w, e)
   local conflict = e.state == "Conflict"
   local h = conflict and 52 or 44
@@ -128,7 +157,7 @@ local function outRow(c, key, x, y, w, e)
     local mine = e.args and e.args.spec
     if site and site.spec then sub = ("Site has %s (%s)%s"):format(site.spec, K.when(site.at), mine and (", you picked " .. mine) or "") end
   elseif e.sub and e.t and not e.sub:find(":%d%d") then sub = e.sub .. " · " .. K.when(e.t) end
-  c:text(key .. "L", e.label or e.key or e.type or "?", x + 8, y + (conflict and 9 or 7), { size = 13, w = w - 200 })
+  c:text(key .. "L", rowLabel(e), x + 8, y + (conflict and 9 or 7), { size = 13, w = w - 200 })
   local rx = x + w - 8
   if conflict then
     c:chip(key .. "C", rx, y + 6, "bad", "Conflict", { right = true })
@@ -143,6 +172,12 @@ local function outRow(c, key, x, y, w, e)
     c:text(key .. "S", sub, x + 8, y + 25, { size = 11.5, color = "ink3", w = w - 200 })
     local st = e.state or "Pending"
     local text, tone = st, "warn"
+    local waitChip, waitLine = relayWait(e)
+    if waitChip then
+      text = waitChip
+      local fs = c:text(key .. "W", waitLine, x + 8, y + 42, { size = 11.5, color = "warn", w = w - 200, wrap = true, spacing = 2 })
+      h = 42 + math.ceil(fs:GetHeight()) + 8
+    end
     if st == "Relayed" then text = "Relayed" .. (e.relayedTo and (" · " .. e.relayedTo) or "")
     elseif st == "Accepted" then tone = "ok" elseif st == "Refused" or st == "Expired" then tone = "bad" end
     local chip, cw = c:chip(key .. "C", rx, y, tone, text, { right = true, mid = h, check = st == "Accepted" })
@@ -168,7 +203,7 @@ local function waitingList(c, x, y, w, maxH, st)
   end
   local yy = y + 1
   for i, e in ipairs(list) do
-    if yy + 52 > maxH then break end
+    if yy + 72 > maxH then break end
     yy = yy + outRow(c, "o" .. i, x, yy, w, e)
   end
 end
@@ -181,29 +216,59 @@ local function drawOutbox(c, st, bw, bh)
   local first = math.min(st.scroll or 0, math.max(0, #list - 1))
   st.scroll = first
   for i = first + 1, #list do
-    if y + 52 > bh then break end
+    if y + 72 > bh then break end
     y = y + outRow(c, "ob" .. (i - first), 0, y, bw, list[i])
   end
 end
 
+-- Log: the sync log (newest first: strings saved, sends to a relay with their try number, no answer, asks, acks), then the
+-- verified site data. The log scrolls with the wheel; at least two site data rows stay in view.
+local LOG_DOT = { ok = "ok", warn = "warn", bad = "bad" }
 local function drawLog(c, st, bw, bh)
+  local lines = api("outbox", "logLines") or {}
+  local y = c:sec("logSec", 0, 0, bw, "Sync log", #lines > 0 and "newest first" or nil)
+  c:hline("logTop", 0, y, bw)
+  local xs, ws = K.cols(bw, { 96, "fr" })
+  local limit = bh - (16 + 20 + 1 + 2 * 32)
+  if #lines == 0 then
+    c:text("logEmpty", "Nothing yet. Sends to a relay, retries and their answers show up here.", 8, y + 1, { size = 12, color = "ink3", mid = 30 })
+    c:hline("logEmptyL", 0, y + 31, bw)
+    y = y + 32
+  else
+    local first = math.min(st.scroll or 0, #lines - 1)
+    st.scroll = first
+    local yy = y + 1
+    for i = 1, #lines - first do
+      local e = lines[first + i]
+      local key = "g" .. i
+      local th = K.textHeight(e.text or "", 12.5, false, ws[2] - 14)
+      local rh = math.max(30, th + 14)
+      if yy + rh > limit then break end
+      c:text(key .. "T", K.when(e.t), xs[1], yy, { size = 12, narrow = true, color = "ink3", mid = rh })
+      c:dot(key .. "D", xs[2], yy, LOG_DOT[e.tone] or "off", { mid = rh })
+      c:text(key, e.text or "", xs[2] + 14, yy + (rh - th) / 2, { size = 12.5, color = "ink2", w = ws[2] - 14, wrap = true })
+      c:hline(key .. "L", 0, yy + rh - 1, bw)
+      yy = yy + rh
+    end
+    y = yy
+  end
   local secs = api("feed", "sections") or {}
   local names = {}
   for n in pairs(secs) do names[#names + 1] = n end
   table.sort(names)
-  local y = c:sec("logSec", 0, 0, bw, "Verified site data", K.plural(api("relay", "held") or 0, "string") .. " carried for guildmates")
-  c:hline("logTop", 0, y, bw)
+  y = c:sec("dataLogSec", 0, y + 16, bw, "Verified site data", K.plural(api("relay", "held") or 0, "string") .. " carried for guildmates")
+  c:hline("dataLogTop", 0, y, bw)
   if #names == 0 then c:text("logNone", "No verified site data yet.", 8, y + 1, { size = 12, color = "ink3", mid = 34 }) return end
-  local xs, ws = K.cols(bw, { 140, 150, "fr", 110 })
+  local xs2, ws2 = K.cols(bw, { 140, 150, "fr", 110 })
   for i, n in ipairs(names) do
     local s = secs[n]
     local ry = y + 1 + (i - 1) * 32
     if ry + 32 > bh then break end
-    c:text("l" .. i, n, xs[1], ry, { size = 13, mid = 31 })
-    c:text("l" .. i .. "R", "rev " .. tostring(s.rev or "?"), xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 31 })
+    c:text("l" .. i, n, xs2[1], ry, { size = 13, mid = 31 })
+    c:text("l" .. i .. "R", "rev " .. tostring(s.rev or "?"), xs2[2], ry, { size = 12, narrow = true, color = "ink3", mid = 31 })
     local from = tostring(s.from or "file")
-    c:text("l" .. i .. "F", from == "file" and "Feed.lua (uploader)" or from:gsub("^relay:", "relay from "), xs[3], ry, { size = 12, color = "ink3", mid = 31, w = ws[3] })
-    c:text("l" .. i .. "T", K.when(s.t), xs[4] + ws[4], ry, { size = 12, narrow = true, color = "ink3", right = true, mid = 31 })
+    c:text("l" .. i .. "F", from == "file" and "Feed.lua (uploader)" or from:gsub("^relay:", "relay from "), xs2[3], ry, { size = 12, color = "ink3", mid = 31, w = ws2[3] })
+    c:text("l" .. i .. "T", K.when(s.t), xs2[4] + ws2[4], ry, { size = 12, narrow = true, color = "ink3", right = true, mid = 31 })
     c:hline("l" .. i .. "L", 0, ry + 31, bw)
   end
 end

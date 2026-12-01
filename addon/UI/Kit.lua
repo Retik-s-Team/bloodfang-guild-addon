@@ -529,6 +529,7 @@ end
 function K.styleButton(b, text, o)
   o = o or {}
   local v = VARIANT[o.variant or "default"] or VARIANT.default
+  b.variant = o.variant or "default"
   local size = o.size or (o.sm and 12 or 12.5)
   K.styleText(b.label, size, o.narrow, v[5])
   b.label:SetText(text or "")

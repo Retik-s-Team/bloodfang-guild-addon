@@ -1,6 +1,7 @@
 -- Raids & Signups (mockup frames c1-c3): the next three raid nights as cards and every raid in a table with my status,
--- the sign-up panel (character, spec grouped by role with the active talents preselected, a note for officers), and the
--- read-only roster (groups by party, the Signups / Bench pool). Groups are edited on the site only (Q6).
+-- the sign-up panel (character, spec with the active talents preselected - the raid role comes from the spec - and a note
+-- for officers; close X, Cancel or Esc), and the roster (groups by party, the Signups / Bench pool; your own characters
+-- in gold with a You chip). Groups are edited on the site only (Q6).
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -196,11 +197,22 @@ local function drawList(c, st, bw, bh)
 end
 
 -- ---------------------------------------------------------------- c3: roster
+-- One member in a group box or the pool. o.chipW: room kept at the right for the pool's chip; o.mine: one of your own
+-- characters: a gold tint, a gold name and a You chip in the role icon's place (the Signups tab still shows the role), so
+-- you see at once that you're in.
 local function memberRow(c, key, x, y, w, h, m, o)
   o = o or {}
+  local chipW = o.chipW or 0
+  local keep = chipW > 0 and (chipW + 4) or 0
   c:classIcon(key .. "I", x + 8, y, 14, m.class, { mid = h })
-  c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 - (o.chipW or 0) })
-  c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, m.role, { mid = h })
+  if o.mine then
+    c:rect(key .. "Me", x + 1, y, w - 2, h, "gold", .10, "BORDER", -2)
+    local _, cw = c:chip(key .. "You", x + w - 8 - keep, y, "gold", "You", { right = true, mid = h, h = 16 })
+    c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = "gold", mid = h, w = w - 28 - 8 - keep - cw - 4 })
+  else
+    c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 - chipW })
+    c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, m.role, { mid = h })
+  end
 end
 
 local function drawRoster(c, st, bw, bh)
@@ -211,12 +223,7 @@ local function drawRoster(c, st, bw, bh)
   local mine = {}
   for _, ch in ipairs(api("feed", "myChars") or {}) do mine[ch.guid] = true end
   mine[me] = true
-  local where
-  for _, m in ipairs(members) do
-    if mine[m.guid] then where = m.party and ("You're in Group " .. m.party .. (m.spec and (" as " .. m.spec) or "") .. ".") or "You're in the pool." break end
-  end
-  local _, h = c:banner("ro", 0, 0, bw, "warn", "Read-only.", "Officers change groups on the site." .. (where and (" " .. where) or ""))
-  local y = h + 12
+  local y = 0
   local static = r.mode == "static"
   local officer = api("feed", "isOfficer")
   if st.tab == "signups" then
@@ -234,8 +241,11 @@ local function drawRoster(c, st, bw, bh)
     for i = 1, math.min(fit, #list - first) do
       local m = list[first + i]
       local ry = y + (i - 1) * 29
+      local own = mine[m.guid]
+      if own then c:rect("s" .. i .. "Me", 0, ry, bw, 28, "gold", .10, "BORDER", -2) end
       c:classIcon("s" .. i .. "I", xs[1], ry, 14, m.class, { mid = 28 })
-      c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = K.classHex(m.class), mid = 28 })
+      local nm = c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = own and "gold" or K.classHex(m.class), mid = 28 })
+      if own then c:chip("s" .. i .. "You", xs[1] + 21 + math.ceil(nm:GetStringWidth()) + 8, ry, "gold", "You", { mid = 28, h = 16 }) end
       c:text("s" .. i .. "S", m.spec or "-", xs[2], ry, { size = 12, color = "ink2", mid = 28 })
       c:roleIcon("s" .. i .. "R", xs[3], ry, 13, m.role, { mid = 28 })
       c:text("s" .. i .. "G", m.party and ("Group " .. m.party) or "not placed", xs[4], ry, { size = 12, color = "ink3", mid = 28 })
@@ -262,7 +272,7 @@ local function drawRoster(c, st, bw, bh)
     c:hline("g" .. g .. "HL", gx, gy + 21, colW)
     for i, m in ipairs(byParty[g] or {}) do
       if i > 5 then break end
-      memberRow(c, "g" .. g .. "m" .. i, gx, gy + 22 + (i - 1) * 22, colW, 22, m)
+      memberRow(c, "g" .. g .. "m" .. i, gx, gy + 22 + (i - 1) * 22, colW, 22, m, { mine = mine[m.guid] })
       if officer and api("feed", "officerNote", r.group, m.guid) then
         local note = api("feed", "officerNote", r.group, m.guid)
         c:icon("g" .. g .. "m" .. i .. "Nt", gx + colW - 8 - 13 - 18, gy + 22 + (i - 1) * 22 + 4, 14, K.TEX.note, { noBorder = true, coord = { 0, 1, 0, 1 } })
@@ -287,8 +297,8 @@ local function drawRoster(c, st, bw, bh)
   for i = 1, shown do
     local m = pool[i]
     local ry = y + 26 + (i - 1) * 24
-    memberRow(c, "p" .. i, px, ry, poolW, 24, m, { chipW = m.signed and 62 or 0 })
-    if m.signed then c:chip("p" .. i .. "C", px + poolW - 8 - 13 - 6, ry, "gold", "Signed up", { right = true, mid = 24, h = 16 }) end
+    memberRow(c, "p" .. i, px, ry, poolW, 24, m, { chipW = m.signed and 62 or 0, mine = mine[m.guid] })
+    if m.signed then c:chip("p" .. i .. "C", px + poolW - 8 - (mine[m.guid] and 0 or (13 + 6)), ry, "gold", "Signed up", { right = true, mid = 24, h = 16 }) end
   end
   if not officer then
     c:text("poolNote", NOTE, px + 8, y + 26 + shown * 24 + 8, { size = 11.5, color = "ink3", w = poolW - 16, wrap = true })
@@ -365,14 +375,21 @@ local function drawPanel(o, st, ow, oh)
   o:rect("veil", 0, 0, ow, oh, "veil", .66, "BACKGROUND", -8)
   local x0, y0, w = 150, 30, 430
   local key = "pn"
-  -- title
+  local function close() st.panel = nil UI.redraw() end
+  -- Esc closes the dialog first (Window.lua UI.dialog); the window's close X stays for the window.
+  UI.dialog(function() st.panel = nil UI.redraw() end)
+  -- title, close X
   o:icon(key .. "Icon", x0 + 18, y0 + 14, 28, K.instanceIcon(r.instance))
-  o:text(key .. "Title", (p.edit and "Edit signup: " or "Sign up: ") .. (r.instance or r.name or "?"), x0 + 56, y0 + 13, { size = 16, color = "gold", w = w - 56 - 18 })
+  o:text(key .. "Title", (p.edit and "Edit signup: " or "Sign up: ") .. (r.instance or r.name or "?"), x0 + 56, y0 + 13, { size = 16, color = "gold", w = w - 56 - 18 - 28 })
+  local x = o:button("pnClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
+    tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
+  x.label:SetFontObject(K.font(14, true))
+  x.label:SetTextColor(K.col("ink3"))
   local s, e = api("feed", "nextOccurrence", r)
   local sub = { r.name or "" }
   if s then sub[#sub + 1] = K.day(s) sub[#sub + 1] = K.range(s, e) end
   sub[#sub + 1] = modeText(r)
-  o:text(key .. "Sub", table.concat(sub, " · "), x0 + 56, y0 + 35, { size = 11.5, color = "ink3", w = w - 56 - 18 })
+  o:text(key .. "Sub", table.concat(sub, " · "), x0 + 56, y0 + 35, { size = 11.5, color = "ink3", w = w - 56 - 18 - 28 })
   o:hline(key .. "TL", x0, y0 + 62, w)
   local y = y0 + 63 + 14
   local ix, iw = x0 + 18, w - 36
@@ -402,13 +419,10 @@ local function drawPanel(o, st, ow, oh)
   local role = roleOf(p.class, p.spec)
   o:dropdown("specDD", ix, y + 21, iw, 28, { role = role, text = p.spec or "Pick a spec", extra = role and (ns.ROLE_LABEL and ns.ROLE_LABEL[role]) or "", focus = true,
     onClick = function(self)
+      -- The class's specs, one list: the raid role follows from the spec (shown beside the choice), nothing to pick.
       local items = {}
-      for gi, g in ipairs(api(nil, "specGroups", p.class) or {}) do
-        if gi > 1 then items[#items + 1] = { sep = true } end
-        items[#items + 1] = { header = g.label, role = g.role }
-        for _, sp in ipairs(g.specs) do
-          items[#items + 1] = { text = sp.label, value = sp.label, on = sp.label == p.spec, right = sp.label == active and "active talents" or nil }
-        end
+      for _, sp in ipairs(api(nil, "specsFor", p.class) or {}) do
+        items[#items + 1] = { text = sp.label, value = sp.label, on = sp.label == p.spec, right = sp.label == active and "active talents" or nil }
       end
       K.openMenu(self, items, function(v) p.spec = v UI.redraw() end)
     end })
@@ -436,7 +450,7 @@ local function drawPanel(o, st, ow, oh)
       if ok then st.panel = nil else p.err = ERR[err or ""] or ("The sign-up wasn't saved (" .. tostring(err) .. ").") end
       UI.redraw()
     end })
-  o:button("pnCancel", ix + bw1 + 8, fy, "Cancel", { onClick = function() st.panel = nil UI.redraw() end })
+  o:button("pnCancel", ix + bw1 + 8, fy, "Cancel", { onClick = close })
   if p.edit then
     o:button("pnWithdraw", ix + iw, fy, "Withdraw", { variant = "danger", sm = true, right = true, mid = 26,
       onClick = function()

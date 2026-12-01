@@ -22,11 +22,13 @@ local function envelopeId(s)
   if ok and ty and type(j) == "table" and type(j.id) == "string" then return j.id end
 end
 
--- Stores a new string under `key`, replacing what was there. meta: label, sub, group, guid, id, args.
+-- Stores a new string under `key`, replacing what was there. meta: label, sub, group, guid, id, args. Every entry names
+-- the character that signed it (guid) and this WoW account (db().account), so the uploader or the site can merge several
+-- accounts' SavedVariables without doubt; the string itself carries its envelope id, so a merge is idempotent.
 function outbox.put(key, ty, s, meta)
   meta = meta or {}
   local e = { type = ty, s = s, t = now(), id = meta.id or envelopeId(s), state = "Pending", label = meta.label, sub = meta.sub,
-    group = meta.group, guid = meta.guid, args = meta.args }
+    group = meta.group, guid = meta.guid or UnitGUID("player"), args = meta.args, account = db().account }
   db().outbox[key] = e
   changed()
   return e
@@ -102,11 +104,28 @@ function outbox.relayable()
   return out
 end
 
+-- A relay's ack ("OK <ids>"): only then is an entry Relayed. Returns how many entries it marked.
 function outbox.markRelayed(id, to)
+  local n = 0
   for _, e in pairs(db().outbox) do
-    if e.id == id and (e.state == "Pending" or e.state == nil) then e.state, e.relayedTo, e.relayedAt = "Relayed", to, now() end
+    if e.id == id and (e.state == "Pending" or e.state == nil) then e.state, e.relayedTo, e.relayedAt = "Relayed", to, now() n = n + 1 end
   end
   changed()
+  return n
+end
+
+-- The sync log (Sync page, Log tab): what happened to waiting strings, newest last, at most LOG_MAX lines, account-wide.
+local LOG_MAX = 60
+function outbox.log(text, tone)
+  local d = db()
+  d.syncLog = d.syncLog or {}
+  d.syncLog[#d.syncLog + 1] = { t = now(), text = text, tone = tone }
+  while #d.syncLog > LOG_MAX do table.remove(d.syncLog, 1) end
+end
+function outbox.logLines()
+  local out, l = {}, db().syncLog or {}
+  for i = #l, 1, -1 do out[#out + 1] = l[i] end
+  return out
 end
 
 -- The site's sign-up refusal codes (SignupErr) as one sentence each.

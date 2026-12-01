@@ -1,6 +1,7 @@
 -- The main window (mockup frame a's chrome): sidebar (brand, nav with badges, sync footer), header (title, subtitle,
 -- right slot, close), tabs, body, window footer ("Sync now (reloads UI)" and Close). Pages register in their own files.
--- Movable by the title, Esc closes (UISpecialFrames), remembers its position (settings.pos) and scale (settings.scale).
+-- Movable by the title, resized by the grip in its bottom-right corner, Esc closes (UISpecialFrames; an open dialog
+-- first), remembers its position (settings.pos) and scale (windowScale, account-wide).
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -20,16 +21,19 @@ function UI.state(id) UI.pst[id] = UI.pst[id] or {} return UI.pst[id] end
 local win
 
 -- ---------------------------------------------------------------- scale and position
--- One window unit is one screen pixel at 1080p (the mockups' 940x640 of 1920x1080), times settings.scale (0.6..1.4).
+-- One window unit is one screen pixel at 1080p (the mockups' 940x640 of 1920x1080), times the user's scale (0.6..1.4):
+-- db().windowScale, one value for the WoW account (nil = 100%), set by dragging the resize grip.
+local MIN_SCALE, MAX_SCALE = ns.WINDOW_SCALE_MIN or .6, ns.WINDOW_SCALE_MAX or 1.4
 function UI.baseScale()
   local ui = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
   if not ui or ui <= 0 then ui = 1 end
   return (768 / 1080) / ui
 end
 function UI.userScale()
-  local s = tonumber(K.settings().scale)
+  local d = K.db()
+  local s = UI.dragScale or tonumber(d and d.windowScale)
   if not s then return 1 end
-  return math.max(.6, math.min(1.4, s))
+  return math.max(MIN_SCALE, math.min(MAX_SCALE, s))
 end
 function UI.applyScale()
   if not win then return end
@@ -56,6 +60,101 @@ local function savePos()
   st.pos = { "TOPLEFT", l * s, t * s }
   UI.place()
 end
+
+-- ---------------------------------------------------------------- resize grip
+-- Dragging the bottom-right grip scales the whole window (aspect kept) live; the scale is saved on release. The top-left
+-- corner stays where it is. Cursor and window sizes are compared in the client's cursor units (GetCursorPosition), in
+-- which a frame is width x effective scale wide.
+local drag
+local function snap(s) return math.floor(s * 100 + .5) / 100 end
+local function gripMove()
+  if not drag then return end
+  local x, y = GetCursorPosition()
+  local dx, dy = (x or drag.x) - drag.x, drag.y - (y or drag.y)
+  local w, h = drag.w, drag.h
+  local f = ((w + dx) * w + (h + dy) * h) / (w * w + h * h)
+  UI.dragScale = math.max(MIN_SCALE, math.min(MAX_SCALE, snap(drag.s * f)))
+  UI.applyScale()
+end
+local function gripDown(self)
+  if drag then return end
+  savePos() -- pin the top-left corner
+  local x, y = GetCursorPosition()
+  local e = win:GetEffectiveScale()
+  drag = { x = x or 0, y = y or 0, w = win:GetWidth() * e, h = win:GetHeight() * e, s = UI.userScale() }
+  self:SetScript("OnUpdate", gripMove)
+end
+local function gripUp(self)
+  if not drag then return end
+  gripMove()
+  local s = UI.dragScale or drag.s
+  drag, UI.dragScale = nil, nil
+  self:SetScript("OnUpdate", nil)
+  local d = K.db()
+  if d then d.windowScale = (math.abs(s - 1) >= .005) and s or nil end
+  UI.applyScale()
+  savePos()
+  UI.redraw()
+end
+local function buildGrip(level)
+  local g = CreateFrame("Button", nil, win)
+  g:SetSize(16, 16)
+  g:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -2, 2)
+  g:SetFrameLevel(level)
+  g:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+  g:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+  g:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+  g:EnableMouse(true)
+  g:SetScript("OnMouseDown", gripDown)
+  g:SetScript("OnMouseUp", gripUp)
+  g:SetScript("OnHide", gripUp)
+  K.tip(g, function(tt) tt:SetText("Drag to resize the window", 1, 1, 1) end)
+  return g
+end
+
+-- ---------------------------------------------------------------- dialogs over the window
+-- A page that shows a dialog (the sign-up panel, the link page popup) calls UI.dialog(onClose) while drawing it. While a
+-- dialog is open the window's name leaves UISpecialFrames and a stand-in frame takes its place, so Esc
+-- (CloseSpecialWindows) closes only the dialog; the next Esc closes the window. onClose runs when Esc (or the window
+-- closing) ends the dialog; a page that closes its dialog itself just stops drawing it.
+local dlg, dlgClose, dlgWanted
+-- Puts `add` where `remove` was (in place: Esc runs this while it walks the list, so nothing is inserted or moved then).
+local function escSwap(add, remove)
+  local list = UISpecialFrames
+  if not list then return end
+  local hasAdd, at = false, nil
+  for i, n in ipairs(list) do
+    if n == add then hasAdd = true end
+    if n == remove and not at then at = i end
+  end
+  if at and not hasAdd then list[at] = add
+  elseif at then table.remove(list, at)
+  elseif not hasAdd then list[#list + 1] = add end
+end
+function UI.dialog(onClose)
+  dlgWanted = true
+  if not dlg then
+    dlg = CreateFrame("Frame", ADDON .. "Dialog", UIParent)
+    dlg:SetSize(1, 1)
+    dlg:SetPoint("CENTER")
+    dlg:Hide()
+    dlg:SetScript("OnHide", function()
+      if win then escSwap(win:GetName(), dlg:GetName()) end
+      local f = dlgClose
+      dlgClose = nil
+      if f then f() end
+    end)
+  end
+  dlgClose = onClose
+  if not dlg:IsShown() then
+    escSwap(dlg:GetName(), win:GetName())
+    dlg:Show()
+  end
+end
+local function dialogDone()
+  if dlg and dlg:IsShown() then dlgClose = nil dlg:Hide() end
+end
+function UI.dialogShown() return dlg ~= nil and dlg:IsShown() end
 
 -- ---------------------------------------------------------------- Sync now
 local POPUP = ADDON .. "_SYNC_NOW"
@@ -116,7 +215,13 @@ local function build()
   win.footC = K.canvas(win.foot)
   win.edge = frame(win, L + 60)
   win.edgeC = K.canvas(win.edge)
-  win:SetScript("OnHide", function() K.closeMenu() if GameTooltip then GameTooltip:Hide() end end)
+  win.grip = buildGrip(L + 70)
+  win:SetScript("OnHide", function()
+    K.closeMenu()
+    if GameTooltip then GameTooltip:Hide() end
+    gripUp(win.grip)
+    if dlg and dlg:IsShown() then dlg:Hide() end -- the dialog ends with the window
+  end)
   win:SetScript("OnShow", function() UI.redraw() end)
   if UISpecialFrames then table.insert(UISpecialFrames, win:GetName()) end
   UI.win = win
@@ -311,7 +416,9 @@ function UI.draw()
   c:begin()
   o:begin()
   K.closeMenu()
+  dlgWanted = false
   p.render(c, st, bw, bh, o, W - SIDE_W, H - headH - FOOT_H)
+  if not dlgWanted then dialogDone() end
   c:finish()
   o:finish()
   win.over:EnableMouse(o:has("veil"))
