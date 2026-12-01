@@ -1,0 +1,460 @@
+-- Raids & Signups (mockup frames c1-c3): the next three raid nights as cards and every raid in a table with my status,
+-- the sign-up panel (character, spec grouped by role with the active talents preselected, a note for officers), and the
+-- read-only roster (groups by party, the Signups / Bench pool). Groups are edited on the site only (Q6).
+local ADDON, ns = ...
+local UI = ns.ui
+local K = UI.K
+local api = K.api
+
+local page = { id = "raids", label = "Raids & Signups" }
+local LIST_TABS = { { label = "Raids", id = "raids" }, { label = "My signups", id = "mine" }, { label = "Past raids", id = "past" } }
+local ROSTER_TABS = { { label = "Roster", id = "roster" }, { label = "Signups", id = "signups" } }
+
+local function raidOf(group) return api("feed", "raid", group) or (function()
+  for _, r in ipairs(api("feed", "raids") or {}) do if r.group == group then return r end end
+end)() end
+local function modeText(r) return r.mode == "static" and "Static roster" or "Open signups" end
+
+function page.tabs(st) return st.view == "roster" and ROSTER_TABS or LIST_TABS end
+function page.size(st) if st.view == "roster" then return 980, 680 end return 940, 680 end
+function page.head(st)
+  if st.view == "roster" then
+    local r = raidOf(st.group) or {}
+    local s, e = api("feed", "nextOccurrence", r)
+    local count = r.counts and r.counts.total
+    local parts = {}
+    if s then parts[#parts + 1] = K.day(s) parts[#parts + 1] = K.range(s, e) end
+    parts[#parts + 1] = modeText(r)
+    if count then parts[#parts + 1] = count .. (r.mode == "static" and " on roster" or " signed up") end
+    return (r.instance or "Raid") .. " · " .. (r.name or ""), table.concat(parts, " · ")
+  end
+  return "Raids & Signups", "Sign up, check who's going, see the roster"
+end
+local FRESH = { fresh = { "ok", "Fresh", true }, aging = { "warn", "Aging" }, stale = { "bad", "Stale" } }
+function page.right(c, x, y, st)
+  if st.view == "roster" then
+    local status = K.signupStatus(st.group)
+    local r = raidOf(st.group)
+    local label = (status == "signed" or status == "pending") and "Edit my signup" or "Sign up"
+    local _, w = c:button("rEdit", x, y, label, { variant = "pri", sm = true, right = true, mid = 26,
+      disabled = not K.canSignUp() or (r and r.mode == "static" and status == "none"), onClick = function() UI.openSignup(st.group) end })
+    c:button("rBack", x - w - 8, y, "Back to raids", { variant = "ghost", sm = true, right = true, mid = 26,
+      onClick = function() st.view, st.tab, st.group = nil, "raids", nil UI.redraw() end })
+    return
+  end
+  local f = api("feed", "freshness", "raids") or "none"
+  local s = api("feed", "section", "raids")
+  local t = FRESH[f]
+  if t then c:chip("fresh", x, y, t[1], t[2] .. (s and s.t and (" · " .. K.when(s.t)) or ""), { check = t[3], right = true, mid = 26 }) end
+end
+function page.badge()
+  if not K.canSignUp() then return nil end
+  local n = 0
+  for _, u in ipairs(K.upcoming(3)) do if u.raid.mode ~= "static" and K.signupStatus(u.raid.group) == "none" then n = n + 1 end end
+  if n > 0 then return "amb", n end
+end
+function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
+
+-- ---------------------------------------------------------------- c1: cards and table
+local function roleCounts(c, key, xr, y, counts)
+  local x = xr
+  for i = 4, 1, -1 do
+    local role = ns.ROLE_ORDER and ns.ROLE_ORDER[i] or ({ "TANK", "HEALER", "MELEE", "RANGED" })[i]
+    local fs = c:text(key .. role, tostring((counts and counts[role]) or 0), x, y, { size = 12, narrow = true, color = "ink3", right = true })
+    x = x - math.ceil(fs:GetStringWidth()) - 3
+    c:roleIcon(key .. role .. "I", x - 13, y, 13, role)
+    x = x - 13 - 5
+  end
+  return x
+end
+
+local function card(c, key, x, y, w, u, h)
+  local r = u.raid
+  c:icon(key .. "Icon", x + 12, y + 10, 34, K.instanceIcon(r.instance))
+  c:text(key .. "Name", r.instance or r.name or "?", x + 56, y + 10, { size = 14, color = "gold", w = w - 56 - 10 })
+  local sub = c:text(key .. "Sub", ("%s · %s players · %s"):format(r.name or "", tostring(r.size or "?"), modeText(r)), x + 56, y + 30,
+    { size = 11.5, color = "ink3", w = w - 56 - 12, wrap = true })
+  local hy = math.max(34, 20 + math.ceil(sub:GetStringHeight()))
+  local dy = y + 10 + hy + 9
+  c:text(key .. "When", K.day(u.start) .. " · " .. K.range(u.start, u["end"]), x + 12, dy, { size = 12.5, narrow = true, color = "ink2" })
+  local cy = dy + 21
+  local total = r.counts and r.counts.total or 0
+  local n = c:text(key .. "Count", tostring(total), x + 12, cy, { size = 12, narrow = true, color = "ink" })
+  c:text(key .. "CountL", r.mode == "static" and "on roster" or "signed up", x + 12 + math.ceil(n:GetStringWidth()) + 4, cy, { size = 12, narrow = true, color = "ink3" })
+  roleCounts(c, key .. "Role", x + w - 12, cy, r.counts)
+  local by = cy + 26
+  if h then
+    c:box(key, x, y, w, h, "171211", "edge2")
+    local status, d = K.signupStatus(r.group)
+    local who = K.charName(d.guid)
+    if status == "signed" then
+      c:chip(key .. "St", x + 12, by, "ok", (who or "Signed up") .. (d.spec and (" · " .. d.spec) or ""), { check = true, mid = 22 })
+    elseif status == "pending" then
+      c:chip(key .. "St", x + 12, by, "warn", "Pending" .. (who and (" · " .. who) or ""), { mid = 22 })
+    elseif status == "bench" then
+      c:chip(key .. "St", x + 12, by, "mute", "On Bench", { mid = 22 })
+    else
+      c:button(key .. "Sign", x + 12, by, "Sign up", { variant = "pri", sm = true, disabled = not K.canSignUp() or r.mode == "static",
+        onClick = function() UI.openSignup(r.group) end })
+    end
+    local _, rw = c:button(key .. "Roster", x + w - 12, by, "Roster", { sm = true, right = true, onClick = function() UI.openRoster(r.group) end })
+    if status == "signed" or status == "pending" then
+      c:button(key .. "Edit", x + w - 12 - rw - 6, by, "Edit", { variant = "ghost", sm = true, right = true, onClick = function() UI.openSignup(r.group) end })
+    end
+  end
+  return by + 22 + 10 - y
+end
+
+local function nights(r)
+  local out = {}
+  for _, n in ipairs(r.nights or {}) do out[#out + 1] = K.weekday(n.weekday) end
+  if #out == 0 and r.oneOff then return "once" end
+  return table.concat(out, ", ")
+end
+
+local function drawTable(c, st, y, bw, bh, list, upcomingSet)
+  local xs, ws = K.cols(bw, { "fr", 70, 70, 64, 150, 64 })
+  c:hline("tTop", 0, y, bw)
+  local hd = { "Raid", "Nights", "Mode", "Signed", "You" }
+  for i, t in ipairs(hd) do c:text("tHd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
+  c:hline("tHdLine", 0, y + 27, bw)
+  y = y + 28
+  local fit = math.max(1, math.floor((bh - y) / 33))
+  local first = math.min(st.scroll or 0, math.max(0, #list - fit))
+  st.scroll = first
+  for i = 1, math.min(fit, #list - first) do
+    local r = list[first + i]
+    local key = "t" .. i
+    local ry = y + (i - 1) * 33
+    local nm = c:text(key .. "Name", r.instance or r.name or "?", xs[1], ry, { size = 13, mid = 32 })
+    c:text(key .. "Sub", "· " .. (r.name or ""), xs[1] + math.ceil(nm:GetStringWidth()) + 5, ry + 1, { size = 12, color = "ink3", mid = 32 })
+    c:text(key .. "Nights", nights(r), xs[2], ry, { size = 12, color = "ink3", mid = 32, w = ws[2] })
+    c:text(key .. "Mode", r.mode == "static" and "Static" or "Open", xs[3], ry, { size = 12, color = "ink3", mid = 32 })
+    c:text(key .. "Signed", ("%d/%s"):format(r.counts and r.counts.total or 0, tostring(r.size or "?")), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 32 })
+    local status = K.signupStatus(r.group)
+    if status == "none" then
+      K.raidStatusCell(c, key .. "You", xs[5], ry, r, { mid = 32, primary = upcomingSet[r.group] })
+      local b = c.w[key .. "YouBtn"]
+      if b then b:ClearAllPoints() b:SetPoint("TOPLEFT", c.frame, "TOPLEFT", xs[5], -(ry + 5)) end
+    else
+      local ch = K.raidStatusCell(c, key .. "You", xs[5] + ws[5], ry, r, { mid = 32, short = true })
+      -- left-align the chip in its column
+      if ch and ch.x then
+        local dx = xs[5] - ch.x
+        local w = ch.w
+        c:chip(key .. "You", xs[5], ry, status == "signed" and "ok" or status == "pending" and "warn" or "mute",
+          ch.label:GetText(), { check = status == "signed", mid = 32 })
+      end
+    end
+    local g = r.group
+    c:button(key .. "Roster", xs[6] + ws[6], ry, "Roster", { variant = "ghost", sm = true, right = true, mid = 32, onClick = function() UI.openRoster(g) end })
+    c:hline(key .. "Line", 0, ry + 32, bw)
+  end
+end
+
+local function drawList(c, st, bw, bh)
+  local y = 0
+  if not K.hasFeed() then
+    if not K.feedAvailable() then
+      c:banner("noData", 0, 0, bw, "info", "Site data needs a newer addon build.", "This build can't check the site's signature, so raids stay hidden.")
+    else
+      c:banner("noData", 0, 0, bw, "info", "No site data yet.", "Raids show up after your first sync: install the uploader, or log in while a guildmate with the uploader is online.")
+    end
+    return
+  end
+  local ok, why = K.canSignUp()
+  if not ok then
+    local me = K.me()
+    local _, h = c:banner("linkBan", 0, 0, bw, "warn", why == "level" and "Signups are for level 60 characters." or ("Link " .. (me.name or "this character") .. " to sign up."),
+      "You can still see every raid and roster.", why ~= "level" and { action = "Link this character", onAction = function() UI.show("chars", { tab = "link" }) end } or nil)
+    y = h + 12
+  end
+  local raids = api("feed", "raids") or {}
+  if st.tab == "past" then
+    c:banner("past", 0, y, bw, "info", "Past raids are on the site.", "This window shows the raids coming up; their loot history is on the Loot page.")
+    return
+  end
+  local last = api("feed", "lastUpdate")
+  local up = K.upcoming(3)
+  local upcomingSet = {}
+  for _, u in ipairs(up) do if K.signupStatus(u.raid.group) == "none" then upcomingSet[u.raid.group] = true break end end
+  if st.tab ~= "mine" then
+    y = c:sec("upSec", 0, y, bw, "Upcoming raids", last and ("from the site, " .. K.when(last)) or nil)
+    local cw = math.floor((bw - 20) / 3)
+    local h = 0
+    for i, u in ipairs(up) do h = math.max(h, card(c, "card" .. i, (i - 1) * (cw + 10), y, cw, u, nil)) end
+    for i, u in ipairs(up) do card(c, "card" .. i, (i - 1) * (cw + 10), y, cw, u, h) end
+    if #up == 0 then c:text("upNone", "No raid nights coming up on the site.", 0, y, { size = 12, color = "ink3" }) h = 20 end
+    y = y + h + 18
+  end
+  local list = {}
+  for _, r in ipairs(raids) do
+    if st.tab ~= "mine" or K.signupStatus(r.group) ~= "none" then list[#list + 1] = r end
+  end
+  y = c:sec("allSec", 0, y, bw, st.tab == "mine" and "My signups" or "All raids", #list .. " active")
+  drawTable(c, st, y, bw, bh, list, upcomingSet)
+end
+
+-- ---------------------------------------------------------------- c3: roster
+local function memberRow(c, key, x, y, w, h, m, o)
+  o = o or {}
+  c:classIcon(key .. "I", x + 8, y, 14, m.class, { mid = h })
+  c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 - (o.chipW or 0) })
+  c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, m.role, { mid = h })
+end
+
+local function drawRoster(c, st, bw, bh)
+  local r = raidOf(st.group)
+  if not r then c:text("none", "This raid isn't in the site data any more.", 0, 0, { size = 13, color = "ink3" }) return end
+  local members = api("feed", "roster", r.group) or {}
+  local me = UnitGUID("player")
+  local mine = {}
+  for _, ch in ipairs(api("feed", "myChars") or {}) do mine[ch.guid] = true end
+  mine[me] = true
+  local where
+  for _, m in ipairs(members) do
+    if mine[m.guid] then where = m.party and ("You're in Group " .. m.party .. (m.spec and (" as " .. m.spec) or "") .. ".") or "You're in the pool." break end
+  end
+  local _, h = c:banner("ro", 0, 0, bw, "warn", "Read-only.", "Officers change groups on the site." .. (where and (" " .. where) or ""))
+  local y = h + 12
+  local static = r.mode == "static"
+  local officer = api("feed", "isOfficer")
+  if st.tab == "signups" then
+    local xs, ws = K.cols(bw, { "fr", 150, 70, 110 })
+    c:hline("sTop", 0, y, bw)
+    local hd = { "Character", "Spec", "Role", "Group" }
+    for i, t in ipairs(hd) do c:text("sHd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
+    c:hline("sHdLine", 0, y + 27, bw)
+    y = y + 28
+    local list = {}
+    for _, m in ipairs(members) do if m.signed then list[#list + 1] = m end end
+    local fit = math.max(1, math.floor((bh - y) / 29))
+    local first = math.min(st.scroll or 0, math.max(0, #list - fit))
+    st.scroll = first
+    for i = 1, math.min(fit, #list - first) do
+      local m = list[first + i]
+      local ry = y + (i - 1) * 29
+      c:classIcon("s" .. i .. "I", xs[1], ry, 14, m.class, { mid = 28 })
+      c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = K.classHex(m.class), mid = 28 })
+      c:text("s" .. i .. "S", m.spec or "-", xs[2], ry, { size = 12, color = "ink2", mid = 28 })
+      c:roleIcon("s" .. i .. "R", xs[3], ry, 13, m.role, { mid = 28 })
+      c:text("s" .. i .. "G", m.party and ("Group " .. m.party) or "not placed", xs[4], ry, { size = 12, color = "ink3", mid = 28 })
+      c:hline("s" .. i .. "L", 0, ry + 28, bw)
+    end
+    return
+  end
+  -- groups board
+  local poolW = 196
+  local gw = bw - poolW - 14
+  local colW = math.floor((gw - 24) / 4)
+  local groups = math.max(1, math.ceil((tonumber(r.size) or 40) / 5))
+  local byParty, pool = {}, {}
+  for _, m in ipairs(members) do
+    if m.party then byParty[m.party] = byParty[m.party] or {} table.insert(byParty[m.party], m) else pool[#pool + 1] = m end
+  end
+  for _, list in pairs(byParty) do table.sort(list, function(a, b) return (a.slot or 9) < (b.slot or 9) end) end
+  local boxH = 22 + 5 * 22 + 2
+  for g = 1, groups do
+    local col, row = (g - 1) % 4, math.floor((g - 1) / 4)
+    local gx, gy = col * (colW + 8), y + row * (boxH + 8)
+    c:box("g" .. g, gx, gy, colW, boxH, "bg2", "line")
+    c:text("g" .. g .. "H", "GROUP " .. g, gx + 8, gy + 5, { size = 11, narrow = true, color = "ink3" })
+    c:hline("g" .. g .. "HL", gx, gy + 21, colW)
+    for i, m in ipairs(byParty[g] or {}) do
+      if i > 5 then break end
+      memberRow(c, "g" .. g .. "m" .. i, gx, gy + 22 + (i - 1) * 22, colW, 22, m)
+      if officer and api("feed", "officerNote", r.group, m.guid) then
+        local note = api("feed", "officerNote", r.group, m.guid)
+        c:icon("g" .. g .. "m" .. i .. "Nt", gx + colW - 8 - 13 - 18, gy + 22 + (i - 1) * 22 + 4, 14, K.TEX.note, { noBorder = true, coord = { 0, 1, 0, 1 } })
+        c:hit("g" .. g .. "m" .. i .. "NtH", gx + colW - 8 - 13 - 18, gy + 22 + (i - 1) * 22 + 4, 14, 14, nil, function(tt) tt:SetText(m.name or "?", 1, 1, 1) tt:AddLine(note, K.col("ink2")) end)
+      end
+    end
+  end
+  local rows = math.ceil(groups / 4)
+  local boardH = rows * boxH + (rows - 1) * 8
+  -- pool
+  local px = gw + 14
+  local label = static and "BENCH" or "SIGNUPS"
+  local fitPool = math.max(1, math.floor((boardH - 25 - (officer and 0 or 40)) / 24))
+  local shown = math.min(#pool, fitPool)
+  local poolH = math.max(boardH, 26 + shown * 24 + (officer and 8 or 44))
+  c:box("pool", px, y, poolW, poolH, "bg2", "line")
+  c:text("poolH", label, px + 8, y + 7, { size = 11, narrow = true, color = "ink3" })
+  c:text("poolN", #pool .. " not placed", px + poolW - 8, y + 7, { size = 11, narrow = true, color = "ink3", right = true })
+  c:hline("poolHL", px, y + 25, poolW)
+  for i = 1, shown do
+    local m = pool[i]
+    local ry = y + 26 + (i - 1) * 24
+    memberRow(c, "p" .. i, px, ry, poolW, 24, m, { chipW = m.signed and 62 or 0 })
+    if m.signed then c:chip("p" .. i .. "C", px + poolW - 8 - 13 - 6, ry, "gold", "Signed up", { right = true, mid = 24, h = 16 }) end
+  end
+  if not officer then
+    c:text("poolNote", "Notes are for officers and aren't shown here.", px + 8, y + 26 + shown * 24 + 8, { size = 11.5, color = "ink3", w = poolW - 16, wrap = true })
+  end
+  -- counts line
+  local ly = y + math.max(boardH, poolH) + 10
+  local counts = r.counts or {}
+  local x = 0
+  local words = { TANK = { "tank", "tanks" }, HEALER = { "healer", "healers" }, MELEE = { "melee", "melee" }, RANGED = { "ranged", "ranged" } }
+  for _, role in ipairs({ "TANK", "HEALER", "MELEE", "RANGED" }) do
+    c:roleIcon("cnt" .. role .. "I", x, ly, 13, role)
+    local n = counts[role] or 0
+    local fs = c:text("cnt" .. role, n .. " " .. (n == 1 and words[role][1] or words[role][2]), x + 17, ly, { size = 12, narrow = true, color = "ink3" })
+    x = x + 17 + math.ceil(fs:GetStringWidth()) + 14
+  end
+  local s = api("feed", "section", "rosters")
+  if s and s.t then c:text("cntFrom", "Roster from the site, " .. K.when(s.t), bw, ly, { size = 12, narrow = true, color = "ink3", right = true }) end
+end
+
+-- ---------------------------------------------------------------- c2: the sign-up panel
+local ERR = { group = "That raid isn't open for sign-ups.", char = "Pick one of your linked characters.", spec = "Pick a spec of this class.",
+  note = "The note is longer than 140 characters.", ["not-linked"] = "This character isn't linked yet." }
+
+local function eligible()
+  local list = api("signup", "eligible")
+  if type(list) == "table" then return list end
+  local me = K.me()
+  return { { guid = me.guid, name = me.name, class = me.class, level = me.level, ok = K.isLinked(K.linkState(me.guid)) and (me.level or 0) >= 60, why = "not-linked" } }
+end
+local function lastSpecFor(guid)
+  local me = api("feed", "get", "me")
+  local best
+  for _, s in ipairs((me and me.signups) or {}) do if s.guid == guid and (not best or (s.at or 0) > (best.at or 0)) then best = s end end
+  return best and best.spec
+end
+local function defaultSpec(guid, class)
+  local last = lastSpecFor(guid)
+  if guid == UnitGUID("player") then
+    local a = api(nil, "activeSpec", last)
+    if a then return a end
+  end
+  if last then return last end
+  local groups = api(nil, "specGroups", class) or {}
+  return groups[1] and groups[1].specs[1] and groups[1].specs[1].label
+end
+local function roleOf(class, spec) return api(nil, "specRole", class, spec) end
+
+function UI.openSignup(group)
+  local st = UI.state("raids")
+  local status, d = K.signupStatus(group)
+  local list = eligible()
+  local p = { group = group, note = "" }
+  if (status == "signed" or status == "pending") and d.guid then
+    p.guid, p.spec, p.edit = d.guid, d.spec, true
+    if d.entry and d.entry.args and d.entry.args.note then p.note = d.entry.args.note end
+  else
+    for _, e in ipairs(list) do if e.ok and e.guid == UnitGUID("player") then p.guid = e.guid end end
+    if not p.guid then for _, e in ipairs(list) do if e.ok then p.guid = e.guid break end end end
+  end
+  for _, e in ipairs(list) do if e.guid == p.guid then p.class, p.name, p.level, p.main = e.class, e.name, e.level, e.main end end
+  p.spec = p.spec or (p.guid and defaultSpec(p.guid, p.class))
+  st.panel = p
+  UI.show("raids")
+end
+function UI.openRoster(group)
+  local st = UI.state("raids")
+  st.view, st.group, st.tab, st.scroll, st.panel = "roster", group, "roster", 0, nil
+  UI.show("raids")
+end
+
+local function drawPanel(o, st, ow, oh)
+  local p = st.panel
+  local r = raidOf(p.group) or { group = p.group }
+  o:rect("veil", 0, 0, ow, oh, "veil", .66, "BACKGROUND", -8)
+  local x0, y0, w = 150, 30, 430
+  local key = "pn"
+  -- title
+  o:icon(key .. "Icon", x0 + 18, y0 + 14, 28, K.instanceIcon(r.instance))
+  o:text(key .. "Title", (p.edit and "Edit signup: " or "Sign up: ") .. (r.instance or r.name or "?"), x0 + 56, y0 + 13, { size = 16, color = "gold", w = w - 56 - 18 })
+  local s, e = api("feed", "nextOccurrence", r)
+  local sub = { r.name or "" }
+  if s then sub[#sub + 1] = K.day(s) sub[#sub + 1] = K.range(s, e) end
+  sub[#sub + 1] = modeText(r)
+  o:text(key .. "Sub", table.concat(sub, " · "), x0 + 56, y0 + 35, { size = 11.5, color = "ink3", w = w - 56 - 18 })
+  o:hline(key .. "TL", x0, y0 + 62, w)
+  local y = y0 + 63 + 14
+  local ix, iw = x0 + 18, w - 36
+  -- character
+  o:text(key .. "CharL", "Character", ix, y, { size = 12, color = "ink2" })
+  local list = eligible()
+  local extra = p.level and ("Level " .. p.level .. (p.main and " · main" or "")) or ""
+  o:dropdown("charDD", ix, y + 21, iw, 28, { class = p.class, text = p.name or "Pick a character", color = K.classHex(p.class), extra = extra,
+    onClick = function(self)
+      local items = {}
+      for _, e2 in ipairs(list) do
+        items[#items + 1] = { text = e2.name or "?", value = e2.guid, on = e2.guid == p.guid, disabled = not e2.ok,
+          right = e2.ok and ("Level " .. (e2.level or "?") .. (e2.main and " · main" or "")) or (e2.why == "level" and "level 60 only" or "not linked on the site"), e = e2 }
+      end
+      K.openMenu(self, items, function(_, it)
+        p.guid, p.class, p.name, p.level, p.main = it.e.guid, it.e.class, it.e.name, it.e.level, it.e.main
+        p.spec = defaultSpec(p.guid, p.class)
+        UI.redraw()
+      end)
+    end })
+  y = y + 21 + 28 + 12
+  -- spec
+  local active, pts
+  if p.guid == UnitGUID("player") then active, pts = api(nil, "activeSpec", lastSpecFor(p.guid)) end
+  o:text(key .. "SpecL", "Spec", ix, y, { size = 12, color = "ink2" })
+  if active then o:text(key .. "SpecR", "your active talents: " .. active .. (pts and (" " .. pts) or ""), ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true }) end
+  local role = roleOf(p.class, p.spec)
+  o:dropdown("specDD", ix, y + 21, iw, 28, { role = role, text = p.spec or "Pick a spec", extra = role and (ns.ROLE_LABEL and ns.ROLE_LABEL[role]) or "", focus = true,
+    onClick = function(self)
+      local items = {}
+      for gi, g in ipairs(api(nil, "specGroups", p.class) or {}) do
+        if gi > 1 then items[#items + 1] = { sep = true } end
+        items[#items + 1] = { header = g.label, role = g.role }
+        for _, sp in ipairs(g.specs) do
+          items[#items + 1] = { text = sp.label, value = sp.label, on = sp.label == p.spec, right = sp.label == active and "active talents" or nil }
+        end
+      end
+      K.openMenu(self, items, function(v) p.spec = v UI.redraw() end)
+    end })
+  y = y + 21 + 28 + 12
+  -- note
+  o:text(key .. "NoteL", "Note " .. K.paint("ink3", "· optional, officers only"), ix, y, { size = 12, color = "ink2" })
+  local count = o:text(key .. "NoteN", "0/140", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+  local eb, fresh = o:edit("note", ix, y + 21, iw, 30, { maxLetters = 140, placeholder = "",
+    onChange = function(text, user) if user then p.note = text end count:SetText(((select(2, text:gsub("[^\128-\191]", "")))) .. "/140") end })
+  if eb:GetText() ~= (p.note or "") then eb:SetText(p.note or "") end
+  count:SetText(((select(2, (p.note or ""):gsub("[^\128-\191]", "")))) .. "/140")
+  y = y + 21 + 30 + 5
+  o:text(key .. "Help", "Sends on your next sync: the uploader on this PC, or a guildmate's relay.", ix, y, { size = 11.5, color = "ink3", w = iw })
+  y = y + 16
+  if p.err then
+    o:text(key .. "Err", p.err, ix, y + 4, { size = 11.5, color = "bad", w = iw })
+    y = y + 20
+  end
+  y = y + 14
+  o:hline(key .. "FL", x0, y, w)
+  local fy = y + 12
+  local _, bw1 = o:button("pnSubmit", ix, fy, p.edit and "Save" or "Sign up", { variant = "pri", disabled = not (p.guid and p.spec),
+    onClick = function()
+      local ok, err = api("signup", "set", p.guid, p.group, p.spec, p.note)
+      if ok then st.panel = nil else p.err = ERR[err or ""] or ("The sign-up wasn't saved (" .. tostring(err) .. ").") end
+      UI.redraw()
+    end })
+  o:button("pnCancel", ix + bw1 + 8, fy, "Cancel", { onClick = function() st.panel = nil UI.redraw() end })
+  if p.edit then
+    o:button("pnWithdraw", ix + iw, fy, "Withdraw", { variant = "danger", sm = true, right = true, mid = 26,
+      onClick = function()
+        local ok, err = api("signup", "withdraw", p.guid, p.group)
+        if ok then st.panel = nil else p.err = ERR[err or ""] or ("The withdrawal wasn't saved (" .. tostring(err) .. ").") end
+        UI.redraw()
+      end })
+  else
+    o:text(key .. "One", "One character per raid", ix + iw, fy, { size = 11.5, color = "ink3", right = true, mid = 26 })
+  end
+  local h = fy + 26 + 12 - y0
+  o:box(key .. "Box", x0, y0, w, h, "bg", "edge", { sub = -6 })
+  -- swallow clicks on the veil
+  o:hit("veilHit", 0, 0, ow, oh, function() end)
+  o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
+end
+
+function page.render(c, st, bw, bh, o, ow, oh)
+  if st.view == "roster" then drawRoster(c, st, bw, bh) else drawList(c, st, bw, bh) end
+  if st.panel then drawPanel(o, st, ow, oh) end
+end
+
+UI.register(page)

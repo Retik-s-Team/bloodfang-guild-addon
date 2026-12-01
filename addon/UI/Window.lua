@@ -1,0 +1,349 @@
+-- The main window (mockup frame a's chrome): sidebar (brand, nav with badges, sync footer), header (title, subtitle,
+-- right slot, close), tabs, body, window footer ("Sync now (reloads UI)" and Close). Pages register in their own files.
+-- Movable by the title, Esc closes (UISpecialFrames), remembers its position (settings.pos) and scale (settings.scale).
+local ADDON, ns = ...
+local UI = ns.ui
+local K = UI.K
+
+UI.pages, UI.pst = UI.pages or {}, UI.pst or {}
+UI.ORDER = { { head = "Guild" }, "home", "chars", "raids", "loot", { head = "Addon" }, "sync", "set" }
+UI.current = "home"
+local W_DEFAULT, H_DEFAULT = 940, 640
+local SIDE_W, FOOT_H = 184, 44
+
+function UI.register(page)
+  UI.pages[page.id] = page
+  UI.pst[page.id] = UI.pst[page.id] or {}
+end
+function UI.state(id) UI.pst[id] = UI.pst[id] or {} return UI.pst[id] end
+
+local win
+
+-- ---------------------------------------------------------------- scale and position
+-- One window unit is one screen pixel at 1080p (the mockups' 940x640 of 1920x1080), times settings.scale (0.6..1.4).
+function UI.baseScale()
+  local ui = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+  if not ui or ui <= 0 then ui = 1 end
+  return (768 / 1080) / ui
+end
+function UI.userScale()
+  local s = tonumber(K.settings().scale)
+  if not s then return 1 end
+  return math.max(.6, math.min(1.4, s))
+end
+function UI.applyScale()
+  if not win then return end
+  win:SetScale(UI.baseScale() * UI.userScale())
+  UI.place()
+end
+-- settings.pos = { "TOPLEFT", x, y }: UIParent units from its bottom-left (independent of the window's scale).
+function UI.place()
+  if not win then return end
+  local pos = K.settings().pos
+  local s = win:GetScale()
+  win:ClearAllPoints()
+  if type(pos) == "table" and tonumber(pos[2]) and tonumber(pos[3]) then
+    win:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pos[2] / s, pos[3] / s)
+  else
+    win:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+  end
+end
+local function savePos()
+  local l, t = win:GetLeft(), win:GetTop()
+  if not (l and t) then return end
+  local s = win:GetScale()
+  local st = K.settings()
+  st.pos = { "TOPLEFT", l * s, t * s }
+  UI.place()
+end
+
+-- ---------------------------------------------------------------- Sync now
+local POPUP = ADDON .. "_SYNC_NOW"
+function UI.syncNow()
+  if InCombatLockdown and InCombatLockdown() then
+    ns.print("Sync now reloads the UI, which can't happen in combat. Try again after the fight.")
+    return false
+  end
+  if not (StaticPopupDialogs and StaticPopup_Show) then return false end
+  StaticPopupDialogs[POPUP] = StaticPopupDialogs[POPUP] or {
+    text = "Sync now reloads your UI. The uploader then sends what is waiting, and new site data loads.",
+    button1 = "Reload", button2 = CANCEL or "Cancel",
+    OnAccept = function() if not (InCombatLockdown and InCombatLockdown()) then ReloadUI() end end,
+    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+  }
+  StaticPopup_Show(POPUP)
+  return true
+end
+UI.SYNC_POPUP = POPUP
+
+-- ---------------------------------------------------------------- build
+local function frame(parent, level)
+  local f = CreateFrame("Frame", nil, parent)
+  if level then f:SetFrameLevel(level) end
+  return f
+end
+local function build()
+  if win then return win end
+  win = CreateFrame("Frame", ADDON .. "Window", UIParent)
+  win:SetFrameStrata("HIGH")
+  win:SetToplevel(true)
+  win:EnableMouse(true)
+  win:SetMovable(true)
+  win:SetClampedToScreen(true)
+  win:SetSize(W_DEFAULT, H_DEFAULT)
+  win:Hide()
+  local L = win:GetFrameLevel()
+  win.chrome = K.canvas(win)
+  win.side = frame(win, L + 2)
+  win.sideC = K.canvas(win.side)
+  win.head = frame(win, L + 2)
+  win.head:EnableMouse(true)
+  win.head:RegisterForDrag("LeftButton")
+  win.head:SetScript("OnDragStart", function() win:StartMoving() end)
+  win.head:SetScript("OnDragStop", function() win:StopMovingOrSizing() savePos() end)
+  win.headC = K.canvas(win.head)
+  win.body = frame(win, L + 4)
+  win.bodyC = K.canvas(win.body)
+  -- Long lists scroll by rows with the mouse wheel (pages with a wheel(st, delta) handler).
+  win.body:EnableMouseWheel(true)
+  win.body:SetScript("OnMouseWheel", function(_, d)
+    local p = UI.pages[UI.current]
+    if p and p.wheel then p.wheel(UI.state(p.id), d) UI.redraw() end
+  end)
+  win.over = frame(win, L + 40)
+  win.overC = K.canvas(win.over)
+  win.foot = frame(win, L + 2)
+  win.footC = K.canvas(win.foot)
+  win.edge = frame(win, L + 60)
+  win.edgeC = K.canvas(win.edge)
+  win:SetScript("OnHide", function() K.closeMenu() if GameTooltip then GameTooltip:Hide() end end)
+  win:SetScript("OnShow", function() UI.redraw() end)
+  if UISpecialFrames then table.insert(UISpecialFrames, win:GetName()) end
+  UI.win = win
+  UI.canvas = { side = win.sideC, head = win.headC, body = win.bodyC, over = win.overC, foot = win.footC }
+  UI.applyScale()
+  return win
+end
+UI.build = build
+
+-- ---------------------------------------------------------------- drawing
+local function badgeFor(id)
+  local p = UI.pages[id]
+  if p and p.badge then
+    local ok, tone, text = pcall(p.badge)
+    if ok then return tone, text end
+    UI.errors[#UI.errors + 1] = "badge " .. id .. ": " .. tostring(tone)
+  end
+end
+
+local function drawSide(H)
+  local c = win.sideC
+  win.side:ClearAllPoints()
+  win.side:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+  win.side:SetSize(SIDE_W, H)
+  c:begin()
+  c:rect("bg", 0, 0, SIDE_W, H, "bg2", 1, "BACKGROUND", -8)
+  c:vline("edge", SIDE_W - 1, 0, H, "line")
+  c:icon("logo", 16, 15, 32, K.brandIcon(), { noBorder = true })
+  c:text("brand", (ns.title or ADDON):upper(), 58, 15, { size = 15, color = "gold", w = SIDE_W - 58 - 8 })
+  c:text("version", "Guild addon " .. tostring(ns.version or ""), 58, 36, { size = 11, narrow = true, color = "ink3" })
+  c:hline("brandLine", 0, 63, SIDE_W)
+  local y = 72
+  local n = 0
+  for _, item in ipairs(UI.ORDER) do
+    if type(item) == "table" then
+      y = y + 12
+      c:text("sh" .. item.head, item.head:upper(), 16, y, { size = 10.5, color = "gold2" })
+      y = y + 19
+    else
+      n = n + 1
+      local p = UI.pages[item]
+      if p then
+        local on = UI.current == item
+        local key = "nav" .. n
+        if on then
+          c:rect(key .. "On", 0, y, SIDE_W - 1, 30, "bg3", 1, "BACKGROUND", -6)
+          c:rect(key .. "Bar", 0, y + 6, 2, 18, "redHi", 1, "BORDER", 4)
+        end
+        c:icon(key .. "Icon", 16, y + 7, 16, K.NAV_ICON[item], { noBorder = true, desat = not on, vertex = on and "ffffff" or "b3aa9c" })
+        c:text(key .. "Label", p.label, 42, y, { size = 13, color = on and "gold" or "ink2", mid = 30 })
+        local tone, text = badgeFor(item)
+        if tone == "dot" then c:dot(key .. "Dot", SIDE_W - 13, y, text, { mid = 30, right = true })
+        elseif tone and text then c:tag(key .. "Tag", SIDE_W - 13, y, tone, tostring(text), { mid = 30, right = true }) end
+        local id = item
+        local h = c:hit(key, 0, y, SIDE_W - 1, 30, function() UI.show(id) end)
+        h.page = id
+        y = y + 30
+      end
+    end
+  end
+  -- Footer: sync summary (Sync page's foot line).
+  local fy = H - 56
+  c:hline("footLine", 0, fy, SIDE_W)
+  local s = UI.syncSummary and UI.syncSummary() or { tone = "off", bold = "No site data yet", rest = "", line2 = "" }
+  c:dot("footDot", 16, fy + 15, s.tone)
+  c:text("foot1", K.paint("ink2", s.bold) .. (s.rest ~= "" and (" " .. s.rest) or ""), 29, fy + 11, { size = 11.5, narrow = true, color = "ink3", w = SIDE_W - 29 - 8 })
+  c:text("foot2", s.line2 or "", 16, fy + 28, { size = 11.5, narrow = true, color = "ink3", w = SIDE_W - 16 - 8 })
+  c:finish()
+end
+
+local function drawHead(p, st, W)
+  local c = win.headC
+  local hw = W - SIDE_W
+  local tabs = p.tabs and p.tabs(st) or nil
+  local headH = tabs and 110 or 63
+  win.head:ClearAllPoints()
+  win.head:SetPoint("TOPLEFT", win, "TOPLEFT", SIDE_W, 0)
+  win.head:SetSize(hw, headH)
+  c:begin()
+  local title, sub = p.head(st)
+  c:text("title", title or p.label, 24, 18, { size = 22, color = "ink", w = hw - 24 - 260 })
+  if sub and sub ~= "" then c:text("sub", sub, 24, 46, { size = 12.5, color = "ink3", w = hw - 24 - 200 }) end
+  if p.right then p.right(c, hw - 24 - 34, 37, st) end
+  -- close
+  local x = c:button("close", hw - 10, 10, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = function() UI.hide() end })
+  x.label:SetFontObject(K.font(14, true))
+  x.label:SetTextColor(K.col("ink3"))
+  if tabs then
+    local tx = 24
+    st.tab = st.tab or tabs[1].id
+    for i, t in ipairs(tabs) do
+      local on = st.tab == t.id
+      local fs = c:text("tab" .. i, t.label, tx, 83, { size = 13, color = on and "gold" or "ink3" })
+      local tw = math.ceil(fs:GetStringWidth())
+      if t.n then
+        local n = c:text("tab" .. i .. "N", tostring(t.n), tx + tw + 4, 85, { size = 11, narrow = true, color = "ink3" })
+        tw = tw + 4 + math.ceil(n:GetStringWidth())
+      end
+      if on then c:rect("tab" .. i .. "Bar", tx, 107, tw, 2, "gold", 1, "BORDER", 2) end
+      local id = t.id
+      local h = c:hit("tab" .. i .. "Hit", tx, 75, tw, 34, function()
+        st.tab = id
+        if p.onTab then p.onTab(st, id) end
+        UI.redraw()
+      end)
+      h.tab = id
+      tx = tx + tw + 22
+    end
+    c:hline("tabLine", 0, 109, hw)
+  end
+  c:finish()
+  return headH
+end
+
+local function drawFoot(p, st, W)
+  local c = win.footC
+  local fw = W - SIDE_W
+  win.foot:ClearAllPoints()
+  win.foot:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", SIDE_W, 0)
+  win.foot:SetSize(fw, FOOT_H)
+  c:begin()
+  c:rect("bg", 0, 0, fw, FOOT_H, "foot", 1, "BACKGROUND", -8)
+  c:hline("line", 0, 0, fw)
+  local f = p.foot and p.foot(st) or nil
+  local combat = InCombatLockdown and InCombatLockdown() or false
+  if not f then
+    f = { text = (ns.cmd or "/" .. ADDON:lower()) .. " to open · drag the title to move", buttons = {
+      { "Sync now (reloads UI)", "ghost", function() UI.syncNow() end, combat, "sync" },
+      { "Close", "default", function() UI.hide() end, false, "close" },
+    } }
+  end
+  local x = fw - 14
+  for i = #f.buttons, 1, -1 do
+    local b = f.buttons[i]
+    local key = b[5] or ("b" .. i)
+    local btn, w = c:button(key, x, 0, b[1], { variant = b[2], sm = true, onClick = b[3], disabled = b[4], right = true, mid = FOOT_H })
+    x = x - w - 10
+  end
+  c:text("text", f.text or "", 24, 0, { size = 11.5, narrow = true, color = "ink3", mid = FOOT_H, w = math.max(40, x - 24 - 6) })
+  c:finish()
+end
+
+local function drawChrome(W, H)
+  local c = win.chrome
+  c:begin()
+  c:rect("bg", 0, 0, W, H, "bg", 1, "BACKGROUND", -8)
+  c:finish()
+  local e = win.edgeC
+  win.edge:ClearAllPoints()
+  win.edge:SetAllPoints(win)
+  e:begin()
+  e:box("outer", -1, -1, W + 2, H + 2, nil, "black", { layer = "OVERLAY", sub = 0 })
+  e:box("frame", 0, 0, W, H, nil, "edge", { layer = "OVERLAY", sub = 1 })
+  e:box("inner", 1, 1, W - 2, H - 2, nil, "edge2", { layer = "OVERLAY", sub = 2 })
+  e:finish()
+end
+
+local drawing, again = false, false
+function UI.redraw()
+  if not win or not win:IsShown() then return end
+  if drawing then again = true return end
+  drawing = true
+  local ok, err
+  for _ = 1, 3 do
+    again = false
+    ok, err = pcall(UI.draw)
+    if not ok then UI.errors[#UI.errors + 1] = "draw: " .. tostring(err) end
+    if not again then break end
+  end
+  drawing = false
+end
+function UI.draw()
+  local p = UI.pages[UI.current] or UI.pages.home
+  local st = UI.state(p.id)
+  local W, H = W_DEFAULT, H_DEFAULT
+  if p.size then W, H = p.size(st) end
+  win:SetSize(W, H)
+  drawChrome(W, H)
+  drawSide(H)
+  local headH = drawHead(p, st, W)
+  drawFoot(p, st, W)
+  -- body: content box inside the padding (16 24), overlay over the padding box
+  local bw, bh = W - SIDE_W - 48, H - headH - FOOT_H - 32
+  win.body:ClearAllPoints()
+  win.body:SetPoint("TOPLEFT", win, "TOPLEFT", SIDE_W + 24, -(headH + 16))
+  win.body:SetSize(bw, bh)
+  win.over:ClearAllPoints()
+  win.over:SetPoint("TOPLEFT", win, "TOPLEFT", SIDE_W, -headH)
+  win.over:SetSize(W - SIDE_W, H - headH - FOOT_H)
+  win.over:EnableMouse(false)
+  local c, o = win.bodyC, win.overC
+  c:begin()
+  o:begin()
+  K.closeMenu()
+  p.render(c, st, bw, bh, o, W - SIDE_W, H - headH - FOOT_H)
+  c:finish()
+  o:finish()
+  win.over:EnableMouse(o:has("veil"))
+end
+
+-- ---------------------------------------------------------------- open / close
+function UI.show(id, patch)
+  build()
+  if id and UI.pages[id] then UI.current = id end
+  if patch then
+    local st = UI.state(UI.current)
+    for k, v in pairs(patch) do st[k] = v end
+  end
+  if win:IsShown() then UI.redraw() else win:Show() end
+  return win
+end
+function UI.hide() if win then win:Hide() end end
+function UI.toggle(id) if win and win:IsShown() and (not id or id == UI.current) then UI.hide() else UI.show(id) end end
+function UI.shown() return win ~= nil and win:IsShown() end
+
+-- ---------------------------------------------------------------- slash, events
+if ns.commands then
+  -- `<cmd> show` (and, once Core routes it, `<cmd>` alone) opens the window.
+  ns.commands.show = function(arg)
+    local id = arg and arg:lower() or ""
+    UI.show(UI.pages[id] and id or nil)
+  end
+end
+if ns.on then
+  ns.on("PLAYER_LOGIN", function() K.hook() end)
+  ns.on("UI_SCALE_CHANGED", function() UI.applyScale() end)
+  ns.on("DISPLAY_SIZE_CHANGED", function() UI.applyScale() end)
+  ns.on("PLAYER_REGEN_DISABLED", function() UI.redraw() end)
+  ns.on("PLAYER_REGEN_ENABLED", function() UI.redraw() end)
+end

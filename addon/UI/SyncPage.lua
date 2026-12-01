@@ -1,0 +1,218 @@
+-- Sync (mockup frame f1): uploader on this PC, the guild relay, how fresh each piece of site data is, and the outbox
+-- (Pending / Relayed / Sent / Conflict with Keep site / Send mine). Also the sidebar's sync line.
+local ADDON, ns = ...
+local UI = ns.ui
+local K = UI.K
+local api = K.api
+
+local page = { id = "sync", label = "Sync" }
+local TABS = { { label = "Status", id = "status" }, { label = "Outbox", id = "outbox" }, { label = "Log", id = "log" } }
+local WAITING = { Pending = true, Relayed = true, Sent = true, Conflict = true, Refused = true }
+function page.tabs() return TABS end
+function page.size() return 980, 620 end
+function page.head() return "Sync", "How site data reaches the addon and how your signups and loot reach the site" end
+
+-- Guildmates by their short name (no realm).
+local function short(n) return type(n) == "string" and (n:match("^([^%-]+)") or n) or n end
+local FRESH_TONE = { fresh = "ok", aging = "warn", stale = "bad", none = "off" }
+-- The freshness of the site data as a whole: the best of the guild sections.
+local function overall()
+  local best, age = "none", nil
+  local rank = { fresh = 1, aging = 2, stale = 3, none = 4 }
+  for _, n in ipairs({ "raids", "rosters", "chars", "me", "receipts" }) do
+    local f, a = api("feed", "freshness", n)
+    if f and rank[f] and rank[f] < rank[best] then best, age = f, a end
+  end
+  return best, age
+end
+local function relayLine()
+  local s = api("relay", "status")
+  if s == "own" then return "Uploader on this PC" end
+  if s == "relay" then return "Relay: " .. tostring(short(api("relay", "chosen")) or "?") end
+  return "No uploader, no relay online"
+end
+function UI.syncSummary()
+  local last = api("feed", "lastUpdate")
+  local wait = api("outbox", "waiting") or 0
+  if wait > 0 then return { tone = "warn", bold = wait .. " waiting", rest = last and ("· data " .. K.when(last)) or "", line2 = relayLine() } end
+  if not last then return { tone = "off", bold = K.feedAvailable() and "No site data yet" or "Site data needs a newer build", rest = "", line2 = relayLine() } end
+  local f = overall()
+  return { tone = FRESH_TONE[f] or "off", bold = f == "stale" and "Stale" or "Synced", rest = K.when(last), line2 = relayLine() }
+end
+function page.badge()
+  local wait = api("outbox", "waiting") or 0
+  if wait > 0 then return "amb", wait end
+  if not api("feed", "lastUpdate") then return "dot", "off" end
+  return "dot", FRESH_TONE[(overall())] or "off"
+end
+function page.foot()
+  local combat = InCombatLockdown and InCombatLockdown() or false
+  return { text = "Site data loads on login or reload. Sending needs the uploader (yours or a relay's) to see a reload.",
+    buttons = { { "Sync now (reloads UI)", "default", function() UI.syncNow() end, combat, "sync" } } }
+end
+function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
+
+local function freshChip(c, key, x, y, f, age, o)
+  o = o or {}
+  if f == "fresh" then return c:chip(key, x, y, "ok", o.long and ("Fresh · " .. K.ago(age)) or "Fresh", { check = o.long, right = o.right, mid = o.mid }) end
+  if f == "aging" then return c:chip(key, x, y, "warn", "Aging · " .. K.ago(age), { right = o.right, mid = o.mid }) end
+  if f == "stale" then return c:chip(key, x, y, "bad", "Stale · " .. K.ago(age), { right = o.right, mid = o.mid }) end
+  return c:chip(key, x, y, "mute", "None", { right = o.right, mid = o.mid })
+end
+
+local function tiles(c, bw)
+  local tw = math.floor((bw - 20) / 3)
+  local here = api("feed", "uploaderHere")
+  local fetched = api("feed", "fetched")
+  local peers = api("relay", "peers") or {}
+  local chosen = short(api("relay", "chosen"))
+  local last = api("feed", "lastUpdate")
+  local names = {}
+  for i, p in ipairs(peers) do if i <= 3 then names[#names + 1] = short(p.name) end end
+  local t = {
+    { K.TEX.uploader, "Uploader on this PC", here and ("Running. It wrote site data at " .. K.when(fetched) .. ".")
+      or (chosen and "Not seen. Your last site data came by relay." or "Not seen on this PC.") },
+    { K.TEX.relay, "Guild relay", here and ("You run the uploader, so guildmates can use you as their relay. Carrying " .. K.plural(api("relay", "held") or 0, "string") .. ".")
+      or (#peers > 0 and (("%s run the uploader: %s."):format(#peers == 1 and "1 online guildmate" or (#peers .. " online guildmates"), table.concat(names, ", "))) or "No online guildmate runs the uploader right now.") },
+    { K.TEX.clock, "Site data", last and ("Built by the site at %s%s."):format(K.when(last), (function()
+      local s = api("feed", "section", "raids")
+      return s and s.at and (", received " .. K.when(s.at)) or ""
+    end)()) or "None yet." },
+  }
+  local h = 0
+  for i, x in ipairs(t) do
+    local tx = (i - 1) * (tw + 10)
+    c:icon("tile" .. i .. "I", tx + 12, 11, 30, x[1])
+    c:text("tile" .. i .. "T", x[2], tx + 53, 11, { size = 13, color = "gold", w = tw - 63 })
+    local fs = c:text("tile" .. i .. "X", x[3], tx + 53, 31, { size = 11.5, color = "ink3", w = tw - 65, wrap = true, spacing = 2 })
+    h = math.max(h, 31 + math.ceil(fs:GetStringHeight()))
+  end
+  local cy = h + 7
+  local th = cy + 19 + 11
+  for i = 1, 3 do c:box("tile" .. i, (i - 1) * (tw + 10), 0, tw, th, "bg2", "line") end
+  if here then c:chip("tile1C", 53, cy, "ok", "Running", { check = true }) else c:chip("tile1C", 53, cy, "mute", "Not running") end
+  local x2 = tw + 10 + 53
+  if here then c:chip("tile2C", x2, cy, "ok", "You're a relay", { check = true })
+  elseif chosen then c:chip("tile2C", x2, cy, "ok", "Relay: " .. chosen, { check = true })
+  else c:chip("tile2C", x2, cy, "mute", "No relay online") end
+  local f, age = overall()
+  freshChip(c, "tile3C", 2 * (tw + 10) + 53, cy, f, age, { long = true })
+  return th
+end
+
+local SECTIONS = { { "raids", "Raids and nights" }, { "rosters", "Signups and rosters" }, { "me", "Your characters" },
+  { "receipts", "Receipts" }, { "loot", "Loot history, 4 weeks" } }
+local function siteData(c, x, y, w)
+  y = c:sec("dataSec", x, y, w, "Site data")
+  c:hline("dataTop", x, y, w)
+  local xs, ws = K.cols(w, { "fr", 64, 104 })
+  for i, s in ipairs(SECTIONS) do
+    local ry = y + 1 + (i - 1) * 32
+    local sec = api("feed", "section", s[1])
+    local f, age = api("feed", "freshness", s[1])
+    c:text("d" .. i, s[2], x + xs[1], ry, { size = 13, mid = 31, w = ws[1] })
+    c:text("d" .. i .. "T", sec and sec.t and K.when(sec.t) or "-", x + xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 31 })
+    freshChip(c, "d" .. i .. "C", x + xs[3] + ws[3], ry, f or "none", age, { right = true, mid = 31 })
+    c:hline("d" .. i .. "L", x, ry + 31, w)
+  end
+end
+
+-- One outbox row: label, sub, state chip (Conflict: Keep site / Send mine).
+local function outRow(c, key, x, y, w, e)
+  local conflict = e.state == "Conflict"
+  local h = conflict and 52 or 44
+  local sub = e.sub or ""
+  if conflict and e.group then
+    local _, site = api("signup", "conflict", e.group)
+    local mine = e.args and e.args.spec
+    if site and site.spec then sub = ("Site has %s (%s)%s"):format(site.spec, K.when(site.at), mine and (", you picked " .. mine) or "") end
+  elseif e.sub and e.t and not e.sub:find(":%d%d") then sub = e.sub .. " · " .. K.when(e.t) end
+  c:text(key .. "L", e.label or e.key or e.type or "?", x + 8, y + (conflict and 9 or 7), { size = 13, w = w - 200 })
+  c:text(key .. "S", sub, x + 8, y + (conflict and 27 or 25), { size = 11.5, color = "ink3", w = w - 200 })
+  local rx = x + w - 8
+  if conflict then
+    c:chip(key .. "C", rx, y + 6, "bad", "Conflict", { right = true })
+    local g = e.group
+    local _, w2 = c:button(key .. "Mine", rx, y + 27, "Send mine", { sm = true, right = true, h = 20, onClick = function() api("signup", "sendMine", g) UI.redraw() end })
+    c:button(key .. "Site", rx - w2 - 4, y + 27, "Keep site", { variant = "ghost", sm = true, right = true, h = 20, onClick = function() api("signup", "keepSite", g) UI.redraw() end })
+  else
+    local st = e.state or "Pending"
+    local text, tone = st, "warn"
+    if st == "Relayed" then text = "Relayed" .. (e.relayedTo and (" · " .. e.relayedTo) or "")
+    elseif st == "Accepted" then tone = "ok" elseif st == "Refused" or st == "Expired" then tone = "bad" end
+    local chip, cw = c:chip(key .. "C", rx, y, tone, text, { right = true, mid = h, check = st == "Accepted" })
+    if st == "Refused" or st == "Expired" then
+      local why = api("outbox", "reasonText", e)
+      if why then c:hit(key .. "Tip", rx - cw, y + (h - 19) / 2, cw, 19, nil, function(tt) tt:SetText(text, 1, 1, 1) tt:AddLine(why, K.col("ink2")) end) end
+    end
+  end
+  c:hline(key .. "Line", x, y + h, w)
+  return h + 1
+end
+
+local function waitingList(c, x, y, w, maxH, st)
+  y = c:sec("outSec", x, y, w, "Waiting to send")
+  local link = c:button("outLink", x + w, y - 22, "Outbox ->", { variant = "link", right = true, size = 11.5, narrow = true,
+    onClick = function() st.tab = "outbox" UI.redraw() end })
+  c:hline("outTop", x, y, w)
+  local list = {}
+  for _, e in ipairs(api("outbox", "list") or {}) do if WAITING[e.state or "Pending"] and (e.type == "signup" or e.type == "loot" or e.type == "link") then list[#list + 1] = e end end
+  if #list == 0 then
+    c:text("outNone", "Nothing waiting to send.", x + 8, y + 1, { size = 12, color = "ink3", mid = 34 })
+    return
+  end
+  local yy = y + 1
+  for i, e in ipairs(list) do
+    if yy + 52 > maxH then break end
+    yy = yy + outRow(c, "o" .. i, x, yy, w, e)
+  end
+end
+
+local function drawOutbox(c, st, bw, bh)
+  local list = api("outbox", "list") or {}
+  if #list == 0 then c:banner("none", 0, 0, bw, "info", "The outbox is empty.", "Signups, loot lists, guild bank and recipe captures wait here until the uploader posts them.") return end
+  c:hline("top", 0, 0, bw)
+  local y = 1
+  local first = math.min(st.scroll or 0, math.max(0, #list - 1))
+  st.scroll = first
+  for i = first + 1, #list do
+    if y + 52 > bh then break end
+    y = y + outRow(c, "ob" .. (i - first), 0, y, bw, list[i])
+  end
+end
+
+local function drawLog(c, st, bw, bh)
+  local secs = api("feed", "sections") or {}
+  local names = {}
+  for n in pairs(secs) do names[#names + 1] = n end
+  table.sort(names)
+  local y = c:sec("logSec", 0, 0, bw, "Verified site data", K.plural(api("relay", "held") or 0, "string") .. " carried for guildmates")
+  c:hline("logTop", 0, y, bw)
+  if #names == 0 then c:text("logNone", "No verified site data yet.", 8, y + 1, { size = 12, color = "ink3", mid = 34 }) return end
+  local xs, ws = K.cols(bw, { 140, 150, "fr", 110 })
+  for i, n in ipairs(names) do
+    local s = secs[n]
+    local ry = y + 1 + (i - 1) * 32
+    if ry + 32 > bh then break end
+    c:text("l" .. i, n, xs[1], ry, { size = 13, mid = 31 })
+    c:text("l" .. i .. "R", "rev " .. tostring(s.rev or "?"), xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 31 })
+    local from = tostring(s.from or "file")
+    c:text("l" .. i .. "F", from == "file" and "Feed.lua (uploader)" or from:gsub("^relay:", "relay from "), xs[3], ry, { size = 12, color = "ink3", mid = 31, w = ws[3] })
+    c:text("l" .. i .. "T", K.when(s.t), xs[4] + ws[4], ry, { size = 12, narrow = true, color = "ink3", right = true, mid = 31 })
+    c:hline("l" .. i .. "L", 0, ry + 31, bw)
+  end
+end
+
+function page.onTab(st) st.scroll = 0 end
+function page.render(c, st, bw, bh)
+  st.tab = st.tab or "status"
+  if st.tab == "outbox" then return drawOutbox(c, st, bw, bh) end
+  if st.tab == "log" then return drawLog(c, st, bw, bh) end
+  local th = tiles(c, bw)
+  local lw = math.floor((bw - 20) * .4)
+  local rw = bw - 20 - lw
+  siteData(c, 0, th + 16, lw)
+  waitingList(c, lw + 20, th + 16, rw, bh, st)
+end
+
+UI.register(page)

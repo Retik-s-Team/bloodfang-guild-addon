@@ -410,22 +410,28 @@ function loot.rollsFor(k)
 end
 
 -- ---------- master-loot popup (frame e) ----------
+-- The first item still in the loot window (its fields at the top level) and every such item in `items` (mockup e lists them all).
 function loot.popupState()
   if not lootOpen or not loot.isML() then return nil end
+  local items = {}
   for slot = 1, call(GetNumLootItems) or 0 do
     local k = slotRow[slot]
-    if k and not givenSlot[slot] then
-      local r = loot.row(k)
-      if r then
-        local cands = {}
-        for i = 1, 40 do
-          local n = call(GetMasterLootCandidate, slot, i)
-          if n then local g, c = loot.member(n) cands[#cands + 1] = { name = n, guid = g, class = c, index = i } end
-        end
-        return { slot = slot, k = k, item = r.item, name = r.name, quality = r.quality, icon = r.icon, candidates = cands, rolls = loot.rollsFor(k) }
+    local r = k and not givenSlot[slot] and loot.row(k)
+    if r then
+      local cands = {}
+      for i = 1, 40 do
+        local n = call(GetMasterLootCandidate, slot, i)
+        if n then local g, c = loot.member(n) cands[#cands + 1] = { name = n, guid = g, class = c, index = i } end
       end
+      items[#items + 1] = { slot = slot, k = k, item = r.item, name = r.name, quality = r.quality, icon = r.icon, candidates = cands,
+        rolls = loot.rollsFor(k), winner = r.winner, wname = r.wname, method = r.method }
     end
   end
+  if not items[1] then return nil end
+  local st = {}
+  for key, v in pairs(items[1]) do st[key] = v end
+  st.items = items
+  return st
 end
 -- Roll: ask the raid to roll with the configured convention (Q5).
 function loot.announce(slot)

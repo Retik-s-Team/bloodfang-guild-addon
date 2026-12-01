@@ -1,0 +1,286 @@
+-- Characters (mockup frames b1-b5): every character this WoW account played with the addon and its state on the site, and
+-- the link flow for the logged-in character: paste the site code (b2), copy the link string (b3), linked (b4), errors (b5).
+local ADDON, ns = ...
+local UI = ns.ui
+local K = UI.K
+local api = K.api
+
+local page = { id = "chars", label = "Characters" }
+local TABS = { { label = "Characters", id = "list" }, { label = "Link this character", id = "link" } }
+function page.tabs() return TABS end
+function page.head() return "Characters", "Link a character to your account on the guild site" end
+
+local NEEDS = { ["not-linked"] = true, relink = true }
+function page.badge()
+  local n = 0
+  for _, t in ipairs(K.toons()) do if NEEDS[K.linkState(t.guid)] then n = n + 1 end end
+  if n > 0 then return "amb", n end
+end
+
+local function outboxEntry(key)
+  local e = api("outbox", "get", key)
+  if e then return e end
+  local d = K.db()
+  return d and d.outbox and d.outbox[key]
+end
+local function linkEntry() return outboxEntry("link:" .. tostring(UnitGUID("player"))) end
+
+-- ---------------------------------------------------------------- b1: the list
+local TYPE_LABEL = { recipes = "Recipes", gbank = "Guild bank", ranks = "Guild ranks", signup = "Signup", loot = "Loot", link = "Link" }
+local function lastUpload(guid)
+  local me = UnitGUID("player")
+  local best
+  for _, e in ipairs(api("outbox", "list") or {}) do
+    local key = e.key or ""
+    local mine = e.guid == guid or key:find(guid, 1, true) or (e.guid == nil and guid == me and not key:find("Player%-"))
+    if mine and (not best or (e.t or 0) > (best.t or 0)) then best = e end
+  end
+  if not best then return "-" end
+  if best.state == "Refused" then return "refused " .. K.dateShort(best.receiptAt or best.t) end
+  local label = TYPE_LABEL[best.type] or best.type or ""
+  if K.when(best.t) == K.time(best.t) then return label .. ", " .. K.time(best.t) end
+  return K.dateShort(best.t)
+end
+local EXPLAIN = {
+  ["linked-main"] = "%s is your main on the site. Uploads signed here count as yours.",
+  linked = "%s is linked to your account on the site.",
+  pending = "A link string was made for %s. The chip turns green once the site lists it.",
+  relink = "%s was linked again on another computer, so uploads signed here are refused. Log in to %s and link it again.",
+  ["not-linked"] = "Log in to %s and link it from this window.",
+  ["not-in-guild"] = "%s wasn't in the guild when it last logged in.",
+}
+local function drawList(c, st, bw, bh)
+  local me = K.me()
+  local _, h = c:banner("info", 0, 0, bw, "info", nil, ("You're playing %s. A character can only be linked while you're logged in to it, so the other rows tell you where to go.")
+    :format(K.paint("ink", me.name or "?")))
+  local y = h + 14
+  local xs, ws = K.cols(bw, { "fr", 54, 210, 120, 110 })
+  c:hline("top", 0, y, bw)
+  local hd = { "Character", "Level", "On the site", "Last upload" }
+  for i, t in ipairs(hd) do c:text("hd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
+  c:hline("hdLine", 0, y + 27, bw)
+  y = y + 28
+  local last = api("feed", "lastUpdate")
+  local rows = K.toons()
+  local fit = math.max(1, math.floor((bh - y) / 39))
+  for i, t in ipairs(rows) do
+    if i > fit then break end
+    local key = "r" .. i
+    local ry = y + (i - 1) * 39
+    c:classIcon(key .. "Icon", xs[1], ry, 16, t.class, { mid = 38 })
+    local nm = c:text(key .. "Name", t.name or "?", xs[1] + 23, ry, { size = 13, color = K.classHex(t.class), mid = 38 })
+    if t.guid == me.guid then c:text(key .. "You", "(you)", xs[1] + 28 + math.ceil(nm:GetStringWidth()), ry, { size = 12, color = "ink3", mid = 38 }) end
+    c:text(key .. "Level", tostring(t.level or ""), xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 38 })
+    local state = K.linkState(t.guid)
+    local s = K.STATE[state] or K.STATE["not-linked"]
+    local chip, cw = c:chip(key .. "State", xs[3], ry, s[1], s[2], { check = s[3], mid = 38 })
+    local name = t.name or "this character"
+    c:hit(key .. "Tip", xs[3], ry + 9, cw, 20, nil, function(tt)
+      tt:SetText(s[2], 1, 1, 1)
+      tt:AddLine((EXPLAIN[state] or "%s"):format(name, name), K.col("ink2"))
+      if last then tt:AddLine("From the site feed, " .. K.when(last), K.col("ink3")) end
+    end)
+    c:text(key .. "Last", lastUpload(t.guid), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 38, w = ws[4] })
+    local ax = xs[5] + ws[5]
+    if t.guid == me.guid then
+      if K.isLinked(state) then
+        c:button(key .. "Act", ax, ry, "Relink...", { variant = "ghost", sm = true, right = true, mid = 38,
+          onClick = function() st.relink, st.made, st.tab = true, nil, "link" UI.redraw() end })
+      elseif state ~= "pending" then
+        c:button(key .. "Act", ax, ry, "Link...", { variant = "pri", sm = true, right = true, mid = 38,
+          onClick = function() st.tab = "link" UI.redraw() end })
+      end
+    elseif state == "not-linked" then c:text(key .. "Note", "log in to link", ax, ry, { size = 12, color = "ink3", right = true, mid = 38 })
+    elseif state == "relink" then c:text(key .. "Note", "log in to relink", ax, ry, { size = 12, color = "ink3", right = true, mid = 38 }) end
+    c:hline(key .. "Line", 0, ry + 38, bw)
+  end
+end
+
+-- ---------------------------------------------------------------- b2-b5: the link flow
+local function who(c, bw, tone, text, check)
+  local me = K.me()
+  c:classIcon("whoIcon", 0, 0, 34, me.class)
+  c:text("whoName", me.name or "?", 46, 1, { size = 15, color = K.classHex(me.class) })
+  local g = K.guildName()
+  c:text("whoSub", ("Level %d %s%s"):format(me.level or 0, K.className(me.class), g and (" · " .. g) or ""), 46, 21, { size = 12, color = "ink3" })
+  c:chip("whoState", bw, 0, tone, text, { right = true, mid = 34, check = check })
+  c:hline("whoLine", 0, 46, bw)
+  return 47
+end
+-- A numbered step: circle (square in game), title, optional content drawn by fn(x, y) returning its height.
+local function step(c, key, y, bw, n, state, title, fn)
+  local cy = y + 12
+  if state == "done" then
+    c:box(key .. "Dot", 0, cy, 24, 24, { .30, .85, .39, .14 }, { .30, .85, .39, .4 }, { layer = "BORDER", sub = 0 })
+    c:icon(key .. "Check", 4, cy + 4, 16, K.TEX.check, { noBorder = true, coord = { 0, 1, 0, 1 }, vertex = "ok" })
+  elseif state == "on" then
+    c:box(key .. "Dot", 0, cy, 24, 24, "red", "priEdge", { layer = "BORDER", sub = 0 })
+    c:text(key .. "N", tostring(n), 12, cy + 6, { size = 12, narrow = true, color = "white", center = true })
+  else
+    c:box(key .. "Dot", 0, cy, 24, 24, nil, "line", { layer = "BORDER", sub = 0 })
+    c:text(key .. "N", tostring(n), 12, cy + 6, { size = 12, narrow = true, color = "ink3", center = true })
+  end
+  c:text(key .. "Title", title, 40, cy, { size = 13, color = state == "off" and "ink3" or state == "on" and "gold" or "ink2", mid = 24, w = bw - 40 })
+  local h = 24
+  if fn then h = h + 4 + fn(40, cy + 28) end
+  c:hline(key .. "Line", 0, cy + h + 12, bw)
+  return y + h + 25
+end
+
+local function codeCheck(text)
+  local raw = (text or ""):gsub("[%s%-]", "")
+  if raw == "" then return nil end
+  if #raw == 8 and raw:match("^[%w]+$") then return "ok" end
+  if ns.linkCode and ns.linkCode(text) then return "ok" end
+  if #raw ~= 26 then return ("That's %d characters. A link code has 26."):format(#raw) end
+  return "That code has a character a site code never uses. Copy it again from the site."
+end
+UI.codeCheck = codeCheck
+
+local function makeString(st, text)
+  local r = api(nil, "linkStart", text, true)
+  if type(r) ~= "table" then st.linkErr = "Linking needs a newer addon build." UI.redraw() return end
+  if not r.ok then st.linkErr = codeCheck(text) or "That isn't a link code from the site." UI.redraw() return end
+  local raw = (text or ""):gsub("[%s%-]", ""):upper()
+  st.code, st.linkString, st.made, st.relink, st.linkErr, st.codeText = raw, r.s, true, nil, nil, nil
+  UI.redraw()
+end
+
+local function drawPaste(c, st, bw, refused)
+  local state = K.linkState(UnitGUID("player"))
+  local y
+  if state == "relink" or refused then y = who(c, bw, "bad", "Not linked")
+  elseif K.isLinked(state) then y = who(c, bw, "ok", "Linked", true)
+  else y = who(c, bw, "warn", "Not linked") end
+  if refused then
+    local _, h = c:banner("refused", 0, y + 12, bw, "bad", "The site refused your last link string.",
+      api("outbox", "reasonText", refused) or "Get a new code and paste it below.", { extra = 16 })
+    c:text("refusedAt", "Receipt from the site feed · " .. K.when(refused.receiptAt or refused.t), 37, y + 12 + h - 25, { size = 11.5, narrow = true, color = "ink3" })
+    y = y + 12 + h
+  end
+  y = step(c, "s1", y, bw, 1, "done", refused and "Get a new code on the site" or "Get a code on the site: Settings, then Link a character")
+  local typed = st.codeText or ""
+  local check = codeCheck(typed)
+  local err = st.linkErr or (check ~= "ok" and check or nil)
+  y = step(c, "s2", y, bw, 2, "on", "Paste the code here", function(x, cy)
+    c:edit("code", x, cy + 6, 380, 28, { narrow = true, size = 14, maxLetters = 64, err = err ~= nil, focusLook = err == nil and typed ~= "",
+      placeholder = "8 or 26 letters and numbers",
+      onChange = function(text, user) if user then st.codeText, st.linkErr = text, nil UI.redraw() end end,
+      onEnter = function(self) if codeCheck(self:GetText()) == "ok" then makeString(st, self:GetText()) end end })
+    c:text("codeHelp", err or "26 letters and numbers. Spaces and dashes are fine. Codes last 10 minutes.", x, cy + 39,
+      { size = 11.5, color = err and "bad" or "ink3", w = 380 })
+    c:button("make", x + 388, cy + 6, "Make link string", { variant = "pri", disabled = check ~= "ok",
+      onClick = function() makeString(st, st.codeText) end })
+    return 6 + 28 + 5 + 16
+  end)
+  y = step(c, "s3", y, bw, 3, "off", "Copy the link string and paste it on the same site page")
+  y = step(c, "s4", y, bw, 4, "off", refused and "Done" or "Done: the site confirms on the next sync")
+  -- Other messages (b5): already linked, not in a guild.
+  local warns = {}
+  local d = K.db()
+  local held = d and d.chars and d.chars[UnitGUID("player")]
+  if held and held.secret then
+    warns[#warns + 1] = { "Already linked.", "Making a new string replaces the old link once you paste it; until then uploads still use the old one." }
+  end
+  if not (IsInGuild and IsInGuild()) then
+    warns[#warns + 1] = { "Not in a guild.", "Linking works, but signups and loot need you in the guild." }
+  end
+  if #warns > 0 then
+    local w = #warns == 2 and math.floor((bw - 8) / 2) or bw
+    local maxH = 0
+    for i, wn in ipairs(warns) do
+      local _, h = c:banner("warn" .. i, (i - 1) * (w + 8), y + 16, w, "warn", wn[1], wn[2])
+      maxH = math.max(maxH, h)
+    end
+  end
+end
+
+local function drawCopy(c, st, bw)
+  local y = who(c, bw, "warn", "Link pending")
+  local e = linkEntry()
+  local s = st.linkString or (e and e.s) or ""
+  y = step(c, "s1", y, bw, 1, "done", "Get a code on the site")
+  local code = st.code
+  y = step(c, "s2", y, bw, 2, "done", "Paste the code here" .. (code and #code > 8 and (" " .. K.paint("ink3", "· " .. code:sub(1, 4) .. "..." .. code:sub(-4))) or ""))
+  y = step(c, "s3", y, bw, 3, "on", "Copy this string and paste it on the same site page", function(x, cy)
+    local eb = c:edit("linkString", x, cy + 6, bw - x, 74, { narrow = true, size = 12, multi = true, focusLook = true })
+    if eb:GetText() ~= s then eb:SetText(s) end
+    eb:SetScript("OnTextChanged", function(self, user) if user and self:GetText() ~= s then self:SetText(s) self:HighlightText() end end)
+    eb:HighlightText()
+    eb:SetFocus()
+    c:button("selectAll", x, cy + 88, "Select all", { onClick = function() eb:HighlightText() eb:SetFocus() end })
+    c:text("copyHelp", "Selected. Press " .. K.paint("ink", "Ctrl+C") .. ", then paste on the site. Nothing comes back to paste here.",
+      x + 98, cy + 88, { size = 11.5, color = "ink3", mid = 26 })
+    return 6 + 74 + 8 + 26
+  end)
+  local here = api("feed", "uploaderHere")
+  step(c, "s4", y, bw, 4, "off", "Done: the site confirms on the next sync", function(x, cy)
+    c:text("doneHelp", (here and "The uploader on this PC posts it after your next sync (Sync now)." or "Paste it on the site, or let the uploader on this PC post it after your next sync.")
+      .. " You can close this window; the chip turns green by itself.", x, cy - 2, { size = 11.5, color = "ink3", w = bw - x })
+    return 14
+  end)
+end
+
+local function drawDone(c, st, bw)
+  local me = K.me()
+  local cx = bw / 2
+  c:box("okRing", cx - 26, 26, 52, 52, { .30, .85, .39, .1 }, { .30, .85, .39, .45 })
+  c:icon("okCheck", cx - 13, 39, 26, K.TEX.check, { noBorder = true, coord = { 0, 1, 0, 1 }, vertex = "ok" })
+  c:text("okTitle", K.paint(K.classHex(me.class), me.name or "?") .. " is linked", cx, 90, { size = 20, color = "ink", center = true })
+  local feedMe = api("feed", "get", "me")
+  local display = feedMe and feedMe.user and feedMe.user.display
+  local at
+  for _, l in ipairs((feedMe and feedMe.links) or {}) do if l.guid == me.guid then at = l.at end end
+  at = at or api("feed", "lastUpdate")
+  c:text("okSub", ("to %s · confirmed %s from the site feed"):format(display and (display .. "'s site account") or "your site account", K.when(at)),
+    cx, 118, { size = 12.5, color = "ink3", center = true })
+  local y = c:sec("onSec", 0, 154, bw, "Now on for this character")
+  c:hline("onTop", 0, y, bw)
+  local mainGuid = api("feed", "main")
+  local rows = { { "Raid signups from Raids & Signups", "level 60 only", "ok" }, { "Guild bank, recipes and loot uploads are signed as yours", "", "ok" },
+    { "Main character is set on the site", mainGuid and ("currently: " .. (K.charName(mainGuid) or "?")) or "not set yet", "ink3" } }
+  local xs, ws = K.cols(bw, { 22, "fr", 160 })
+  for i, r in ipairs(rows) do
+    local ry = y + 1 + (i - 1) * 35
+    c:icon("on" .. i .. "Ic", xs[1], ry + 10, 14, K.TEX.check, { noBorder = true, coord = { 0, 1, 0, 1 }, vertex = r[3] })
+    c:text("on" .. i, r[1], xs[2], ry, { size = 13, mid = 34 })
+    c:text("on" .. i .. "R", r[2], xs[3] + ws[3], ry, { size = 12, color = "ink3", right = true, mid = 34 })
+    c:hline("on" .. i .. "L", 0, ry + 34, bw)
+  end
+  y = y + 1 + #rows * 35 + 22
+  local b1w = 168
+  c:button("goRaids", cx - 4, y, "Go to Raids & Signups", { variant = "pri", right = true, onClick = function() UI.show("raids") end })
+  c:button("done", cx + 4, y, "Done", { onClick = function() st.tab = "list" UI.redraw() end })
+end
+
+local function linkView(st)
+  local state = K.linkState(UnitGUID("player"))
+  local e = linkEntry()
+  if st.made and e and e.state == "Accepted" then st.made = nil end
+  if st.made or state == "pending" then return "copy" end
+  local refused = e and e.state == "Refused" and e or nil
+  if refused then return "paste", refused end
+  if K.isLinked(state) and not st.relink then return "done" end
+  return "paste"
+end
+function page.size(st)
+  if st.tab == "link" then
+    local v, refused = linkView(st)
+    if v == "paste" and refused then return 940, 720 end
+  end
+  return 940, 640
+end
+
+function page.render(c, st, bw, bh)
+  if st.tab == "link" then
+    local v, refused = linkView(st)
+    st.view = v
+    if v == "copy" then return drawCopy(c, st, bw) end
+    if v == "done" then return drawDone(c, st, bw) end
+    return drawPaste(c, st, bw, refused)
+  end
+  st.view = "list"
+  drawList(c, st, bw, bh)
+end
+
+UI.register(page)
