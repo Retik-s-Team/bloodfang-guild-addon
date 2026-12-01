@@ -497,8 +497,166 @@ def t_first_run_pages(label):
     check(not errors(ns), label, "golden feed errors", errors(ns))
 
 
+# ---------------------------------------------------------------- text fits (harness font metrics, tests/wowui.lua)
+# Every visible string of the window, the loot popup and the toast: a one-line string with a width is not cut (its text
+# is no wider than the width); a wrapped string has an explicit height of all its lines (a renderer that doesn't grow an
+# unsized string still shows them all); an unsized or wrapped string stays inside the frame that holds it.
+TEXT_FITS = r'''
+function(roots)
+  local W = E2E_WOWUI
+  local out = {}
+  local isRoot = {}
+  for _, r in ipairs(roots) do isRoot[r] = true end
+  local function rootOf(o) local x = o._parent while x do if isRoot[x] then return x end x = x._parent end end
+  local FS = getmetatable(roots[1]:CreateFontString())
+  for _, o in ipairs(W.all) do
+    if getmetatable(o) == FS and o._text and o._text ~= "" and o._shown and o._parent and o._parent:IsVisible()
+        and o._layer ~= "HIGHLIGHT" and rootOf(o) then
+      local key, txt = W.pathOf(o), W.plain(o._text):sub(1, 50)
+      local tw = W.measure(o, nil)
+      local wrap, w = o._wrap ~= false, o._w or 0
+      if not wrap and w > 0 and tw > w + 0.5 then out[#out + 1] = ("cut %s: text %.1f wider than %.1f (%s)"):format(key, tw, w, txt) end
+      if wrap and w > 0 then
+        local _, th = W.measure(o, w)
+        if not (o._h and o._h + 0.5 >= th) then out[#out + 1] = ("wrapped without its height %s: %s < %.1f (%s)"):format(key, tostring(o._h), th, txt) end
+      end
+      if w == 0 or wrap then
+        local e = W.scaleOf(o)
+        local l, _, rw = W.rectOf(o)
+        local cl, _, cw = W.rectOf(o._parent)
+        local tl, tr = l, l + ((w > 0) and rw or tw * e)
+        if tr > cl + cw + 0.5 * e or tl < cl - 0.5 * e then
+          out[#out + 1] = ("outside its frame %s: %.1f..%.1f, frame %.1f..%.1f (%s)"):format(key, tl / e, tr / e, cl / e, (cl + cw) / e, txt)
+        end
+      end
+    end
+  end
+  return out
+end'''
+
+
+def text_problems(lua, ns):
+    roots = [r for r in (ns.ui.win, ns.ui.popup, ns.ui.toast) if r is not None]
+    return list(lua.eval(TEXT_FITS)(lua.table_from(roots)).values())
+
+
+def lines(lua, fs):
+    """Lines of a string at its width (harness metrics)."""
+    return lua.eval("function(fs) local _, _, n = E2E_WOWUI.measure(fs, fs._w) return n end")(fs)
+
+
+def t_text_fits(label):
+    for f in F.FRAMES:
+        lua, ns = F.build(label, f)
+        for p in text_problems(lua, ns):
+            check(False, label, f, p)
+    # the check itself finds a cut string, an unsized wrapped one and one that runs out of its frame
+    lua, ns = F.build(label, "settings")
+    lua.eval("""function(ns)
+      local b = ns.ui.win.body
+      local a = b:CreateFontString() a:SetFontObject(ns.ui.K.font(13)) a:SetText("A string far too long for forty units") a:SetWidth(40) a:SetWordWrap(false) a:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+      local c = b:CreateFontString() c:SetFontObject(ns.ui.K.font(13)) c:SetText("one two three four five six") c:SetWidth(40) c:SetWordWrap(true) c:SetPoint("TOPLEFT", b, "TOPLEFT", 0, -20)
+      local d = b:CreateFontString() d:SetFontObject(ns.ui.K.font(13)) d:SetText("runs out") d:SetPoint("TOPLEFT", b, "TOPRIGHT", -10, -40)
+    end""")(ns)
+    found = text_problems(lua, ns)
+    check(len(found) == 3 and found[0].startswith("cut ") and found[1].startswith("wrapped without")
+          and found[2].startswith("outside"), label, "text check finds planted problems", found)
+
+
+def t_text_spots(label):
+    """The spots the wow-ui-sim renders showed cut or overflowing (owner review, A14 repair round)."""
+    # b2: the code help wraps under the 380-wide input, and step 3 starts below it
+    lua, ns = F.build(label, "b2")
+    hp = body(ns, "codeHelp")
+    check(hp.GetWordWrap(hp) and lines(lua, hp) >= 2 and rect(lua, hp)[2] <= 380 + EPS, label, "b2 help wraps at 380", lines(lua, hp))
+    hx, hy, hw, hh = rect(lua, hp)
+    check(rect(lua, body(ns, "s2Line"))[1] >= hy + hh, label, "b2 help above the step line")
+    check(rect(lua, body(ns, "make"))[0] >= hx + 380, label, "b2 button right of the help column")
+    # b3: the box holds the whole link string (it breaks anywhere, like the edit box), Select all sits below the box
+    lua, ns = F.build(label, "b3")
+    box = body(ns, "linkString")
+    bx, by, bw_, bh = rect(lua, box)
+    need = ev(lua, "function(ns, s, w) return ns.ui.K.textHeight(s, 12, true, w, true) end", ns, text(box), bw_ - 20)
+    check(need >= 3 * 12 and bh >= need + 16, label, "b3 box fits the string", need, bh)
+    check(rect(lua, body(ns, "selectAll"))[1] >= by + bh, label, "b3 Select all below the box")
+    dh = body(ns, "doneHelp")
+    check(dh.GetWordWrap(dh) and rect(lua, body(ns, "s3Line"))[1] <= rect(lua, dh)[1], label, "b3 step 4 help wraps below step 3")
+    # c3: the officers note wraps inside the pool box, all lines shown
+    lua, ns = F.build(label, "c3")
+    note, pool = body(ns, "poolNote"), body(ns, "pool")
+    nx, ny, nw, nh = rect(lua, note)
+    px, py, pw, ph = rect(lua, pool.bg)
+    check(lines(lua, note) == 2 and nh >= 2 * 11.5, label, "c3 note on two lines", lines(lua, note), nh)
+    check(nx >= px and nx + nw <= px + pw + EPS and ny + nh <= py + ph, label, "c3 note inside the pool box", (nx, ny, nw, nh), (px, py, pw, ph))
+    # f1: section names on one line, uncut; the conflict line wraps beside its buttons
+    lua, ns = F.build(label, "f1")
+    for i in range(1, 6):
+        d = body(ns, "d%d" % i)
+        check(lines(lua, d) == 1 and not d.IsTruncated(d), label, "f1 site data name fits", text(d))
+    idx = [i for i in (1, 2, 3) if text(body(ns, "o%dC" % i).label) == "Conflict"][0]
+    sub, keep = body(ns, "o%dS" % idx), body(ns, "o%dSite" % idx)
+    sx, sy, sw, sh = rect(lua, sub)
+    check(sx + sw <= rect(lua, keep)[0], label, "f1 conflict line left of Keep site")
+    check(sy + sh <= rect(lua, body(ns, "o%dLine" % idx))[1], label, "f1 conflict row holds its line")
+    # e: the toast is one uncut line; the boss name stays inside, right of the item
+    lua, ns = F.build(label, "e")
+    t = ns.ui.toast
+    tx, ty, tw, th = rect(lua, t)
+    item, boss = t.c.w.item, t.c.w.boss
+    ix, iy, iw, ih = rect(lua, item)
+    bx2 = rect(lua, boss)
+    check(text(item) == "[Drillborer Disk]" and not item.IsTruncated(item), label, "e toast item uncut")
+    check(tw >= 360 - EPS and ix + iw + 8 <= bx2[0] and bx2[0] + bx2[2] <= tx + tw - 8, label, "e toast fits item and boss", (tx, tw), (ix, iw), bx2)
+    check(abs(rect(lua, t.c.w.frame.bg)[2] - tw) < 1, label, "e toast box as wide as the toast")
+    # settings: the help lines wrap; each row grows to hold them and keeps its control centred
+    lua, ns = F.build(label, "settings")
+    for k in ("roll", "toast", "scale", "loc"):
+        h = body(ns, k + "H")
+        hx2, hy2, hw2, hh2 = rect(lua, h)
+        check(h.GetWordWrap(h) and hy2 + hh2 <= rect(lua, body(ns, k + "Line"))[1], label, "settings help inside its row", k)
+    check(lines(lua, body(ns, "toastH")) >= 2, label, "settings toast help on two lines")
+    ty2 = rect(lua, body(ns, "toastL"))[1]
+    rowH = rect(lua, body(ns, "toastLine"))[1] - ty2 + 10
+    tg = rect(lua, body(ns, "toastToggle"))
+    check(abs((tg[1] + tg[3] / 2) - (ty2 - 10 + rowH / 2)) < 1.5, label, "settings toggle centred in the taller row")
+
+
+def t_tooltip_scale(label):
+    """Tooltips from the window take its scale (so their text matches the window), and give the tooltip back as it was."""
+    lua, ns = F.build(label, "b1")
+    tip, win, uip = lua.globals().GameTooltip, ns.ui.win, lua.globals().UIParent
+    check(tip.IsVisible(tip), label, "b1 tooltip shown")
+    check(abs(tip.GetEffectiveScale(tip) - win.GetEffectiveScale(win)) < 1e-6, label, "tooltip at the window's scale",
+          tip.GetEffectiveScale(tip), win.GetEffectiveScale(win))
+    lua.globals().E2E_LEAVE(body(ns, "r4Tip"))
+    check(abs(tip.GetScale(tip) - 1) < 1e-9, label, "tooltip scale restored on leave", tip.GetScale(tip))
+    # window at 120%: the tooltip follows; hidden another way (window closed): restored too
+    ns.db().settings.scale = 1.2
+    ns.ui.applyScale()
+    lua.globals().E2E_ENTER(body(ns, "r4Tip"))
+    check(abs(tip.GetEffectiveScale(tip) - win.GetEffectiveScale(win)) < 1e-6, label, "tooltip follows the window scale")
+    ns.ui.hide()
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-9, label, "tooltip restored when the window closes")
+    check(abs(uip.GetEffectiveScale(uip) - 1) < 1e-9, label, "UIParent untouched")
+
+
+def t_scale_model(label):
+    """100% window scale = the mockup's share of the screen (940x640 of 1920x1080) at any client UI scale. The harness draws
+    one unit as physical_height / 768 * effective scale pixels, the client's model (Blizzard_SharedXML PixelUtil:
+    GetPixelToUIUnitFactor() = 768 / physical height)."""
+    lua, ns = F.build(label, "a")
+    for ui in (1.0, 0.64, 0.8, 1.15):
+        lua.globals().E2E_SET_UISCALE(ui)
+        ns.ui.applyScale()
+        x, y, w, h = win_px(lua, ns)
+        check(abs(w - 940) < 1 and abs(h - 640) < 1, label, "940x640 px at UI scale", ui, w, h)
+        base = ev(lua, "function(ns) return ns.ui.baseScale() end", ns)
+        check(abs(base - (768 / 1080) / ui) < 1e-9, label, "baseScale = (768/1080) / UIParent effective scale", ui, base)
+
+
 TESTS = [t_fixtures, t_chrome, t_sync_now, t_scale_and_move, t_home, t_first_run, t_characters, t_link, t_raids, t_loot,
-         t_review_send, t_popup_toast, t_sync_page, t_settings, t_first_run_pages]
+         t_review_send, t_popup_toast, t_sync_page, t_settings, t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale,
+         t_scale_model]
 
 
 def main():

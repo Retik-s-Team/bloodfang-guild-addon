@@ -369,6 +369,13 @@ local function measure(o, maxW)
           widest = math.max(widest, lineW(file, size, cur))
           cur = word
         else cur = try end
+        -- SetNonSpaceWrap(true): a token wider than the line breaks anywhere (as in an edit box).
+        while o._nsw and lineW(file, size, cur) > maxW do
+          local n = math.max(1, math.floor(maxW / charW(file, size)))
+          lines = lines + 1
+          widest = math.max(widest, lineW(file, size, cur:sub(1, n)))
+          cur = cur:sub(n + 1)
+        end
       end
       lines = lines + 1
       widest = math.max(widest, lineW(file, size, cur))
@@ -424,7 +431,7 @@ function FontString:SetJustifyV(j) self._justifyV = j end
 function FontString:GetJustifyV() return self._justifyV or "MIDDLE" end
 function FontString:SetWordWrap(v) self._wrap = v and true or false end
 function FontString:GetWordWrap() return self._wrap ~= false end
-function FontString:SetNonSpaceWrap() end
+function FontString:SetNonSpaceWrap(v) self._nsw = v and true or false end
 function FontString:SetMaxLines(n) self._maxLines = n end
 function FontString:SetSpacing(s) self._spacing = s end
 function FontString:SetShadowColor() end
