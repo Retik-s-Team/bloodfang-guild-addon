@@ -25,6 +25,8 @@ for f in files: assert f"{name}/{f}" in names, f
 config = z.read(f"{name}/Config.lua").decode()
 want_key = sys.argv[5] if len(sys.argv) > 5 else ""
 assert f'ns.sitePubKey = "{want_key}"' in config, config
+want_url = sys.argv[6] if len(sys.argv) > 6 else ""
+assert f'ns.siteUrl = "{want_url}"' in config.splitlines(), config
 
 lua_src = {f: z.read(f"{name}/{f}").decode("utf-8") for f in files}
 for f, src in lua_src.items():

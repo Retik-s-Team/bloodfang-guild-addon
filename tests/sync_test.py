@@ -12,6 +12,10 @@ R9  loot tracker: sessions, chat parsing with the client's locale strings, rolls
     toast defaults.
 R10 guild relay: beacon, request, 240-byte chunks under the 255-byte limit and 600 B/s, verification on receipt, no chars:
     sections, outbox strings carried unchanged and acknowledged, paused in combat, reassembly timeout.
+R11 (owner round 3) failed relay pushes stay queued and are retried: roster updates, online notices, beacons and a
+    backing-off timer; one transfer in flight; marked only on an ack; every attempt in the sync log.
+R12 (owner round 3) account-wide SavedVariables: an account id made once, character GUID and account id on outbox entries,
+    toons and loot recordings; old roll and scale settings migrate once.
 """
 import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -546,8 +550,161 @@ def throttle_check(label):
     check(span >= (total - 600) / 600 - 0.5, label, "throttle: too fast", total, span)
 
 
+# ---------- R11, R12: owner round 3 ----------
+BENCH = "Player-1234-0ABCDEF3"
+ROSTER_STUBS = r"""
+E2E_ROSTER = { { "Testbench-Example", true } }
+GetNumGuildMembers = function()
+  local n = 0
+  for _, m in ipairs(E2E_ROSTER) do if m[2] then n = n + 1 end end
+  return #E2E_ROSTER, n
+end
+GetGuildRosterInfo = function(i)
+  local m = E2E_ROSTER[i]
+  if m then return m[1], "Member", 3, 60, "Mage", "Zone", "", "", m[2] end
+end
+E2E_ROSTER_ASKED = 0
+C_GuildInfo = { GuildRoster = function() E2E_ROSTER_ASKED = E2E_ROSTER_ASKED + 1 end }
+ERR_FRIEND_ONLINE_SS = "|Hplayer:%s|h[%s]|h has come online."
+"""
+
+
+def bench(label, extra_db=""):
+    """A guildmate without the uploader (no Feed.lua), with a guild roster the test controls."""
+    b, nsb = harness.new(label, guid=BENCH, t0=GOLD_T + 60,
+                         db="{ chars = { ['%s'] = { secret = '%s' } }, outbox = {}, settings = {} %s }" % (BENCH, "66" * 32, extra_db))
+    b.execute("E2E_NAME = 'Testbench' UnitFullName = function() return 'Testbench', 'Example' end UnitClass = function() return 'Mage', 'MAGE' end")
+    b.execute(ROSTER_STUBS)
+    harness.login(b)
+    return b, nsb
+
+
+def sent(lua):
+    out = []
+    s = lua.globals().E2E_TAKE_SENT()
+    for i in range(1, len(s) + 1):
+        out.append((bytes.fromhex(s[i].hex).decode("latin-1"), s[i].channel, s[i].target))
+    return out
+
+
+def log_lines(lua):
+    return lua_list(lua.eval("function() local t = {} for i, e in ipairs(GuildaddonDB.syncLog or {}) do t[i] = e.text end return t end")())
+
+
+def r11_relay_retry(label):
+    """Owner round 3 (f1): a relay push that finds no uploader stays queued and is retried when a guildmate with the uploader
+    comes online and on a backing-off timer; one transfer in flight; marked only by a real ack; no resend after it."""
+    b, nsb = bench(label, ", relayPeers = { Testshot = %d }" % (GOLD_T - 3600))
+    state = lambda: b.eval("function() local e = GuildaddonDB.outbox['signup:2'] return e and e.state end")()
+    info = lambda: b.eval("function(ns) local i = ns.relay.waitInfo(GuildaddonDB.outbox['signup:2']) return i and i.kind, i and i.tries end")(nsb)
+    b.eval("function(ns) ns.signup.set('%s', 2, 'Frost', '') end" % BENCH)(nsb)
+    # Nobody with the uploader online: the string stays queued, waiting.
+    b.globals().E2E_ADVANCE(60)
+    m = sent(b)
+    check(not any(x[0][:1] == "O" for x in m), label, "R11 nothing sent with nobody to send to", m)
+    check(sum(1 for x in m if x == ("WHO", "GUILD", None)) == 1, label, "R11 one WHO at login", m)
+    check(state() == "Pending" and list(info())[0] == "waiting", label, "R11 queued and waiting", state(), info())
+    # Periodic retry with backoff: asks the guild again now and then (never more than every 2 minutes) and requests a
+    # roster refresh; each attempt is logged.
+    b.globals().E2E_ADVANCE(1800)
+    m = sent(b)
+    whos = sum(1 for x in m if x == ("WHO", "GUILD", None))
+    check(2 <= whos <= 6 and all(x[1] != "GUILD" or x[0] == "WHO" for x in m), label, "R11 backing-off WHO retries", whos, m)
+    check(b.globals().E2E_ROSTER_ASKED >= 1, label, "R11 roster refresh requested")
+    asked = [l for l in log_lines(b) if l.startswith("No guildmate with the uploader online")]
+    check(len(asked) == whos + 1, label, "R11 each retry logged", len(asked), whos, log_lines(b))
+    check(state() == "Pending", label, "R11 still queued")
+    # A guildmate known to run the uploader comes online (roster update, throttled): ask at once, then send on their beacon.
+    b.execute("E2E_ROSTER[2] = { 'Testshot-Example', true }")
+    for _ in range(5):
+        b.globals().E2E_FIRE("GUILD_ROSTER_UPDATE")
+    b.globals().E2E_ADVANCE(20)
+    m = sent(b)
+    check(sum(1 for x in m if x == ("WHO", "GUILD", None)) == 1, label, "R11 roster update -> one WHO", m)
+    b.globals().E2E_DELIVER("GUILDADDON", "HI uploader=1 rev=0a1b2c3d t=%d" % GOLD_T, "GUILD", "Testshot-Example")
+    b.globals().E2E_ADVANCE(10)
+    m = sent(b)
+    bulk1 = [x for x in m if x[0][:1] == "O" and x[1] == "WHISPER"]
+    check(bulk1 and all(x[2] == "Testshot-Example" for x in bulk1), label, "R11 resent to the uploader peer", m)
+    check(state() == "Pending" and list(info())[0] == "sending", label, "R11 not marked before an ack", state(), info())
+    # No ack: after the in-flight timeout it is retried (max one transfer in flight meanwhile).
+    b.globals().E2E_ADVANCE(60)
+    check(not any(x[0][:1] == "O" for x in sent(b)), label, "R11 one transfer in flight")
+    b.globals().E2E_ADVANCE(240)
+    m = sent(b)
+    starts = [x for x in m if x[0][:1] == "O" and x[0].split(":")[1] == "1"]
+    check(len(starts) == 1, label, "R11 retried after no answer", m)
+    check(any(l.startswith("No answer from Testshot") for l in log_lines(b)), label, "R11 timeout logged", log_lines(b))
+    tries = b.eval("function() return GuildaddonDB.outbox['signup:2'].tries end")()
+    check(tries == 2, label, "R11 tries counted", tries)
+    # The real ack marks it Relayed; nothing is sent again afterwards.
+    eid = b.eval("function() return GuildaddonDB.outbox['signup:2'].id end")()
+    b.globals().E2E_DELIVER("GUILDADDON", "OK " + eid, "WHISPER", "Testshot-Example")
+    check(state() == "Relayed" and info()[0] is None, label, "R11 relayed on ack", state())
+    check(any("Testshot confirmed" in l for l in log_lines(b)), label, "R11 ack logged", log_lines(b))
+    b.globals().E2E_DELIVER("GUILDADDON", "HI uploader=1 rev=0a1b2c3d t=%d" % GOLD_T, "GUILD", "Testshot-Example")
+    b.globals().E2E_FIRE("GUILD_ROSTER_UPDATE")
+    b.globals().E2E_ADVANCE(3600)
+    m = sent(b)
+    check(not any(x[0][:1] == "O" for x in m) and not any(x[0] == "WHO" for x in m), label, "R11 no resend or WHO after the ack", m)
+    # The system line "<name> has come online" for a known uploader runner asks too (fresh session, string waiting).
+    c, nsc = bench(label, ", relayPeers = { Testshot = %d }" % (GOLD_T - 3600))
+    c.eval("function(ns) ns.signup.set('%s', 2, 'Frost', '') end" % BENCH)(nsc)
+    c.globals().E2E_ADVANCE(240)
+    sent(c)
+    c.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "|Hplayer:Testshot|h[Testshot]|h has come online.")
+    c.globals().E2E_ADVANCE(15)
+    check(sum(1 for x in sent(c) if x[0] == "WHO") == 1, label, "R11 online notice of a known uploader runner -> WHO")
+    c.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "|Hplayer:Testrando|h[Testrando]|h has come online.")
+    c.globals().E2E_ADVANCE(15)
+    check(sum(1 for x in sent(c) if x[0] == "WHO") == 0, label, "R11 others coming online don't spam the guild")
+    # With the uploader on this PC nothing is relayed or asked.
+    a, nsa = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+    a.execute(ROSTER_STUBS)
+    harness.login(a)
+    a.eval("function(ns) ns.feed.verifyNow() ns.signup.set('%s', 2, 'Holy', '') end" % GOLD_GUID)(nsa)
+    a.globals().E2E_FIRE("GUILD_ROSTER_UPDATE")
+    a.globals().E2E_ADVANCE(1800)
+    check(not any(x[0] == "WHO" or x[0][:1] == "O" for x in sent(a)), label, "R11 own uploader: no relay traffic")
+
+
+def r12_account_storage(label):
+    """Owner round 3 (a): SavedVariables are account-wide; every record says which character and which WoW account wrote it,
+    so several accounts' files merge without doubt; old settings migrate once."""
+    toc = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addon", "Addon.toc.template"), encoding="utf-8").read()
+    check("## SavedVariables: @ADDON_NAME@DB" in toc and "PerCharacter" not in toc, label, "R12 account-wide SavedVariables only")
+    lua, ns = harness.new(label, db="{ chars = { [E2E_GUID] = { secret = '%s' } }, outbox = {}, settings = { rollMS = 50, rollOS = 20 } }" % ("11" * 32))
+    harness.login(lua)
+    acct = lua.eval("function() return GuildaddonDB.account end")()
+    check(isinstance(acct, str) and re.fullmatch(r"[0-9a-f]{16}", acct), label, "R12 account id", acct)
+    lua.globals().E2E_FIRE("ADDON_LOADED", harness.ADDON)
+    check(lua.eval("function() return GuildaddonDB.account end")() == acct, label, "R12 account id made once")
+    lua.execute('UnitClass = function() return "Priest", "PRIEST" end')
+    lua.eval("function(ns) ns.signup.set(E2E_GUID, 2, 'Holy', '') ns.queue('gbank', 'gbank', '!BF:gbank:v1:x') end")(ns)
+    for key in ("signup:2", "gbank"):
+        e = lua.eval("function(k) local e = GuildaddonDB.outbox[k] return e.guid, e.account end")(key)
+        check(list(e) == [harness.GUID, acct], label, "R12 outbox entry identity", key, e)
+    t = lua.eval("function() local t = GuildaddonDB.toons[E2E_GUID] return t and t.account end")()
+    check(t == acct, label, "R12 toon carries the account", t)
+    s = lua.eval("function(ns) local s = ns.loot.start(true) return s.recorder, s.account end")(ns)
+    check(list(s) == [harness.GUID, acct], label, "R12 loot recording identity", s)
+    keys = lua_list(lua.eval("function() local t = {} for g in pairs(GuildaddonDB.chars) do t[#t + 1] = g end for g in pairs(GuildaddonDB.toons) do t[#t + 1] = g end return t end")())
+    check(all(re.fullmatch(r"Player-\d+-[0-9A-F]+", k) for k in keys), label, "R12 characters keyed by GUID", keys)
+    # Roll convention: the setting is gone (dropped on load), loot keeps /roll 100 main spec, /roll 99 off spec.
+    st = lua.eval("function() return GuildaddonDB.settings.rollMS, GuildaddonDB.settings.rollOS end")()
+    check(list(st) == [None, None], label, "R12 roll settings dropped", st)
+    msg = lua.eval("function(ns) return ns.loot.announce(1) end")(ns)
+    check("/roll 100 main spec, /roll 99 off spec" in msg, label, "R12 roll constants", msg)
+    # A second WoW account (its own SavedVariables file) gets its own id, so merged files stay apart.
+    lua2, _ = harness.new(label, guid="Player-4395-0ABCDEF9", db="{ chars = {}, outbox = {}, settings = {} }")
+    lua2.execute("E2E_SEED(7)")
+    harness.login(lua2)
+    acct2 = lua2.eval("function() return GuildaddonDB.account end")()
+    check(re.fullmatch(r"[0-9a-f]{16}", acct2 or "") and acct2 != acct, label, "R12 another account, another id", acct, acct2)
+
+
 TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
-         r8_link_outbox, r9_loot, r10_relay, throttle_check]
+         r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage]
 
 
 def main():

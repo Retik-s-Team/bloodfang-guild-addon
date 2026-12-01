@@ -75,7 +75,8 @@ def texts(d):
 # ---------------------------------------------------------------- every fixture
 SIZES = {"a": (940, 640), "a2": (940, 640), "b1": (940, 640), "b2": (940, 640), "b3": (940, 640), "b4": (940, 640), "b5": (940, 720),
          "c1": (940, 680), "c2": (940, 680), "c3": (980, 680), "d1": (1000, 660), "d2": (1000, 660), "d3": (1000, 660),
-         "f1": (980, 620), "settings": (940, 640)}
+         "f1": (980, 620), "settings": (940, 640), "home-full": (940, 640), "b5-url": (940, 720), "f1-outbox": (980, 620),
+         "f1-log": (980, 620)}
 
 
 def t_fixtures(label):
@@ -158,32 +159,97 @@ def t_sync_now(label):
     check(g.E2E_RELOADED == 2, label, "reload after combat")
 
 
-def t_scale_and_move(label):
-    lua, ns = F.build(label, "settings")
-    w0 = win_px(lua, ns)[2]
+# R3 (owner round 3, item 1): the window scales by its bottom-right resize grip, not a Settings slider.
+GRIP_DRAG = r"""
+function(ns, dx, dy, up)
+  local g = ns.ui.win.grip
+  local W = E2E_WOWUI
+  local PX = 1080 / 768
+  E2E_CUR = { 900, 300 }
+  GetCursorPosition = function() return E2E_CUR[1], E2E_CUR[2] end
+  W.fire(g, "OnMouseDown", "LeftButton")
+  E2E_CUR = { 900 + dx / PX, 300 - dy / PX }
+  W.fire(g, "OnUpdate", 0.02)
+  if up then W.fire(g, "OnMouseUp", "LeftButton") end
+end"""
+
+
+def grip_drag(lua, ns, dx, dy, up=True):
+    """Drags the window's resize grip by (dx, dy) screen pixels (dy positive = down); up=False keeps the button down."""
+    lua.eval(GRIP_DRAG)(ns, dx, dy, up)
+
+
+def t_resize_grip(label):
+    lua, ns = F.build(label, "a")
+    win = ns.ui.win
+    grip = win.grip
+    check(grip is not None and shown(grip), label, "resize grip shown")
+    gx, gy, gw, gh = rect(lua, grip)
+    x0, y0, w0, h0 = win_px(lua, ns)
+    check(10 <= gw <= 20 and abs((gx + gw) - (x0 + w0)) <= 3 and abs((gy + gh) - (y0 + h0)) <= 3, label, "grip in the bottom-right corner",
+          (gx, gy, gw, gh), (x0, y0, w0, h0))
+    tex = grip.GetNormalTexture(grip)
+    check(tex is not None and "SizeGrabber" in (tex.GetTexture(tex) or ""), label, "the client's resize grip texture")
     base = ev(lua, "function(ns) return ns.ui.baseScale() end", ns)
-    slider = body(ns, "scaleSlider")
-    lua.globals().E2E_SLIDE(slider, 120)
-    eff = ns.ui.win.GetEffectiveScale(ns.ui.win)
-    check(abs(eff - base * 1.2 * lua.globals().UIParent.GetEffectiveScale(lua.globals().UIParent)) < 1e-6, label, "slider scales the window", eff)
-    check(abs(ns.db().settings.scale - 1.2) < 1e-9, label, "settings.scale saved")
-    check(abs(win_px(lua, ns)[2] - w0 * 1.2) < 1, label, "window 20% larger", win_px(lua, ns)[2])
-    check(text(body(ns, "scaleV")) == "120%", label, "scale label")
-    sx, sy, sw, sh = rect(lua, body(ns, "scaleSlider"))
-    tx, ty, tw, th = rect(lua, body(ns, "scaleSlider").GetThumbTexture(body(ns, "scaleSlider")))
-    check(abs((tx + tw / 2) - (sx + sw * 0.75)) < 1 and sy <= ty + th / 2 <= sy + sh, label, "thumb at 120% of 60..140", tx, sx, sw)
-    lua.globals().E2E_SLIDE(slider, 100)
-    check(ns.db().settings.scale is None, label, "100% = automatic")
-    # the client's UI scale doesn't change the window's share of the screen
+    # live while dragging: 10% larger along the diagonal, aspect kept, top-left fixed, nothing saved yet
+    grip_drag(lua, ns, 94, 64, up=False)
+    x1, y1, w1, h1 = win_px(lua, ns)
+    check(abs(w1 - w0 * 1.1) < 1.5 and abs(h1 - h0 * 1.1) < 1.5, label, "live scale while dragging", w1, h1)
+    check(abs(w1 / h1 - w0 / h0) < 1e-3, label, "aspect ratio kept", w1 / h1, w0 / h0)
+    check(abs(x1 - x0) < 1 and abs(y1 - y0) < 1, label, "top-left stays put while resizing", (x0, y0), (x1, y1))
+    check(ns.db().windowScale is None, label, "not saved before release", ns.db().windowScale)
+    lua.eval("function(ns) E2E_WOWUI.fire(ns.ui.win.grip, 'OnMouseUp', 'LeftButton') end")(ns)
+    check(ns.db().windowScale is not None and abs(ns.db().windowScale - 1.1) < 0.006, label, "saved on release, account-wide", ns.db().windowScale)
+    check(ns.db().settings.scale is None, label, "no settings.scale any more")
+    eff = win.GetEffectiveScale(win)
+    uip = lua.globals().UIParent
+    check(abs(eff - base * ns.db().windowScale * uip.GetEffectiveScale(uip)) < 1e-6, label, "keeps the base scale math")
+    # clamped to 60%..140%
+    grip_drag(lua, ns, 3000, 3000)
+    check(abs(ns.db().windowScale - 1.4) < 1e-9, label, "clamped at 140%", ns.db().windowScale)
+    grip_drag(lua, ns, -5000, -5000)
+    check(abs(ns.db().windowScale - 0.6) < 1e-9, label, "clamped at 60%", ns.db().windowScale)
+    # back to 100%: nothing stored
+    _, _, w6, h6 = win_px(lua, ns)
+    grip_drag(lua, ns, w0 - w6, h0 - h6)
+    check(ns.db().windowScale is None and abs(win_px(lua, ns)[2] - w0) < 1.5, label, "100% = nil", ns.db().windowScale, win_px(lua, ns)[2])
+    # no slider on Settings any more
+    ns.ui.show("set")
+    check(body(ns, "scaleSlider") is None and body(ns, "scaleL") is None, label, "no window scale row in Settings")
+    # a stored scale survives a reopen and keeps its share of the screen at another client UI scale
+    ns.ui.show("home")
+    grip_drag(lua, ns, 188, 128)
+    w12 = win_px(lua, ns)[2]
+    check(abs(w12 - w0 * 1.2) < 1.5, label, "120%", w12)
+    ns.ui.hide()
+    ns.commands.show("")
+    check(abs(win_px(lua, ns)[2] - w12) < 1, label, "scale remembered on reopen")
     lua.globals().E2E_SET_UISCALE(0.71)
-    check(abs(win_px(lua, ns)[2] - 940) < 1, label, "same size at UI scale 0.71", win_px(lua, ns)[2])
-    # drag by the title, then reopen: same place
+    check(abs(win_px(lua, ns)[2] - w12) < 1, label, "same share of the screen at UI scale 0.71", win_px(lua, ns)[2], w12)
+    check(not errors(ns), label, "resize errors", errors(ns))
+
+
+def t_scale_migration(label):
+    """A legacy settings.scale becomes the account-wide windowScale (once); the old settings are dropped."""
+    for legacy, want in ((1.25, 1.25), (3, 1.4), (1, None)):
+        lua, ns = harness.new(label, db="{ chars = {}, outbox = {}, settings = { scale = %r, rollMS = 50, rollOS = 20 } }" % legacy, strict=True)
+        harness.login(lua)
+        d = ns.db()
+        got = d.windowScale
+        check((got is None and want is None) or (got is not None and want is not None and abs(got - want) < 1e-9), label, "migrated scale", legacy, got)
+        check(d.settings.scale is None and d.settings.rollMS is None and d.settings.rollOS is None, label, "old settings dropped", legacy)
+        lua.globals().E2E_FIRE("ADDON_LOADED", harness.ADDON)
+        got2 = ns.db().windowScale
+        check(got2 == got, label, "migration idempotent", got, got2)
+        ns.ui.show("home")
+        check(abs(ns.ui.userScale() - (want or 1)) < 1e-9, label, "window uses the migrated scale", ns.ui.userScale())
+    # the window still moves by its title and remembers the place
+    lua, ns = F.build(label, "a")
     x0, y0 = win_px(lua, ns)[:2]
     lua.globals().E2E_DRAG(ns.ui.win.head, 100, 50)
     x1, y1 = win_px(lua, ns)[:2]
     check(abs(x1 - x0 - 100) < 1 and abs(y1 - y0 - 50) < 1, label, "drag moves", x0, y0, x1, y1)
-    pos = ns.db().settings.pos
-    check(pos is not None and pos[1] == "TOPLEFT", label, "position saved")
+    check(ns.db().settings.pos is not None, label, "position saved")
     ns.ui.hide()
     ns.commands.show("")
     x2, y2 = win_px(lua, ns)[:2]
@@ -208,6 +274,7 @@ def t_home(label):
     check(shown(sign) and text(sign.label) == "Sign up", label, "Sign up button for BWL")
     check(text(body(ns, "up3St").label) == "Static roster · on Bench", label, "bench chip")
     check(text(body(ns, "ch1Note")) == "playing now", label, "characters list")
+    check(text(body(ns, "chSecR")) == "This WoW account: 5 characters", label, "quiet account label", text(body(ns, "chSecR")))
     click(sign)
     check(ns.ui.current == "raids" and ns.ui.pst.raids.panel is not None and ns.ui.pst.raids.panel.group == 2, label, "Sign up opens the panel")
 
@@ -216,19 +283,71 @@ def t_first_run(label):
     lua, ns = F.build(label, "a2")
     check(text(head(ns, "title")) == "Welcome to Guild Addon", label, "welcome title", text(head(ns, "title")))
     check("not linked yet" in text(head(ns, "sub")), label, "subtitle")
-    check(shown(body(ns, "linkBan")) if body(ns, "linkBan") else False, label, "link banner")
-    check(shown(body(ns, "linkBtn")), label, "Link this character button")
+    # R3 (item 7): Link this character is the main action of the welcome card, the explanation beside it
+    card, btn, expl = body(ns, "linkCard"), body(ns, "linkBtn"), body(ns, "linkText")
+    check(card is not None and shown(card.bg) and shown(btn) and shown(expl), label, "welcome card with its button")
+    cx, cy, cw, ch = rect(lua, card.bg)
+    bx, by, bw_, bh_ = rect(lua, btn)
+    ex, ey, ew, eh = rect(lua, expl)
+    check(cx <= bx and bx + bw_ <= cx + cw and cy <= by and by + bh_ <= cy + ch, label, "button inside the welcome card")
+    check(ex + ew <= bx and ey < by + bh_ and by < ey + eh, label, "explanation next to the button", (ex, ew), bx)
+    check(text(btn.label) == "Link this character" and btn.variant == "pri", label, "primary Link this character")
+    check(body(ns, "linkBan") is None or not shown(body(ns, "linkBan")), label, "no banner action any more")
     check(body(ns, "up1Name") is None or not shown(body(ns, "up1Name")), label, "no raids on a first run")
     check("No site data yet." in text(body(ns, "dataBan").label), label, "no site data banner")
-    check(body(ns, "uploaderBtn") is None, label, "no uploader button without a site URL in the build config")
+    check(body(ns, "whatSec") is None and body(ns, "what1") is None, label, "no 'What the addon does' section")
+    # the overview card: linked status, next raid night, sync status with a way to the Sync page
+    check(text(body(ns, "ovSec")) == "OVERVIEW", label, "overview section", text(body(ns, "ovSec")))
+    check(text(body(ns, "ov1V")) == "0 of 1 characters linked", label, "linked count", text(body(ns, "ov1V")))
+    check(text(body(ns, "ov2V")) == "No raid nights in the site data", label, "next raid night", text(body(ns, "ov2V")))
+    sv = text(body(ns, "ov3V"))
+    check("No uploader, no relay online" in sv and "nothing waiting to send" in sv and "no site data yet" in sv, label, "sync status", sv)
+    alltext = " ".join(texts(F.dump_json(lua)))
+    check("(unchanged)" not in alltext and "what the addon does" not in alltext.lower(), label, "no leftover wording")
+    click(body(ns, "ov3Btn"))
+    check(ns.ui.current == "sync", label, "overview opens the Sync page")
+    lua, ns = F.build(label, "a2")
     click(body(ns, "linkBtn"))
     check(ns.ui.current == "chars" and ns.ui.pst.chars.tab == "link", label, "goes to the link tab")
+    # linked, site data present but a raid night coming: the overview names it (first run with no feed shows none)
+    lua, ns = F.build(label, "a")
+    ev(lua, "function(ns) ns.db().chars[UnitGUID('player')] = nil ns.ui.show('home') end", ns)
+    check(text(body(ns, "ov1V")) == "1 of 5 characters linked", label, "linked count with the feed", text(body(ns, "ov1V")))
+    check(text(body(ns, "ov2V")).startswith("Molten Core"), label, "next raid night from the feed", text(body(ns, "ov2V")))
     # no site key in this build: the site-data state says so
     lua2, ns2 = harness.new(label, pubkey="", strict=True)
     harness.login(lua2)
     ns2.commands.show("")
     check("newer addon build" in text(ns2.ui.canvas.body.w.dataBan.label), label, "pubkey '' state")
     check(not errors(ns2), label, "no errors without a key", errors(ns2))
+
+
+def t_home_full(label):
+    """R3 (item 8): 50 linked characters on one WoW account: the list scrolls inside the window."""
+    lua, ns = F.build(label, "home-full")
+    check(text(body(ns, "chSecR")) == "This WoW account: 50 characters", label, "account label", text(body(ns, "chSecR")))
+    bx, by, bw_, bh_ = rect(lua, ns.ui.win.body)
+    vis = lambda: [i for i in range(1, 51) if body(ns, "ch%dName" % i) is not None and shown(body(ns, "ch%dName" % i))]
+    rows = vis()
+    check(3 <= len(rows) < 50, label, "some rows, not all", len(rows))
+    check(rect(lua, body(ns, "ch%dLine" % rows[-1]))[1] <= by + bh_ + EPS, label, "list stays inside the window")
+    check(text(body(ns, "ch1Name")) == "Testchar", label, "me first")
+    thumb = body(ns, "chThumb")
+    check(thumb is not None and shown(thumb), label, "scroll thumb when the list is longer than the box")
+    second = text(body(ns, "ch2Name"))
+    lua.globals().E2E_WHEEL(ns.ui.win.body, -1)
+    check(text(body(ns, "ch1Name")) == second, label, "wheel scrolls by a row", text(body(ns, "ch1Name")), second)
+    for _ in range(80):
+        lua.globals().E2E_WHEEL(ns.ui.win.body, -1)
+    rows = vis()
+    names = ev(lua, "function(ns) local t = {} for i, x in ipairs(ns.ui.K.toons()) do t[i] = x.name end return t end", ns)
+    check(text(body(ns, "ch%dName" % rows[-1])) == names[50], label, "the last character is reachable", text(body(ns, "ch%dName" % rows[-1])))
+    states = {text(body(ns, "ch%dState" % i).label) for i in rows}
+    check(states <= {"Linked", "Linked · main"}, label, "all linked", states)
+    for _ in range(80):
+        lua.globals().E2E_WHEEL(ns.ui.win.body, 1)
+    check(text(body(ns, "ch1Name")) == "Testchar", label, "wheel back to the top")
+    check(not errors(ns), label, "home-full errors", errors(ns))
 
 
 def t_characters(label):
@@ -248,7 +367,8 @@ def t_characters(label):
 def t_link(label):
     lua, ns = F.build(label, "b2")
     make = body(ns, "make")
-    check(make.IsEnabled(make), label, "b2: a full code enables Make link string")
+    check(make.IsEnabled(make), label, "b2: a full code enables Link character")
+    check(text(make.label) == "Link character", label, "R3: submit-style label", text(make.label))
     eb = body(ns, "code")
     lua.globals().E2E_TYPE(eb, F.CODE[:-3])
     make = body(ns, "make")
@@ -273,6 +393,7 @@ def t_link(label):
     lua, ns = F.build(label, "b4")
     check(text(body(ns, "okTitle")).endswith(" is linked"), label, "b4 title")
     check("Testuser" in text(body(ns, "okSub")), label, "b4 account name")
+    check(body(ns, "done") is None or not shown(body(ns, "done")), label, "R3: no Done button on b4")
     click(body(ns, "goRaids"))
     check(ns.ui.current == "raids", label, "Go to Raids & Signups")
     # b5
@@ -282,6 +403,45 @@ def t_link(label):
     check(not body(ns, "make").IsEnabled(body(ns, "make")), label, "b5 bad code")
     check(shown(body(ns, "warn1")) and shown(body(ns, "warn2")), label, "already linked + not in a guild")
     check(text(body(ns, "whoState").label) == "Not linked", label, "b5 chip")
+
+
+def t_link_url(label):
+    """R3 (item 5): Open link page shows <site address>/settings/link, selected for Ctrl+C, read-only, closed by X or Esc."""
+    lua, ns = F.build(label, "b5-url")
+    btn = body(ns, "openLink")
+    check(btn is not None and shown(btn) and text(btn.label) == "Open link page", label, "Open link page button")
+    s1, br = rect(lua, body(ns, "s1Title")), rect(lua, btn)
+    check(br[0] > s1[0] and abs((br[1] + br[3] / 2) - (s1[1] + s1[3] / 2)) < 8, label, "next to 'Get a new code on the site'", s1, br)
+    box = over(ns, "urlBox")
+    url = "https://guild.example/settings/link"
+    check(box is not None and shown(box) and text(box) == url, label, "copyable URL", text(box) if box else None)
+    hl = box._hl
+    check(hl is not None and hl[1] == 0 and hl[2] == len(url) and box.HasFocus(box), label, "selected and focused for Ctrl+C")
+    lua.globals().E2E_TYPE(box, "https://elsewhere.example")
+    check(text(over(ns, "urlBox")) == url, label, "the URL can't be changed")
+    check(shown(over(ns, "urlClose")) and shown(over(ns, "veil")), label, "close X and veil")
+    lua.globals().CloseSpecialWindows()
+    check(not ns.ui.pst.chars.urlPopup and ns.ui.win.IsShown(ns.ui.win), label, "Esc closes the popup, not the window")
+    check(over(ns, "urlBox") is None or not shown(over(ns, "urlBox")), label, "popup hidden")
+    lua.globals().CloseSpecialWindows()
+    check(not ns.ui.win.IsShown(ns.ui.win), label, "the next Esc closes the window")
+    # X closes it too; a build without a site address shows only the path
+    lua, ns = F.build(label, "b5")
+    ns.siteUrl = ""
+    click(body(ns, "openLink"))
+    check(text(over(ns, "urlBox")) == "/settings/link", label, "path only without a site address", text(over(ns, "urlBox")))
+    check(text(over(ns, "urlCap")) == "Add this to your guild site's address", label, "caption without a site address", text(over(ns, "urlCap")))
+    click(over(ns, "urlClose"))
+    check(not ns.ui.pst.chars.urlPopup and (over(ns, "urlBox") is None or not shown(over(ns, "urlBox"))), label, "X closes")
+    check(not errors(ns), label, "url popup errors", errors(ns))
+    # the b2 paste step has the button too
+    lua, ns = F.build(label, "b2")
+    check(shown(body(ns, "openLink")), label, "Open link page on b2")
+    # Core keeps only a clean https site address from the build config (Config.lua ns.siteUrl)
+    for v, want in (("https://guild.example", "https://guild.example"), ("http://guild.example", ""), ('https://a"b.example', ""),
+                    ("https://guild.example/", ""), ("https://guild .example", ""), (None, "")):
+        lua5, ns5 = harness.new(label, site_url=v)
+        check(ns5.siteUrl == want, label, "ns.siteUrl from the build config", v, ns5.siteUrl)
 
 
 def t_raids(label):
@@ -300,13 +460,33 @@ def t_raids(label):
     menu = ev(lua, "function(ns) return ns.ui.K.menu() end", ns)
     check(menu is not None and menu.IsShown(menu), label, "spec menu open")
     hdrs = [it.header for it in menu["items"].values() if it.header]
-    check(hdrs == ["Healer", "Ranged"], label, "specs grouped by role (priest)", hdrs)
+    check(hdrs == [], label, "R3: no role picker, the role comes from the spec", hdrs)
+    specs = [it.text for it in menu["items"].values() if it.text]
+    check(specs == ["Discipline", "Holy", "Shadow"], label, "the class's specs", specs)
     on = [it.text for it in menu["items"].values() if it.on]
     check(on == ["Holy"], label, "active talents preselected", on)
     check(text(over(ns, "specDD").label) == "Holy", label, "spec dropdown")
     check(text(over(ns, "pnSpecR")) == "your active talents: Holy 11/40/0", label, "active talents line", text(over(ns, "pnSpecR")))
     check(text(over(ns, "charDD").label) == "Testchar", label, "character")
     check(shown(over(ns, "veil")), label, "veil")
+    # R3 (item 4): a close X in the corner, Cancel, and Esc close the dialog (only the dialog)
+    x, box = over(ns, "pnClose"), over(ns, "pnBox")
+    check(x is not None and shown(x) and shown(over(ns, "pnCancel")), label, "close X and Cancel")
+    xr, br = rect(lua, x), rect(lua, box.bg)
+    check(br[0] + br[2] - 16 <= xr[0] + xr[2] <= br[0] + br[2] and br[1] <= xr[1] <= br[1] + 16, label, "X in the top-right corner", xr, br)
+    ev(lua, "function(ns) ns.ui.K.closeMenu() end", ns)
+    lua.globals().CloseSpecialWindows()
+    check(ns.ui.pst.raids.panel is None and ns.ui.win.IsShown(ns.ui.win), label, "Esc closes the sign-up dialog, not the window")
+    check(over(ns, "veil") is None or not shown(over(ns, "veil")), label, "dialog gone")
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    click(over(ns, "pnClose"))
+    check(ns.ui.pst.raids.panel is None, label, "X closes the dialog")
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    click(over(ns, "pnCancel"))
+    check(ns.ui.pst.raids.panel is None, label, "Cancel closes the dialog")
+    lua.globals().CloseSpecialWindows()
+    check(not ns.ui.win.IsShown(ns.ui.win), label, "Esc without a dialog closes the window")
+    lua, ns = F.build(label, "c2")
     click(ev(lua, "function(ns) return ns.ui.K.menuItem('Shadow') end", ns))
     check(ns.ui.pst.raids.panel.spec == "Shadow", label, "pick a spec")
     note = over(ns, "note")
@@ -318,6 +498,9 @@ def t_raids(label):
     check(ns.ui.pst.raids.panel is None, label, "panel closes after Sign up", errors(ns))
     e = ns.db().outbox["signup:2"]
     check(e is not None and e.state == "Pending" and e.args.spec == "Shadow" and e.args.note == "Late on Tuesday", label, "signup in the outbox")
+    # the string carries the spec only; the site derives the role from it (wire format unchanged)
+    p = ev(lua, "function(ns, s) local _, _, j = ns.decodeString(s) local t = {} for k in pairs(j.p) do t[#t + 1] = k end table.sort(t) return table.concat(t, ',') end", ns, e.s)
+    check(p == "group,level,note,op,spec", label, "signup payload fields (no role)", p)
     st = ev(lua, "function(ns) return (ns.signup.status(2)) end", ns)
     check(st == "pending", label, "status pending")
     check(text(body(ns, "card2St").label).startswith("Pending"), label, "card shows Pending")
@@ -329,7 +512,28 @@ def t_raids(label):
     # c3: roster
     lua, ns = F.build(label, "c3")
     check(text(head(ns, "title")) == "Molten Core · Raid 1", label, "roster title", text(head(ns, "title")))
-    check("Read-only." in text(body(ns, "ro").label) and "Group 1 as Holy" in text(body(ns, "ro").label), label, "read-only banner")
+    check(body(ns, "ro") is None or not shown(body(ns, "ro")), label, "R3: no Read-only banner")
+    check(abs(rect(lua, body(ns, "g1").bg)[1] - rect(lua, ns.ui.win.body)[1]) < 1, label, "groups start at the top of the body")
+    # R3 (item 3): my own character stands out: gold name, a tint from the palette and a You chip
+    me_n = body(ns, "g1m4N")
+    check(text(me_n) == "Testchar", label, "my row", text(me_n))
+    gold = tuple(round(v, 3) for v in ev(lua, "function(ns) return { ns.ui.K.col('gold') } end", ns).values())[:3]
+    col = tuple(round(v, 3) for v in me_n.GetTextColor(me_n))[:3]
+    check(col == gold, label, "my name in gold", col, gold)
+    other = body(ns, "g1m1N")
+    check(tuple(round(v, 3) for v in other.GetTextColor(other))[:3] != gold, label, "others keep class colours")
+    you, tint = body(ns, "g1m4You"), body(ns, "g1m4Me")
+    check(you is not None and shown(you.bg) and text(you.label) == "You", label, "You chip")
+    check(tint is not None and shown(tint), label, "my row tinted")
+    check(body(ns, "g1m1You") is None or not shown(body(ns, "g1m1You").bg), label, "no chip on other rows")
+    tr, gr = rect(lua, tint), rect(lua, body(ns, "g1").bg)
+    check(tr[0] >= gr[0] - EPS and tr[0] + tr[2] <= gr[0] + gr[2] + EPS, label, "tint inside the group box")
+    nr, yr = rect(lua, me_n), rect(lua, you.bg)
+    check(nr[0] + nr[2] <= yr[0] + EPS, label, "name left of the chip")
+    click(head(ns, "tab2Hit"))
+    idx = [i for i in range(1, 40) if body(ns, "s%dN" % i) is not None and shown(body(ns, "s%dN" % i)) and text(body(ns, "s%dN" % i)) == "Testchar"]
+    check(idx and shown(body(ns, "s%dYou" % idx[0]).bg) and shown(body(ns, "s%dMe" % idx[0])), label, "You chip on the Signups tab")
+    click(head(ns, "tab1Hit"))
     check(all(body(ns, "g%d" % g) is not None for g in range(1, 9)), label, "8 groups for 40")
     check(text(body(ns, "poolH")) == "SIGNUPS" and text(body(ns, "poolN")) == "1 not placed", label, "Signups pool")
     check(shown(body(ns, "poolNote")), label, "no notes for members")
@@ -458,14 +662,59 @@ def t_sync_page(label):
     check(shown(body(ns, "l1")), label, "Log tab")
 
 
+def t_sync_retry_view(label):
+    """R3 (item 2): queued relay strings say they wait for a guildmate with the uploader; the Log lists each retry."""
+    lua, ns = F.build(label, "f1-outbox")
+
+    def rows():
+        out = {}
+        for i in range(1, 9):
+            l = body(ns, "ob%dL" % i)
+            if l is not None and shown(l):
+                out[text(l)] = i
+        return out
+    r = rows()
+    check(set(r) >= {"Signup · Onyxia's Lair", "Guild bank", "Recipes · Alchemy", "Signup · Blackwing Lair"}, label, "outbox rows", sorted(r))
+    i = r.get("Signup · Onyxia's Lair")
+    check(text(body(ns, "ob%dC" % i).label) == "Waiting for uploader", label, "waiting chip", text(body(ns, "ob%dC" % i).label))
+    w = text(body(ns, "ob%dW" % i))
+    check(w == "Will retry when a guildmate with the uploader comes online · tried 2 times", label, "retry line", w)
+    check(text(body(ns, "ob%dC" % r["Guild bank"]).label) == "Pending", label, "plain pending (bank strings aren't relayed)")
+    check(text(body(ns, "ob%dC" % r["Recipes · Alchemy"]).label) == "Sent", label, "sent")
+    check(text(body(ns, "ob%dC" % r["Signup · Blackwing Lair"]).label) == "Conflict", label, "conflict")
+    # the Status tab's waiting list shows the same state
+    click(head(ns, "tab1Hit"))
+    st = [text(body(ns, "o%dC" % k).label) for k in range(1, 6) if body(ns, "o%dC" % k) is not None and shown(body(ns, "o%dC" % k).bg)]
+    check("Waiting for uploader" in st, label, "status tab waiting chip", st)
+    # a relay online: the chip names it
+    ev(lua, "function(ns, msg, who) E2E_DELIVER(ns.prefix, msg, 'GUILD', who .. '-Testrealm') end", ns,
+       "HI uploader=1 rev=0a1b2c30 t=%d" % (F.T0 - 840), "Testshot")
+    click(head(ns, "tab2Hit"))
+    i = rows()["Signup · Onyxia's Lair"]
+    chip = text(body(ns, "ob%dC" % i).label)
+    check(chip in ("Retry · Testshot", "Sending · Testshot"), label, "relay chip", chip)
+    check(not errors(ns), label, "f1-outbox errors", errors(ns))
+    # Log tab: newest first, retries listed, verified site data below
+    lua, ns = F.build(label, "f1-log")
+    check(text(body(ns, "logSec")) == "SYNC LOG", label, "sync log section", text(body(ns, "logSec")))
+    first = text(body(ns, "g1"))
+    check(first.startswith("No guildmate with the uploader online"), label, "newest first", first)
+    got = [text(body(ns, "g%d" % k)) for k in range(1, 12) if body(ns, "g%d" % k) is not None and shown(body(ns, "g%d" % k))]
+    check(sum(1 for l in got if "(try " in l) == 2 and sum(1 for l in got if l.startswith("No answer from")) == 2, label, "retry attempts logged", got)
+    check(shown(body(ns, "dataLogSec")) and shown(body(ns, "l1")), label, "verified site data still listed")
+    check(not errors(ns), label, "f1-log errors", errors(ns))
+
+
+
 def t_settings(label):
     lua, ns = F.build(label, "settings")
     s = ns.db().settings
-    check(text(body(ns, "rollMS")) == "100" and text(body(ns, "rollOS")) == "99", label, "roll defaults")
-    lua.globals().E2E_TYPE(body(ns, "rollOS"), "50")
-    check(s.rollOS == 50, label, "OS roll max saved")
-    lua.globals().E2E_TYPE(body(ns, "rollOS"), "100")
-    check(s.rollOS == 50 and body(ns, "rollOS").bad, label, "MS and OS must differ")
+    # R3 (item 1): no roll convention and no window scale rows; loot keeps /roll 100 = main spec, /roll 99 = off spec
+    check(body(ns, "rollMS") is None and body(ns, "rollOS") is None and body(ns, "rollL") is None, label, "no roll convention row")
+    check(body(ns, "scaleSlider") is None and body(ns, "winSec") is None, label, "no window scale row")
+    check(s.rollMS is None and s.rollOS is None, label, "no roll settings saved")
+    msg = ev(lua, "function(ns) return ns.loot.announce(1) end", ns)
+    check("/roll 100 main spec, /roll 99 off spec" in msg, label, "loot roll defaults hard-wired", msg)
     click(body(ns, "locToggle"))
     check(s.location is False, label, "location off")
     click(body(ns, "locToggle"))
@@ -610,7 +859,7 @@ def t_text_spots(label):
     check(abs(rect(lua, t.c.w.frame.bg)[2] - tw) < 1, label, "e toast box as wide as the toast")
     # settings: the help lines wrap; each row grows to hold them and keeps its control centred
     lua, ns = F.build(label, "settings")
-    for k in ("roll", "toast", "scale", "loc"):
+    for k in ("toast", "loc"):
         h = body(ns, k + "H")
         hx2, hy2, hw2, hh2 = rect(lua, h)
         check(h.GetWordWrap(h) and hy2 + hh2 <= rect(lua, body(ns, k + "Line"))[1], label, "settings help inside its row", k)
@@ -631,7 +880,7 @@ def t_tooltip_scale(label):
     lua.globals().E2E_LEAVE(body(ns, "r4Tip"))
     check(abs(tip.GetScale(tip) - 1) < 1e-9, label, "tooltip scale restored on leave", tip.GetScale(tip))
     # window at 120%: the tooltip follows; hidden another way (window closed): restored too
-    ns.db().settings.scale = 1.2
+    ns.db().windowScale = 1.2
     ns.ui.applyScale()
     lua.globals().E2E_ENTER(body(ns, "r4Tip"))
     check(abs(tip.GetEffectiveScale(tip) - win.GetEffectiveScale(win)) < 1e-6, label, "tooltip follows the window scale")
@@ -654,9 +903,24 @@ def t_scale_model(label):
         check(abs(base - (768 / 1080) / ui) < 1e-9, label, "baseScale = (768/1080) / UIParent effective scale", ui, base)
 
 
-TESTS = [t_fixtures, t_chrome, t_sync_now, t_scale_and_move, t_home, t_first_run, t_characters, t_link, t_raids, t_loot,
-         t_review_send, t_popup_toast, t_sync_page, t_settings, t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale,
-         t_scale_model]
+def t_no_leftovers(label):
+    """R3: wording and settings the owner asked to drop are gone from the addon source."""
+    root = os.path.join(HERE, "..", "addon")
+    for dirpath, _, files in os.walk(root):
+        if "Libs" in dirpath:
+            continue
+        for f in files:
+            if f.endswith(".lua"):
+                src = open(os.path.join(dirpath, f), encoding="utf-8").read()
+                check("(unchanged)" not in src, label, "'(unchanged)' left in", f)
+                check("What the addon does" not in src, label, "'What the addon does' left in", f)
+                check("rollMS" not in src and "rollOS" not in src, label, "roll convention setting left in", f)
+                check("Make link string" not in src, label, "old button label left in", f)
+
+
+TESTS = [t_fixtures, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
+         t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers]
 
 
 def main():

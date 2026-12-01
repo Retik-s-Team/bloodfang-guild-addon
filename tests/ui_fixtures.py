@@ -14,7 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import harness, golden, signing  # noqa: E402
 
-FRAMES = ["a", "a2", "b1", "b2", "b3", "b4", "b5", "c1", "c2", "c3", "d1", "d2", "d3", "e", "f1", "settings"]
+FRAMES = ["a", "a2", "b1", "b2", "b3", "b4", "b5", "c1", "c2", "c3", "d1", "d2", "d3", "e", "f1", "settings",
+          "home-full", "b5-url", "f1-outbox", "f1-log"]
+ACCOUNT = "a1b2c3d4e5f60718"               # db().account of the fixtures' WoW account
 
 ME = harness.GUID                       # Player-4395-0ABCDEF1, "Testchar"
 T0 = 1796319600                         # Thu Dec 3 2026, 17:40 UTC (the stub's date() is UTC)
@@ -156,15 +158,16 @@ def feed(t_sec, fetched, me=None, loot_t=None, officer=False, extra=()):
 
 
 # ---------------------------------------------------------------- saved variables
-def saved(chars=None, toons=None, outbox=None, loot=None, settings=None, sections=()):
+def saved(chars=None, toons=None, outbox=None, loot=None, settings=None, sections=(), extra=None):
     verified = {s["name"] + "." + s["rev"]: {"scope": s["scope"], "t": s["t"], "sig": s["sig"]} for s in sections}
     d = {"chars": chars if chars is not None else {ME: {"secret": SECRET, "linkedAt": T0 - 2 * DAY}, guid(0x11): {"secret": SECRET},
                                                    guid(0x12): {"secret": SECRET}},
          "toons": toons if toons is not None else TOONS, "outbox": outbox or {},
-         "settings": dict({"location": True, "rollMS": 100, "rollOS": 99}, **(settings or {})),
-         "relay": [], "verified": verified, "feedCache": {"guild": {}, "chars": {}}}
+         "settings": dict({"location": True}, **(settings or {})),
+         "relay": [], "verified": verified, "feedCache": {"guild": {}, "chars": {}}, "account": ACCOUNT}
     if loot:
         d["loot"] = loot
+    d.update(extra or {})
     return lua_lit(d)
 
 
@@ -262,7 +265,7 @@ def build(label_or_runtime, frame_id):
     label = label_or_runtime if isinstance(label_or_runtime, str) else "luajit"
     if frame_id not in FRAMES:
         raise KeyError(frame_id)
-    return globals()["_f_" + frame_id](label)
+    return globals()["_f_" + frame_id.replace("-", "_")](label)
 
 
 def _show(lua, ns, page, **patch):
@@ -427,6 +430,80 @@ def _f_f1(label):
 def _f_settings(label):
     lua, ns = _home(label)
     _show(lua, ns, "set")
+    return lua, ns
+
+
+# ---------------------------------------------------------------- round 3 frames
+FULL = 50                               # characters on one WoW account, all linked (owner: up to 50)
+
+
+def full_toons():
+    toons = {ME: dict(TOONS[ME])}
+    classes = ["MAGE", "WARRIOR", "PRIEST", "ROGUE", "DRUID", "HUNTER", "WARLOCK", "SHAMAN", "PALADIN"]
+    for i in range(1, FULL):
+        toons[guid(0x100 + i)] = {"name": "Testalt%02d" % i, "realm": "Testrealm", "class": classes[i % len(classes)],
+                                  "level": 60 - (i % 7) * 5, "guild": "Example Guild", "t": T0 - i * HOUR}
+    return toons
+
+
+def _f_home_full(label):
+    toons = full_toons()
+    chars = {g: {"secret": SECRET} for g in toons}
+    mine = [{"guid": g, "name": t["name"], "class": t["class"], "level": t["level"], "main": g == ME} for g, t in toons.items()]
+    lua, ns = _runtime(label, chars=chars, toons=toons, feed_secs=feed(T0 - 540, T0 - 600, me=me_section(chars=mine)))
+    _show(lua, ns, "home")
+    return lua, ns
+
+
+def _f_b5_url(label):
+    lua, ns = _f_b5(label)
+    ns.siteUrl = "https://guild.example"
+    call(lua, "function(ns) ns.ui.canvas.body.w.openLink:Click() end", ns)
+    return lua, ns
+
+
+def outbox_r3():
+    """Outbox of a member without the uploader and no relay online: waiting, plain pending, sent, a conflict."""
+    return {
+        "signup:4": {"type": "signup", "s": "!BF:signup:v2:x", "t": T0 - 1500, "id": "a" * 32, "state": "Pending", "label": "Signup · Onyxia's Lair",
+                     "sub": "Testchar · Holy", "group": 4, "guid": ME, "args": {"op": "set", "spec": "Holy"}, "tries": 2,
+                     "lastTry": T0 - 600, "lastTo": "Testshot", "account": ACCOUNT},
+        "gbank": {"type": "gbank", "s": "!BF:gbank:v1:x", "t": T0 - 900, "state": "Pending", "guid": ME, "account": ACCOUNT},
+        "recipes:" + ME + ":Alchemy": {"type": "recipes", "s": "!BF:recipes:v1:x", "t": T0 - 2 * DAY, "state": "Sent", "guid": ME, "account": ACCOUNT},
+        "signup:2": {"type": "signup", "s": "!BF:signup:v2:x", "t": T0 - 2400, "id": "c" * 32, "state": "Conflict", "error": "superseded",
+                     "label": "Signup · Blackwing Lair", "sub": "Testchar · Holy", "group": 2, "guid": ME, "args": {"op": "set", "spec": "Holy"},
+                     "account": ACCOUNT},
+    }
+
+
+def sync_log():
+    return [
+        {"t": T0 - 1500, "text": "Signup · Onyxia's Lair saved; it waits for an uploader."},
+        {"t": T0 - 1470, "text": "No guildmate with the uploader online. Asked the guild who runs it (1 string waiting).", "tone": "warn"},
+        {"t": T0 - 1200, "text": "Sent 1 string to Testshot for its uploader (try 1).", "tone": "warn"},
+        {"t": T0 - 1110, "text": "No answer from Testshot. Will try again.", "tone": "bad"},
+        {"t": T0 - 600, "text": "Sent 1 string to Testshot for its uploader (try 2).", "tone": "warn"},
+        {"t": T0 - 510, "text": "No answer from Testshot. Will try again.", "tone": "bad"},
+        {"t": T0 - 300, "text": "No guildmate with the uploader online. Asked the guild who runs it (1 string waiting).", "tone": "warn"},
+    ]
+
+
+def _sync_r3(label):
+    me = me_section(signups=[{"group": 1, "guid": ME, "spec": "Holy", "role": "HEALER", "at": T0 - DAY},
+                             {"group": 2, "guid": ME, "spec": "Shadow", "role": "RANGED", "at": T0 - 3600}])
+    secs = feed(T0 - 840, T0 - 900, me=me, loot_t=T0 - 2 * DAY)
+    return _runtime(label, outbox=outbox_r3(), feed_secs=secs, fetched=T0 - 3 * HOUR, extra={"syncLog": sync_log()})
+
+
+def _f_f1_outbox(label):
+    lua, ns = _sync_r3(label)
+    _show(lua, ns, "sync", tab="outbox")
+    return lua, ns
+
+
+def _f_f1_log(label):
+    lua, ns = _sync_r3(label)
+    _show(lua, ns, "sync", tab="log")
     return lua, ns
 
 

@@ -216,12 +216,13 @@ def toc_files():
     return out
 
 
-def new(label="luajit", guid=GUID, t0=T0, pubkey=FEED_PUB, feed_lua=None, db=None, ui=True, strict=None):
+def new(label="luajit", guid=GUID, t0=T0, pubkey=FEED_PUB, feed_lua=None, db=None, ui=True, strict=None, site_url=None):
     """A fresh runtime with the addon loaded.
     feed_lua: text of a Feed.lua (contract/SPEC.md 3.7.5), run before the addon files as the client would.
     db: Lua source of the <Addon>DB table (default: this character linked with SECRET).
     ui: load tests/wowui.lua (the frame-tree stub) when it exists.
-    strict: a .toc file that doesn't exist is an error (False loads what exists; ns.E2E_MISSING lists the rest)."""
+    strict: a .toc file that doesn't exist is an error (False loads what exists; ns.E2E_MISSING lists the rest).
+    site_url: the build config's site address (Config.lua ns.siteUrl); None leaves it out, as a build without one."""
     if strict is None:
         strict = os.environ.get("E2E_ALLOW_MISSING") != "1"
     lua = (LJ.LuaRuntime if label == "luajit" else L51.LuaRuntime)()
@@ -240,6 +241,8 @@ def new(label="luajit", guid=GUID, t0=T0, pubkey=FEED_PUB, feed_lua=None, db=Non
     ns.slash = lua.table_from(["/ga", "/guildaddon"])
     ns.sitePubKey = pubkey
     ns.title = "Guild Addon"
+    if site_url is not None:
+        ns.siteUrl = site_url
     run = lua.eval("function(src, name, ns) local f = assert(loadstring(src, name)) return f('%s', ns) end" % ADDON)
     if feed_lua is not None:
         run(feed_lua, "Feed.lua", ns)
