@@ -26,11 +26,13 @@ for (const file of fs.readdirSync(__dirname).filter((f) => /\.(js|css)$/.test(f)
   const text = fs.readFileSync(path.join(__dirname, file), "utf8").toLowerCase();
   for (const name of brandNames) assert.ok(!text.includes(name), `${file} spells a name from tauri.conf.json`);
 }
-assert.ok(html.includes("Reads the addon's saved files (SavedVariables) only."));
+assert.ok(html.includes("Reads the addon's saved files (SavedVariables) and never edits them."));
+assert.ok(html.includes("Writes the site's data file (Feed.lua) into the addon folder."));
 assert.ok(html.includes('class="sub sub-rule">Never touches the game process.</p>'));
 const saved = html.indexOf("Reads the addon's saved files");
+const feed = html.indexOf("Writes the site's data file (Feed.lua)");
 const rule = html.indexOf("Never touches the game process.");
-assert.ok(saved >= 0 && rule > saved);
+assert.ok(saved >= 0 && feed > saved && rule > feed);
 const hooks = fs.readFileSync(path.join(__dirname, "../src-tauri/windows/hooks.nsh"), "utf8");
 assert.ok(hooks.includes("${LEGACYPRODUCTNAME}"));
 assert.ok(hooks.includes("Guild Uploader"));

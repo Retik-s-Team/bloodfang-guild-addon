@@ -8,9 +8,10 @@
   const TYPE_LABELS = {
     gbank: "Guild bank",
     recipes: "Recipes",
-    signup: "Raid signup",
-    signups: "Raid signup",
+    signup: "Raid sign-up",
+    signups: "Raid sign-up",
     loot: "Loot",
+    link: "Character link",
     attendance: "Attendance",
     ranks: "Rank names",
   };
@@ -19,9 +20,30 @@
     ranks: { one: "rank", many: "ranks" },
     gbank: { one: "item", many: "items" },
     recipes: { one: "recipe", many: "recipes" },
+    loot: { one: "entry", many: "entries" },
   };
 
-  const SENT_ORDER = ["ranks", "gbank", "recipes"];
+  const SENT_ORDER = ["ranks", "gbank", "recipes", "signup", "loot", "link"];
+
+  /* Accepted lines: "accepted", "duplicate", "accepted 2", "accepted 2 (1 entry refused)" (a loot list). */
+  const ACCEPTED_RE = /^(accepted|duplicate)( \d+)?( \((\d+) entr(?:y|ies) refused\))?$/;
+  /* A final sign-up refusal with the site's reason code: "refused level". */
+  const REFUSED_RE = /^refused(?: ([a-z_]+))?$/;
+
+  /* The site's sign-up refusal codes (contract/SPEC.md 3.5.2). */
+  const SIGNUP_REASONS = {
+    perm: "This character's rank can't sign up for raids.",
+    group: "That raid isn't open for sign-ups.",
+    static: "That raid has a fixed roster. Ask an officer.",
+    char: "That character isn't linked to your account on the site.",
+    level: "Only level 60 characters can sign up.",
+    clash: "You're already signed up for a raid in the same instance at that time.",
+    one: "Another of your characters is already signed up for that raid.",
+    spec: "That spec doesn't belong to the character's class.",
+    note: "The note is too long (140 characters at most).",
+    none: "There was no sign-up to withdraw.",
+    save: "The site couldn't save the sign-up. Try again later.",
+  };
 
   function partitionUploadLines(lines) {
     const accepted = [];
@@ -31,7 +53,12 @@
       const sp = text.indexOf(" ");
       const ty = (sp === -1 ? text : text.slice(0, sp)).toLowerCase();
       const rest = sp === -1 ? "" : text.slice(sp + 1);
-      if (rest === "accepted" || rest === "duplicate" || /^(accepted|duplicate) \d+$/.test(rest)) accepted.push(text);
+      if (ACCEPTED_RE.test(rest)) {
+        accepted.push(text);
+        continue;
+      }
+      const r = REFUSED_RE.exec(rest);
+      if (r && r[1]) refused.push({ ty, error: "refused", reason: r[1] });
       else if (rest) refused.push({ ty, error: rest });
     }
     return { accepted, refused };
@@ -60,14 +87,30 @@
     return t.charAt(0).toUpperCase() + t.slice(1);
   }
 
-  function refusalSentence(ty, error) {
+  function refusalSentence(ty, error, reason) {
     const e = String(error).trim();
     if (/\s/.test(e)) {
       const body = /[.!?]$/.test(e) ? e : `${e}.`;
       return sentenceCase(body);
     }
+    if (e === "refused") {
+      if (ty === "signup") {
+        return Object.prototype.hasOwnProperty.call(SIGNUP_REASONS, reason)
+          ? SIGNUP_REASONS[reason]
+          : "The site didn't accept the sign-up.";
+      }
+      return "The site didn't accept this.";
+    }
+    if (e === "superseded") return "The site already has a newer change.";
+    if (e === "no_event") return "The site found no raid night for this loot list.";
+    if (e === "taken") return "That character is already linked to another account.";
+    if (e === "rate_limited") return "The site asked us to slow down. Try again in an hour.";
+    if (e === "not_allowed") return "The link code isn't yours, was already used, or has expired. Make a new one in game.";
     if (e === "site_refused" || e === "forbidden") {
-      return ty === "gbank" ? "The site didn't accept the guild bank scan." : "The site didn't accept this.";
+      if (ty === "gbank") return "The site didn't accept the guild bank scan.";
+      if (ty === "loot") return "Only an officer, the raid lead or the master looter can send a loot list.";
+      if (ty === "link") return "The site doesn't let this account link characters.";
+      return "The site didn't accept this.";
     }
     if (e === "bad_envelope") return "The site couldn't use this scan.";
     if (e === "unknown_type") return "The site doesn't take this kind of scan yet.";
@@ -81,12 +124,19 @@
   }
 
   function refusalMessage(refused) {
-    const message = refused.map((row) => withSignInSaved(refusalSentence(row.ty, row.error))).join(" ");
+    const message = refused.map((row) => withSignInSaved(refusalSentence(row.ty, row.error, row.reason))).join(" ");
+    const all = (ty) => refused.every((row) => row.ty === ty);
     const title = refused.some((row) => row.ty === "gbank")
       ? "Couldn't send guild bank"
-      : refused.every((row) => row.ty === "ranks")
+      : all("ranks")
         ? "Rank names not sent"
-        : "Some strings were not accepted";
+        : all("signup")
+          ? "Sign-up not saved"
+          : all("loot")
+            ? "Loot list not saved"
+            : all("link")
+              ? "Character not linked"
+              : "Some strings were not accepted";
     return { title, message, dropsToken: false };
   }
 
@@ -176,8 +226,11 @@
     const map = countMap(counts);
     const seen = new Set();
     const types = [];
+    const entriesRefused = new Map();
     for (const line of parts.accepted) {
       const ty = typeOfLine(line);
+      const m = ACCEPTED_RE.exec(String(line).slice(String(line).indexOf(" ") + 1));
+      if (m && m[4]) entriesRefused.set(ty, (entriesRefused.get(ty) || 0) + Number(m[4]));
       if (!ty || ty === "?" || seen.has(ty)) continue;
       seen.add(ty);
       types.push(ty);
@@ -187,7 +240,11 @@
       const ib = SENT_ORDER.indexOf(b);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     });
-    return types.map((ty) => sentLine(ty, map.has(ty) ? map.get(ty) : null));
+    return types.map((ty) => {
+      const line = sentLine(ty, map.has(ty) ? map.get(ty) : null);
+      const left = entriesRefused.get(ty);
+      return left ? `${line} (${left} refused)` : line;
+    });
   }
 
   function sentHeading(opts) {
@@ -199,6 +256,7 @@
 
   return {
     TYPE_LABELS,
+    SIGNUP_REASONS,
     showLastChecked,
     partitionUploadLines,
     humanizeUploadLines,

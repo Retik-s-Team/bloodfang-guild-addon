@@ -72,18 +72,11 @@ pub fn upload_saved_variables(
 
 pub fn saved_from_report(report: core::Report) -> SavedUpload {
     let requested = report.requested();
-    let mut lines: Vec<String> = report
-        .results
-        .iter()
-        .map(|(_, outcome)| {
-            format!(
-                "{} {}",
-                outcome.ty.as_deref().unwrap_or("?"),
-                if outcome.ok { "accepted".to_string() } else { outcome.error.clone().unwrap_or_default() }
-            )
-        })
-        .collect();
-    let mut accepted = report.results.iter().filter(|(_, outcome)| core::done(outcome)).count();
+    // `signup refused level`, `loot accepted 2 (1 entry refused)`, `link taken`, `gbank accepted`.
+    let mut lines: Vec<String> = report.results.iter().map(|(_, outcome)| outcome.line()).collect();
+    // Only strings the site took count as sent; a final refusal (refused, superseded, taken, ...) is
+    // handled and not resent, but it was not sent.
+    let mut accepted = report.results.iter().filter(|(_, outcome)| outcome.accepted()).count();
     if let Some(ranks) = &report.ranks {
         lines.push(ranks.line());
         if matches!(ranks, core::RanksOutcome::Stored(_)) {
@@ -107,11 +100,16 @@ fn counts_from_report(report: &core::Report) -> Vec<crate::config::SentCount> {
     use std::collections::BTreeMap;
     let mut by_ty: BTreeMap<&str, usize> = BTreeMap::new();
     for (raw, outcome) in &report.results {
-        if !core::done(outcome) {
+        if !outcome.accepted() {
             continue;
         }
         if let Some((ty, n)) = core::envelope_count(raw) {
             *by_ty.entry(ty).or_insert(0) += n;
+        }
+        // A loot list counts the entries that changed a row on the site.
+        if let (true, Some("loot"), Some(n)) = (outcome.ok, outcome.ty.as_deref(), outcome.applied) {
+            let count = by_ty.entry("loot").or_insert(0);
+            *count = count.saturating_add(usize::try_from(n).unwrap_or(usize::MAX));
         }
     }
     if matches!(report.ranks, Some(core::RanksOutcome::Stored(_))) {
@@ -332,6 +330,28 @@ mod tests {
         let none = saved_from_report(core::Report { found: 0, sent: 0, results: vec![], ranks: None, ranks_count: None });
         assert!(!none.requested);
         assert_eq!(none.status, "nothing new");
+    }
+
+    #[test]
+    fn addon_sync_results_make_plain_lines_and_only_accepted_strings_count_as_sent() {
+        let o = |ty: &str, ok: bool, error: Option<&str>| core::Outcome { ty: Some(ty.into()), ok, error: error.map(String::from), ..Default::default() };
+        let mut signup = o("signup", false, Some("refused"));
+        signup.reason = Some("level".into());
+        let mut loot = o("loot", true, None);
+        loot.applied = Some(2);
+        loot.entries = Some(vec![core::EntryError { k: Some("fedcba9876543210".into()), error: "superseded".into() }]);
+        let results = vec![
+            ("!BF:signup:v2:A".to_string(), signup),
+            ("!BF:loot:v1:B".to_string(), loot),
+            ("!BF:link:v2:C".to_string(), o("link", false, Some("taken"))),
+            ("!BF:signup:v2:D".to_string(), o("signup", false, Some("superseded"))),
+            ("!BF:link:v2:E".to_string(), o("link", true, None)),
+        ];
+        let up = saved_from_report(core::Report { found: 5, sent: 5, results, ranks: None, ranks_count: None });
+        assert_eq!(up.lines, vec!["signup refused level", "loot accepted 2 (1 entry refused)", "link taken", "signup superseded", "link accepted"]);
+        assert_eq!(up.status, "sent 2", "refused, taken and superseded strings are handled, not sent");
+        assert_eq!(up.sent, 2);
+        assert_eq!(up.counts, vec![crate::config::SentCount { ty: "loot".into(), n: 2 }]);
     }
 
     #[test]
