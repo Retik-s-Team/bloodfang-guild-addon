@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(long_level(r#"{"a":"]]"}"#), 1, "]] in the body");
         assert_eq!(long_level(r#"{"a":"[["}"#), 1, "[[ in the body (Lua 5.1 refuses it at level 0)");
         assert_eq!(long_level(r#"{"a":["x"]"#), 1, "a body ending in ] would close a level-0 string early");
-        assert_eq!(long_level(r#"{"a":[1]}"#), 0, "] then } is fine");
+        assert_eq!(long_level(r#"{"a":[1]}"#), 0, "] then }} is fine");
         assert_eq!(long_level(r#"{"a":"]]","b":"]=]"}"#), 2);
         assert_eq!(long_level(r#"{"a":"]]","b":"]="}"#), 1, "]= followed by more text is no ]=]");
         assert_eq!(long_level("x]]]="), 2, "]= at the very end becomes ]=] with the closing bracket");
