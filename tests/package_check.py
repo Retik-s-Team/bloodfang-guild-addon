@@ -1,6 +1,6 @@
 """Checks a built addon zip: TOC icon line and file, generated Config.lua, and that loading the packaged Lua registers
 exactly the configured slash commands (short + addon name) and never /bf."""
-import io, re, sys, zipfile
+import io, os, re, sys, zipfile
 import lupa.lua51 as L51
 from PIL import Image
 
@@ -32,7 +32,7 @@ for f, src in lua_src.items():
     assert not re.search(r"/bf\b", src), f"/bf left in {f}"
 
 lua = L51.LuaRuntime()
-lua.execute(open(__file__.rsplit("/", 1)[0] + "/bitshim.lua").read())
+lua.execute(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bitshim.lua")).read())
 lua.execute(r'''
 SlashCmdList = {} printed = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) printed[#printed+1] = m end }
