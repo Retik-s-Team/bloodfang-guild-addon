@@ -277,7 +277,9 @@ local function drawRoster(c, st, bw, bh)
   local label = static and "BENCH" or "SIGNUPS"
   local fitPool = math.max(1, math.floor((boardH - 25 - (officer and 0 or 40)) / 24))
   local shown = math.min(#pool, fitPool)
-  local poolH = math.max(boardH, 26 + shown * 24 + (officer and 8 or 44))
+  local NOTE = "Notes are for officers and aren't shown here."
+  local noteH = officer and 0 or K.textHeight(NOTE, 11.5, false, poolW - 16)
+  local poolH = math.max(boardH, 26 + shown * 24 + (officer and 8 or (8 + noteH + 12)))
   c:box("pool", px, y, poolW, poolH, "bg2", "line")
   c:text("poolH", label, px + 8, y + 7, { size = 11, narrow = true, color = "ink3" })
   c:text("poolN", #pool .. " not placed", px + poolW - 8, y + 7, { size = 11, narrow = true, color = "ink3", right = true })
@@ -289,7 +291,7 @@ local function drawRoster(c, st, bw, bh)
     if m.signed then c:chip("p" .. i .. "C", px + poolW - 8 - 13 - 6, ry, "gold", "Signed up", { right = true, mid = 24, h = 16 }) end
   end
   if not officer then
-    c:text("poolNote", "Notes are for officers and aren't shown here.", px + 8, y + 26 + shown * 24 + 8, { size = 11.5, color = "ink3", w = poolW - 16, wrap = true })
+    c:text("poolNote", NOTE, px + 8, y + 26 + shown * 24 + 8, { size = 11.5, color = "ink3", w = poolW - 16, wrap = true })
   end
   -- counts line
   local ly = y + math.max(boardH, poolH) + 10
@@ -419,11 +421,11 @@ local function drawPanel(o, st, ow, oh)
   if eb:GetText() ~= (p.note or "") then eb:SetText(p.note or "") end
   count:SetText(((select(2, (p.note or ""):gsub("[^\128-\191]", "")))) .. "/140")
   y = y + 21 + 30 + 5
-  o:text(key .. "Help", "Sends on your next sync: the uploader on this PC, or a guildmate's relay.", ix, y, { size = 11.5, color = "ink3", w = iw })
-  y = y + 16
+  local help = o:text(key .. "Help", "Sends on your next sync: the uploader on this PC, or a guildmate's relay.", ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
+  y = y + math.max(16, help:GetHeight() + 2)
   if p.err then
-    o:text(key .. "Err", p.err, ix, y + 4, { size = 11.5, color = "bad", w = iw })
-    y = y + 20
+    local err = o:text(key .. "Err", p.err, ix, y + 4, { size = 11.5, color = "bad", w = iw, wrap = true, spacing = 2 })
+    y = y + math.max(20, err:GetHeight() + 6)
   end
   y = y + 14
   o:hline(key .. "FL", x0, y, w)

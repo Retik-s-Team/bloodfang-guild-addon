@@ -105,7 +105,8 @@ local SECTIONS = { { "raids", "Raids and nights" }, { "rosters", "Signups and ro
 local function siteData(c, x, y, w)
   y = c:sec("dataSec", x, y, w, "Site data")
   c:hline("dataTop", x, y, w)
-  local xs, ws = K.cols(w, { "fr", 64, 104 })
+  -- Time ("12:59 PM") and chip ("Stale · 59 min") columns at their widest content, so the section names fit on one line.
+  local xs, ws = K.cols(w, { "fr", 52, 92 })
   for i, s in ipairs(SECTIONS) do
     local ry = y + 1 + (i - 1) * 32
     local sec = api("feed", "section", s[1])
@@ -128,14 +129,18 @@ local function outRow(c, key, x, y, w, e)
     if site and site.spec then sub = ("Site has %s (%s)%s"):format(site.spec, K.when(site.at), mine and (", you picked " .. mine) or "") end
   elseif e.sub and e.t and not e.sub:find(":%d%d") then sub = e.sub .. " · " .. K.when(e.t) end
   c:text(key .. "L", e.label or e.key or e.type or "?", x + 8, y + (conflict and 9 or 7), { size = 13, w = w - 200 })
-  c:text(key .. "S", sub, x + 8, y + (conflict and 27 or 25), { size = 11.5, color = "ink3", w = w - 200 })
   local rx = x + w - 8
   if conflict then
     c:chip(key .. "C", rx, y + 6, "bad", "Conflict", { right = true })
     local g = e.group
     local _, w2 = c:button(key .. "Mine", rx, y + 27, "Send mine", { sm = true, right = true, h = 20, onClick = function() api("signup", "sendMine", g) UI.redraw() end })
-    c:button(key .. "Site", rx - w2 - 4, y + 27, "Keep site", { variant = "ghost", sm = true, right = true, h = 20, onClick = function() api("signup", "keepSite", g) UI.redraw() end })
+    local _, w3 = c:button(key .. "Site", rx - w2 - 4, y + 27, "Keep site", { variant = "ghost", sm = true, right = true, h = 20, onClick = function() api("signup", "keepSite", g) UI.redraw() end })
+    -- The site's copy wraps beside the two buttons; the row grows to fit it.
+    local sw = rx - w2 - 4 - w3 - 10 - (x + 8)
+    local fs = c:text(key .. "S", sub, x + 8, y + 27, { size = 11.5, color = "ink3", w = sw, wrap = true, spacing = 2 })
+    h = math.max(h, 27 + math.ceil(fs:GetHeight()) + 9)
   else
+    c:text(key .. "S", sub, x + 8, y + 25, { size = 11.5, color = "ink3", w = w - 200 })
     local st = e.state or "Pending"
     local text, tone = st, "warn"
     if st == "Relayed" then text = "Relayed" .. (e.relayedTo and (" · " .. e.relayedTo) or "")
@@ -209,7 +214,7 @@ function page.render(c, st, bw, bh)
   if st.tab == "outbox" then return drawOutbox(c, st, bw, bh) end
   if st.tab == "log" then return drawLog(c, st, bw, bh) end
   local th = tiles(c, bw)
-  local lw = math.floor((bw - 20) * .4)
+  local lw = math.floor((bw - 20) * .45)
   local rw = bw - 20 - lw
   siteData(c, 0, th + 16, lw)
   waitingList(c, lw + 20, th + 16, rw, bh, st)

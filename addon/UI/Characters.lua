@@ -167,11 +167,12 @@ local function drawPaste(c, st, bw, refused)
       placeholder = "8 or 26 letters and numbers",
       onChange = function(text, user) if user then st.codeText, st.linkErr = text, nil UI.redraw() end end,
       onEnter = function(self) if codeCheck(self:GetText()) == "ok" then makeString(st, self:GetText()) end end })
-    c:text("codeHelp", err or "26 letters and numbers. Spaces and dashes are fine. Codes last 10 minutes.", x, cy + 39,
-      { size = 11.5, color = err and "bad" or "ink3", w = 380 })
+    -- The help sits under the 380-wide input (mockup .help) and wraps there.
+    local help = c:text("codeHelp", err or "26 letters and numbers. Spaces and dashes are fine. Codes last 10 minutes.", x, cy + 39,
+      { size = 11.5, color = err and "bad" or "ink3", w = 380, wrap = true, spacing = 2 })
     c:button("make", x + 388, cy + 6, "Make link string", { variant = "pri", disabled = check ~= "ok",
       onClick = function() makeString(st, st.codeText) end })
-    return 6 + 28 + 5 + 16
+    return 6 + 28 + 5 + math.max(16, help:GetHeight() + 2)
   end)
   y = step(c, "s3", y, bw, 3, "off", "Copy the link string and paste it on the same site page")
   y = step(c, "s4", y, bw, 4, "off", refused and "Done" or "Done: the site confirms on the next sync")
@@ -203,21 +204,25 @@ local function drawCopy(c, st, bw)
   local code = st.code
   y = step(c, "s2", y, bw, 2, "done", "Paste the code here" .. (code and #code > 8 and (" " .. K.paint("ink3", "· " .. code:sub(1, 4) .. "..." .. code:sub(-4))) or ""))
   y = step(c, "s3", y, bw, 3, "on", "Copy this string and paste it on the same site page", function(x, cy)
-    local eb = c:edit("linkString", x, cy + 6, bw - x, 74, { narrow = true, size = 12, multi = true, focusLook = true })
+    -- The box is the mockup's 74 high, taller when the string needs more lines (10 + 10 side and 8 + 8 top insets), so
+    -- the whole string shows inside it.
+    local boxH = math.max(74, K.textHeight(s, 12, true, bw - x - 20, true) + 16 + 4)
+    local eb = c:edit("linkString", x, cy + 6, bw - x, boxH, { narrow = true, size = 12, multi = true, focusLook = true })
     if eb:GetText() ~= s then eb:SetText(s) end
     eb:SetScript("OnTextChanged", function(self, user) if user and self:GetText() ~= s then self:SetText(s) self:HighlightText() end end)
     eb:HighlightText()
     eb:SetFocus()
-    c:button("selectAll", x, cy + 88, "Select all", { onClick = function() eb:HighlightText() eb:SetFocus() end })
+    local by = cy + 6 + boxH + 8
+    c:button("selectAll", x, by, "Select all", { onClick = function() eb:HighlightText() eb:SetFocus() end })
     c:text("copyHelp", "Selected. Press " .. K.paint("ink", "Ctrl+C") .. ", then paste on the site. Nothing comes back to paste here.",
-      x + 98, cy + 88, { size = 11.5, color = "ink3", mid = 26 })
-    return 6 + 74 + 8 + 26
+      x + 98, by, { size = 11.5, color = "ink3", mid = 26 })
+    return 6 + boxH + 8 + 26
   end)
   local here = api("feed", "uploaderHere")
   step(c, "s4", y, bw, 4, "off", "Done: the site confirms on the next sync", function(x, cy)
-    c:text("doneHelp", (here and "The uploader on this PC posts it after your next sync (Sync now)." or "Paste it on the site, or let the uploader on this PC post it after your next sync.")
-      .. " You can close this window; the chip turns green by itself.", x, cy - 2, { size = 11.5, color = "ink3", w = bw - x })
-    return 14
+    local fs = c:text("doneHelp", (here and "The uploader on this PC posts it after your next sync (Sync now)." or "Paste it on the site, or let the uploader on this PC post it after your next sync.")
+      .. " You can close this window; the chip turns green by itself.", x, cy - 2, { size = 11.5, color = "ink3", w = bw - x, wrap = true, spacing = 2 })
+    return math.max(14, fs:GetHeight() - 2)
   end)
 end
 

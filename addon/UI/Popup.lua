@@ -171,6 +171,7 @@ function UI.showToast(text, r)
   c:begin()
   c:icon("logo", 12, 9, 18, K.brandIcon(), { noBorder = true })
   local x = 38
+  local W = 360 -- the mockup's width; wider when the line needs it (one line, never cut)
   if type(r) == "table" and (r.wname or r.winner) then
     local lbl = c:text("lbl", "Recorded:", x, 0, { size = 12.5, mid = 36 })
     x = x + math.ceil(lbl:GetStringWidth()) + 6
@@ -182,12 +183,21 @@ function UI.showToast(text, r)
     local dot = c:text("sep", "·", x, 0, { size = 12.5, color = "ink3", mid = 36 })
     x = x + 10
     c:icon("ii", x, 0, 18, r.icon or K.TEX.question, { mid = 36 })
-    c:text("item", "[" .. (r.name or "?") .. "]", x + 23, 0, { size = 12.5, color = K.qualityHex(r.quality), mid = 36, w = 360 - x - 23 - 60 })
-    if r.boss then c:text("boss", r.boss, 348, 0, { size = 11, narrow = true, color = "ink3", right = true, mid = 36 }) end
+    local item = c:text("item", "[" .. (r.name or "?") .. "]", x + 23, 0, { size = 12.5, color = K.qualityHex(r.quality), mid = 36 })
+    x = x + 23 + math.ceil(item:GetStringWidth())
+    local bossW = 0
+    if r.boss then
+      local boss = c:text("boss", r.boss, 0, 0, { size = 11, narrow = true, color = "ink3", right = true, mid = 36 })
+      bossW = math.ceil(boss:GetStringWidth()) + 12
+    end
+    W = math.max(W, x + bossW + 12)
+    if r.boss then c:text("boss", r.boss, W - 12, 0, { size = 11, narrow = true, color = "ink3", right = true, mid = 36 }) end
   else
-    c:text("plain", tostring(text or ""), x, 0, { size = 12.5, mid = 36, w = 360 - x - 12 })
+    local plain = c:text("plain", tostring(text or ""), x, 0, { size = 12.5, mid = 36 })
+    W = math.max(W, x + math.ceil(plain:GetStringWidth()) + 12)
   end
-  c:box("frame", 0, 0, 360, 36, { .063, .051, .047, .94 }, "edge")
+  toast:SetWidth(W)
+  c:box("frame", 0, 0, W, 36, { .063, .051, .047, .94 }, "edge")
   c:finish()
   toast:SetAlpha(1)
   toast:Show()
