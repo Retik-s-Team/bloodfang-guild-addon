@@ -69,8 +69,17 @@ impl State {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct Outcome { #[serde(rename = "type")] pub ty: Option<String>, pub ok: bool, pub error: Option<String> }
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct Outcome {
+    #[serde(rename = "type")]
+    pub ty: Option<String>,
+    pub ok: bool,
+    pub error: Option<String>,
+    /// The site chose not to use this string and does not want it again (`"not_officer"`: rank names from a
+    /// member with no officer character). Done, silent, and not counted as sent (contract/SPEC.md 4.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -99,7 +108,25 @@ impl std::fmt::Display for UploadError {
 /// A string is finished when the site accepted it or already had it.
 /// A per-string refusal (including guild-bank permission) stays unfinished and
 /// does not discard the saved token.
-pub fn done(o: &Outcome) -> bool { o.ok || o.error.as_deref() == Some("duplicate") }
+pub fn done(o: &Outcome) -> bool { o.ok || o.error.as_deref() == Some("duplicate") || o.skipped.is_some() }
+
+/// The site skipped this string on purpose: done, but neither sent nor refused, and never shown.
+pub fn skipped(o: &Outcome) -> bool { o.skipped.is_some() }
+
+/// A site reason code we are willing to keep and log: short, lower case letters and `_` only.
+pub(crate) fn reason_code(s: &str) -> Option<String> {
+    (!s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).then(|| s.to_string())
+}
+
+/// One result as the log shows it: `gbank ok`, `recipes bad_sig`, `ranks skipped (not_officer)`.
+fn outcome_log(o: &Outcome) -> String {
+    let ty = o.ty.as_deref().unwrap_or("?");
+    match &o.skipped {
+        Some(code) => format!("{ty} skipped ({code})"),
+        None if o.ok => format!("{ty} ok"),
+        None => format!("{ty} {}", o.error.as_deref().unwrap_or("refused")),
+    }
+}
 
 /// Only a no-longer-member `401 {"error":"bad_token"}` drops the saved token.
 pub fn drops_saved_token(err: &UploadError) -> bool {
@@ -131,6 +158,10 @@ pub fn interpret_ingest(status: u16, body: &str) -> Result<Vec<Outcome>, UploadE
 fn redact_outcome(mut o: Outcome) -> Outcome {
     if let Some(error) = o.error.take() {
         o.error = Some(redact_uploader_token(&error));
+    }
+    // A `skipped` that isn't a plain reason code still means "skipped"; only the text is replaced.
+    if let Some(code) = o.skipped.take() {
+        o.skipped = Some(reason_code(&code).unwrap_or_else(|| "other".into()));
     }
     o
 }
@@ -165,7 +196,7 @@ pub fn post(site: &str, token: &str, strings: &[String]) -> Result<Vec<Outcome>,
         Err(ureq::Error::Transport(t)) => Err(UploadError::Network(http::error_chain(&t))),
     };
     match &out {
-        Ok(results) => log::info("upload", &format!("ingest {} string(s): {}", strings.len(), results.iter().map(|o| format!("{} {}", o.ty.as_deref().unwrap_or("?"), if o.ok { "ok" } else { o.error.as_deref().unwrap_or("refused") })).collect::<Vec<_>>().join(", "))),
+        Ok(results) => log::info("upload", &format!("ingest {} string(s): {}", strings.len(), results.iter().map(outcome_log).collect::<Vec<_>>().join(", "))),
         Err(e) => log::error("upload", &format!("ingest {} string(s) failed: {e}", strings.len())),
     }
     out
@@ -183,8 +214,12 @@ pub struct Report {
 }
 
 impl Report {
-    /// Whether this pass sent anything to the site.
-    pub fn requested(&self) -> bool { self.sent > 0 || self.ranks.is_some() }
+    /// Whether this pass sent anything the site used or refused. Strings and rank names the site skipped
+    /// on purpose (`skipped`) don't count: a pass of only those is "nothing new".
+    pub fn requested(&self) -> bool {
+        let quiet = self.results.iter().filter(|(_, o)| skipped(o)).count();
+        self.sent > quiet || self.ranks.as_ref().is_some_and(|r| !r.is_skipped())
+    }
 }
 
 /// Where to look for the guild rank-name block: the addon folder name and the configured guild

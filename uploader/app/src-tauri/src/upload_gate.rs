@@ -70,11 +70,14 @@ pub fn upload_saved_variables(
     Ok(saved_from_report(core::run_all(&files, site, token, state_path, Some(ranks))?))
 }
 
+/// Results the site skipped on purpose (`skipped`) make no line, no count and no card: a pass of only
+/// those is "nothing new" (`Report::requested`).
 pub fn saved_from_report(report: core::Report) -> SavedUpload {
     let requested = report.requested();
     let mut lines: Vec<String> = report
         .results
         .iter()
+        .filter(|(_, outcome)| !core::skipped(outcome))
         .map(|(_, outcome)| {
             format!(
                 "{} {}",
@@ -83,8 +86,8 @@ pub fn saved_from_report(report: core::Report) -> SavedUpload {
             )
         })
         .collect();
-    let mut accepted = report.results.iter().filter(|(_, outcome)| core::done(outcome)).count();
-    if let Some(ranks) = &report.ranks {
+    let mut accepted = report.results.iter().filter(|(_, outcome)| core::done(outcome) && !core::skipped(outcome)).count();
+    if let Some(ranks) = report.ranks.as_ref().filter(|r| !r.is_skipped()) {
         lines.push(ranks.line());
         if matches!(ranks, core::RanksOutcome::Stored(_)) {
             accepted += 1;
@@ -107,7 +110,7 @@ fn counts_from_report(report: &core::Report) -> Vec<crate::config::SentCount> {
     use std::collections::BTreeMap;
     let mut by_ty: BTreeMap<&str, usize> = BTreeMap::new();
     for (raw, outcome) in &report.results {
-        if !core::done(outcome) {
+        if !core::done(outcome) || core::skipped(outcome) {
             continue;
         }
         if let Some((ty, n)) = core::envelope_count(raw) {
