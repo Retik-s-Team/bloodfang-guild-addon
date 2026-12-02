@@ -1,0 +1,15 @@
+{
+  "addon": "0.3.0",
+  "char": {
+    "guid": "Player-1234-0ABCDEF1",
+    "name": "Testchar",
+    "realm": "Example"
+  },
+  "id": "0123456789abcdef0123456789abcdef",
+  "p": {
+    "group": 2,
+    "op": "withdraw"
+  },
+  "sig": "85f1142eba425c169da9065a1071a6d34bdc0150829e6c61d889273fe71e6ad6",
+  "t": 1764547260
+}

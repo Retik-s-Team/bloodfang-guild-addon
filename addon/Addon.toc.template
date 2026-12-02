@@ -1,15 +1,32 @@
 ## Interface: @INTERFACE@
 ## Title: @ADDON_TITLE@
-## Notes: Guild bank, recipes and linking for the guild website.
+## Notes: Guild bank, recipes, raid sign-ups, loot and linking for the guild website.
 ## Version: @VERSION@
 ## IconTexture: Interface\AddOns\@ADDON_NAME@\Icon
 ## SavedVariables: @ADDON_NAME@DB
 
 Config.lua
+Feed.lua
 Libs\LibDeflate.lua
 Codec.lua
+Crypto.lua
 Core.lua
 Comms.lua
 Bank.lua
 Recipes.lua
 Guild.lua
+Specs.lua
+Outbox.lua
+Sync.lua
+Signup.lua
+Loot.lua
+Relay.lua
+UI\Kit.lua
+UI\Window.lua
+UI\Home.lua
+UI\Characters.lua
+UI\Raids.lua
+UI\Loot.lua
+UI\SyncPage.lua
+UI\Settings.lua
+UI\Popup.lua

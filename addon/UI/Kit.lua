@@ -1,0 +1,1000 @@
+-- UI kit: colours and type from the approved mockups (window style A: flat dark, gold edges, crimson primary, client fonts
+-- only), the widgets every page uses, and a small "canvas" that places widgets by key so a page can redraw any state.
+-- Sizes are the mockup's CSS pixels; the window's scale makes one unit one screen pixel at 1080p (Window.lua).
+local ADDON, ns = ...
+local K = {}
+ns.ui = ns.ui or {}
+ns.ui.K = K
+ns.ui.errors = ns.ui.errors or {}
+
+-- ---------------------------------------------------------------- colours (addon.css)
+local C = {
+  gold = "ffd100", gold2 = "c9a24a", edge = "7a6132", edge2 = "3b2f1a", ink = "f2ede4", ink2 = "b3aa9c", ink3 = "7f776b",
+  bg = "100d0c", bg2 = "171312", bg3 = "211a18", line = "2c2421", red = "c40818", redHi = "e8142a", ok = "4cd964",
+  warn = "f5b52e", bad = "ff5a4f", input = "0a0807", inputEdge = "3d3329", foot = "0d0b0a", sel = "2a2016",
+  amberBg = "4a3510", menu = "0b0908", btn = "1b1612", pri = "9c0513", priEdge = "d9a441", dangerEdge = "5a2a26",
+  muteBg = "1d1816", infoBg = "15110e", veil = "050404", tipBg = "06060e", tipEdge = "6e6e78", black = "000000", white = "ffffff",
+}
+K.C = C
+local CLASS_HEX = { WARRIOR = "c69b6d", HUNTER = "aad372", MAGE = "3fc7eb", PRIEST = "ffffff", ROGUE = "fff468",
+  SHAMAN = "0070dd", WARLOCK = "8788ee", DRUID = "ff7c0a", PALADIN = "f48cba" }
+local QUALITY_HEX = { [0] = "9d9d9d", [1] = "ffffff", [2] = "1eff00", [3] = "0070dd", [4] = "a335ee", [5] = "ff8000" }
+K.CLASS_HEX, K.QUALITY_HEX = CLASS_HEX, QUALITY_HEX
+
+local function hex(h)
+  h = C[h] or h
+  return tonumber(h:sub(1, 2), 16) / 255, tonumber(h:sub(3, 4), 16) / 255, tonumber(h:sub(5, 6), 16) / 255
+end
+-- A colour argument: a key of C, a "rrggbb" string or { r, g, b[, a] }. Returns r, g, b, a.
+function K.col(c, a)
+  if type(c) == "table" then return c[1], c[2], c[3], a or c[4] or 1 end
+  local r, g, b = hex(c or "ffffff")
+  return r, g, b, a or 1
+end
+local col = K.col
+function K.classHex(class) return CLASS_HEX[class or ""] or C.ink end
+function K.qualityHex(q) return QUALITY_HEX[tonumber(q) or 4] or QUALITY_HEX[4] end
+-- "|cffrrggbb" .. text .. "|r"
+function K.paint(c, text) return "|cff" .. (C[c] or c) .. tostring(text) .. "|r" end
+
+-- Tones of chips and banners (addon.css .chip.* / .ban.*): text, background (colour, alpha), border (colour, alpha).
+local TONES = {
+  ok = { "ok", "ok", .10, "ok", .25 }, warn = { "warn", "warn", .10, "warn", .28 }, bad = { "bad", "bad", .10, "bad", .30 },
+  mute = { "ink2", "muteBg", 1, "line", 1 }, gold = { "gold", "gold", .08, "gold", .25 }, red = { "white", "red", 1, "red", 1 },
+}
+local BANNERS = { ok = { "ok", .06, "ok", .35 }, warn = { "warn", .06, "warn", .35 }, bad = { "bad", .07, "bad", .40 },
+  info = { "infoBg", 1, "edge2", 1 } }
+local BANNER_ICON = { ok = "ok", warn = "warn", bad = "bad", info = "gold2" }
+
+-- ---------------------------------------------------------------- client textures only
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+K.TEX = {
+  white = WHITE,
+  check = "Interface\\Buttons\\UI-CheckBox-Check",
+  caret = "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up",
+  alert = "Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew",
+  info = "Interface\\GossipFrame\\GossipGossipIcon",
+  note = "Interface\\Buttons\\UI-GuildButton-PublicNote-Up",
+  classes = "Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES",
+  question = "Interface\\Icons\\INV_Misc_QuestionMark",
+  coin = "Interface\\Icons\\INV_Misc_Coin_01",
+  disenchant = "Interface\\Icons\\INV_Enchant_Disenchant",
+  bag = "Interface\\Icons\\INV_Misc_Bag_10_Red",
+  noteIcon = "Interface\\Icons\\INV_Misc_Note_01",
+  relay = "Interface\\Icons\\Spell_Holy_PrayerOfSpirit",
+  uploader = "Interface\\Icons\\INV_Misc_Note_02",
+  clock = "Interface\\Icons\\INV_Misc_PocketWatch_01",
+}
+-- Sidebar icons (client icon textures stand in for the mockup's line icons).
+K.NAV_ICON = { home = "Interface\\Icons\\INV_Misc_Rune_01", chars = "Interface\\Icons\\INV_Misc_Head_Human_01",
+  raids = "Interface\\Icons\\INV_Misc_Head_Dragon_Black", loot = "Interface\\Icons\\INV_Misc_Bag_10_Red",
+  sync = "Interface\\Icons\\INV_Misc_Note_01", set = "Interface\\Icons\\INV_Misc_Gear_01" }
+-- Role glyphs: client spell icons (the mockup's shield / cross / sword / target).
+K.ROLE_ICON = { TANK = "Interface\\Icons\\Ability_Warrior_DefensiveStance", HEALER = "Interface\\Icons\\Spell_Holy_FlashHeal",
+  MELEE = "Interface\\Icons\\Ability_MeleeDamage", RANGED = "Interface\\Icons\\Ability_Marksmanship" }
+local INSTANCE_ICON = {
+  ["Molten Core"] = "Interface\\Icons\\Spell_Fire_Incinerate", ["Blackwing Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_Black",
+  ["Upper Blackrock Spire"] = "Interface\\Icons\\INV_Misc_Idol_03", ["Onyxia's Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
+  ["Zul'Gurub"] = "Interface\\Icons\\INV_Misc_Idol_02", ["Ruins of Ahn'Qiraj"] = "Interface\\Icons\\INV_Misc_Idol_01",
+  ["Temple of Ahn'Qiraj"] = "Interface\\Icons\\INV_Misc_Idol_01", ["Naxxramas"] = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
+}
+function K.instanceIcon(name)
+  if type(name) == "string" then
+    local n = name:gsub("\226\128\153", "'")
+    if INSTANCE_ICON[n] then return INSTANCE_ICON[n] end
+  end
+  return K.TEX.question
+end
+local CLASS_COORDS = { WARRIOR = { 0, .25, 0, .25 }, MAGE = { .25, .49609375, 0, .25 }, ROGUE = { .49609375, .7421875, 0, .25 },
+  DRUID = { .7421875, .98828125, 0, .25 }, HUNTER = { 0, .25, .25, .5 }, SHAMAN = { .25, .49609375, .25, .5 },
+  PRIEST = { .49609375, .7421875, .25, .5 }, WARLOCK = { .7421875, .98828125, .25, .5 }, PALADIN = { 0, .25, .5, .75 } }
+function K.classCoords(class)
+  local t = (CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[class or ""]) or CLASS_COORDS[class or ""]
+  return t
+end
+local CLASS_NAME = { WARRIOR = "Warrior", HUNTER = "Hunter", MAGE = "Mage", PRIEST = "Priest", ROGUE = "Rogue",
+  SHAMAN = "Shaman", WARLOCK = "Warlock", DRUID = "Druid", PALADIN = "Paladin" }
+function K.className(class)
+  return (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[class or ""]) or CLASS_NAME[class or ""] or "?"
+end
+-- The addon's own list icon (build config ADDON_ICON; the toc drops IconTexture when there is none), else a client icon.
+function K.brandIcon()
+  local get = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+  local ok, v = pcall(get or function() end, ADDON, "IconTexture")
+  if ok and type(v) == "string" and v ~= "" then return v end
+  return "Interface\\Icons\\INV_Misc_Head_Dragon_Black"
+end
+
+-- ---------------------------------------------------------------- fonts: the client's own files
+local fileText, fileNum
+local function files()
+  if not fileText then
+    fileText = (GameFontNormal and GameFontNormal.GetFont and GameFontNormal:GetFont()) or "Fonts\\FRIZQT__.TTF"
+    fileNum = (NumberFontNormal and NumberFontNormal.GetFont and NumberFontNormal:GetFont()) or "Fonts\\ARIALN.TTF"
+  end
+  return fileText, fileNum
+end
+local fontCache = {}
+-- A font object at a mockup size: Friz Quadrata (text) or Arial Narrow (numbers, small labels; the mockup's Archivo Narrow).
+function K.font(size, narrow)
+  local key = (narrow and "N" or "T") .. math.floor(size * 10 + .5)
+  local f = fontCache[key]
+  if not f then
+    local t, n = files()
+    f = CreateFont(ADDON .. "Font" .. key)
+    f:SetFont(narrow and n or t, size, "")
+    f:SetTextColor(col("ink"))
+    fontCache[key] = f
+  end
+  return f
+end
+function K.fs(parent, size, narrow, color, layer)
+  local fs = parent:CreateFontString(nil, layer or "OVERLAY")
+  fs:SetFontObject(K.font(size or 13, narrow))
+  fs:SetTextColor(col(color or "ink"))
+  fs:SetJustifyH("LEFT")
+  if fs.SetWordWrap then fs:SetWordWrap(false) end
+  return fs
+end
+function K.styleText(fs, size, narrow, color)
+  fs:SetFontObject(K.font(size or 13, narrow))
+  fs:SetTextColor(col(color or "ink"))
+end
+function K.tex(parent, layer, sub)
+  local t = parent:CreateTexture(nil, layer or "ARTWORK", nil, sub or 0)
+  return t
+end
+function K.color(t, c, a)
+  local r, g, b, al = col(c, a)
+  if t.SetColorTexture then t:SetColorTexture(r, g, b, al) else t:SetTexture(WHITE) t:SetVertexColor(r, g, b, al) end
+end
+
+-- ---------------------------------------------------------------- formatting
+local dateFn = date or os.date
+local function clean(s) return (s:gsub("^0", "")) end
+function K.time(t) if not t then return "" end return clean(dateFn("%I:%M %p", t)) end
+function K.hm(t) if not t then return "" end return clean(dateFn("%I:%M", t)) end
+function K.day(t) if not t then return "" end return dateFn("%a %b ", t) .. tonumber(dateFn("%d", t)) end
+function K.dayLong(t) if not t then return "" end return dateFn("%A, %b ", t) .. tonumber(dateFn("%d", t)) end
+function K.dateShort(t) if not t then return "" end return dateFn("%b ", t) .. tonumber(dateFn("%d", t)) end
+function K.range(s, e) if not s then return "" end return K.time(s) .. (e and ("-" .. K.time(e)) or "") end
+-- A time that is today: "7:31 PM", else "Nov 22".
+function K.when(t)
+  if not t then return "" end
+  local now = GetServerTime()
+  if dateFn("%Y%m%d", t) == dateFn("%Y%m%d", now) then return K.time(t) end
+  return K.dateShort(t)
+end
+function K.ago(sec)
+  sec = math.max(0, math.floor(sec or 0))
+  if sec < 60 then return "1 min" end
+  if sec < 3600 then return math.floor(sec / 60) .. " min" end
+  if sec < 86400 then return math.floor(sec / 3600) .. " h" end
+  local d = math.floor(sec / 86400)
+  return d .. (d == 1 and " day" or " days")
+end
+local WEEKDAY = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }
+function K.weekday(w) return WEEKDAY[(tonumber(w) or 0) % 7 + 1] end
+function K.plural(n, one, many) return n .. " " .. (n == 1 and one or (many or one .. "s")) end
+
+-- ---------------------------------------------------------------- safe model calls
+-- Calls ns[tbl][fn](...) when it exists; a failing call is recorded (ns.ui.errors) and returns nil, so a missing or
+-- broken model never breaks the window (first run, no feed, older builds).
+function K.api(tbl, fn, ...)
+  local t = tbl and ns[tbl] or ns
+  local f = t and t[fn]
+  if type(f) ~= "function" then return nil end
+  local r = { n = 0 }
+  local function keep(ok, ...) r.n = select("#", ...) for i = 1, r.n do r[i] = (select(i, ...)) end return ok end
+  if not keep(pcall(f, ...)) then
+    local e = ns.ui.errors
+    e[#e + 1] = tostring(tbl) .. "." .. tostring(fn) .. ": " .. tostring(r[1])
+    return nil
+  end
+  return unpack(r, 1, r.n)
+end
+local api = K.api
+function K.db() return ns.db and ns.db() end
+function K.settings() local d = K.db() return d and d.settings or {} end
+function K.me()
+  local guid = UnitGUID("player")
+  local name = UnitName("player")
+  local _, class = UnitClass("player")
+  return { guid = guid, name = name, class = class, level = UnitLevel("player") }
+end
+-- b1 site state of a character (ns.linkState when the model has it; a display fallback from the saved data otherwise).
+function K.linkState(guid)
+  local s = api(nil, "linkState", guid)
+  if s then return s end
+  local d = K.db() or {}
+  local toon = d.toons and d.toons[guid]
+  local c = d.chars and d.chars[guid]
+  if toon and toon.guild == false then return "not-in-guild" end
+  if guid == UnitGUID("player") and IsInGuild and not IsInGuild() then return "not-in-guild" end
+  local e = d.outbox and d.outbox["link:" .. guid]
+  if e and (e.state == "Pending" or e.state == "Sent" or e.state == "Relayed" or e.state == nil) then return "pending" end
+  if c and c.secret then
+    -- relink (SPEC 3.3.3): the site refused a string signed here, or the feed lists my characters without this one.
+    if e and e.state == "Refused" and (e.error == "bad_sig" or e.reason == "bad_sig") then return "relink" end
+    local me = api("feed", "get", "me")
+    if me and type(me.chars) == "table" then
+      local listed = false
+      for _, m in ipairs(me.chars) do if m.guid == guid then listed = true end end
+      if not listed then return "relink" end
+    end
+    if api("feed", "main") == guid then return "linked-main" end
+    return "linked"
+  end
+  return "not-linked"
+end
+K.STATE = {
+  ["linked-main"] = { "ok", "Linked · main", true }, linked = { "ok", "Linked", true }, pending = { "warn", "Link pending" },
+  relink = { "bad", "Relink needed" }, ["not-linked"] = { "warn", "Not linked" }, ["not-in-guild"] = { "mute", "Not in the guild" },
+}
+function K.isLinked(state) return state == "linked" or state == "linked-main" end
+-- Site data present at all (any verified section).
+function K.hasFeed() return api("feed", "lastUpdate") ~= nil end
+function K.feedAvailable()
+  local v = api("feed", "available")
+  if v == nil then return ns.sitePubKey ~= nil and ns.sitePubKey ~= "" end
+  return v
+end
+
+-- ---------------------------------------------------------------- composites (regions on a canvas frame)
+local Comp = {}
+Comp.__index = Comp
+function Comp:Show() for _, r in ipairs(self._parts) do r:Show() end end
+function Comp:Hide() for _, r in ipairs(self._parts) do r:Hide() end end
+function Comp:ClearAllPoints() for _, r in ipairs(self._parts) do r:ClearAllPoints() end end
+local function main(c) return c.bg or c.label or c.frame or c._parts[1] end
+function Comp:IsShown() local p = main(self) return p ~= nil and p:IsShown() end
+function Comp:IsVisible() local p = main(self) return p ~= nil and p:IsVisible() end
+local function comp(parts) local c = setmetatable({ _parts = {} }, Comp) for k, v in pairs(parts) do c[k] = v c._parts[#c._parts + 1] = v end return c end
+local function at(r, f, x, y, w, h)
+  r:ClearAllPoints()
+  r:SetPoint("TOPLEFT", f, "TOPLEFT", x, -y)
+  if w then r:SetWidth(w) end
+  if h then r:SetHeight(h) end
+end
+K.at = at
+
+-- Four 1 px edges around (x, y, w, h).
+local function edges(f, layer, sub)
+  return { K.tex(f, layer or "BORDER", sub), K.tex(f, layer or "BORDER", sub), K.tex(f, layer or "BORDER", sub), K.tex(f, layer or "BORDER", sub) }
+end
+local function placeEdges(e, f, x, y, w, h, c, a)
+  at(e[1], f, x, y, w, 1) at(e[2], f, x, y + h - 1, w, 1) at(e[3], f, x, y, 1, h) at(e[4], f, x + w - 1, y, 1, h)
+  for i = 1, 4 do K.color(e[i], c, a) e[i]:Show() end
+end
+-- Edges anchored to a frame's own sides (buttons, inputs).
+local function frameEdges(f, layer)
+  local e = edges(f, layer or "BORDER")
+  e[1]:SetPoint("TOPLEFT") e[1]:SetPoint("TOPRIGHT") e[1]:SetHeight(1)
+  e[2]:SetPoint("BOTTOMLEFT") e[2]:SetPoint("BOTTOMRIGHT") e[2]:SetHeight(1)
+  e[3]:SetPoint("TOPLEFT") e[3]:SetPoint("BOTTOMLEFT") e[3]:SetWidth(1)
+  e[4]:SetPoint("TOPRIGHT") e[4]:SetPoint("BOTTOMRIGHT") e[4]:SetWidth(1)
+  return e
+end
+local function colorEdges(e, c, a) for i = 1, 4 do K.color(e[i], c, a) end end
+K.frameEdges, K.colorEdges = frameEdges, colorEdges
+
+-- ---------------------------------------------------------------- canvas
+-- A canvas redraws a page: get(key, ctor) returns the widget made for `key` (making it the first time), and finish()
+-- hides every widget the last draw didn't ask for. Widgets are stored on the frame under their key too.
+local Canvas = {}
+Canvas.__index = Canvas
+function K.canvas(frame)
+  return setmetatable({ frame = frame, w = {}, used = {} }, Canvas)
+end
+function Canvas:begin() self.used = {} end
+function Canvas:finish() for k, w in pairs(self.w) do if not self.used[k] then w:Hide() end end end
+function Canvas:get(key, ctor)
+  local w, fresh = self.w[key], false
+  if not w then
+    w = ctor(self.frame)
+    self.w[key] = w
+    self.frame[key] = w
+    if getmetatable(w) == Comp then
+      for name, r in pairs(w) do if name:sub(1, 1) ~= "_" and type(r) == "table" and r.GetObjectType then self.frame[key .. "." .. name] = r end end
+    end
+    fresh = true
+  end
+  self.used[key] = true
+  w:ClearAllPoints()
+  w:Show()
+  return w, fresh
+end
+function Canvas:has(key) return self.used[key] == true end
+
+-- A wrapped string gets an explicit height (its measured lines), so every line shows whether or not the renderer grows
+-- an unsized string to fit; an unwrapped one goes back to its natural height (0 = automatic).
+function K.fitHeight(fs, wrapped)
+  if not fs.SetHeight then return 0 end
+  fs:SetHeight(0)
+  if not wrapped then return 0 end
+  local h = math.ceil(fs:GetStringHeight() or 0)
+  fs:SetHeight(h)
+  return h
+end
+-- Height of `text` wrapped at `w` in a mockup font (nonSpace: long tokens break anywhere, like an edit box).
+local measurer
+function K.textHeight(text, size, narrow, w, nonSpace)
+  if not measurer then
+    measurer = UIParent:CreateFontString(nil, "OVERLAY")
+    measurer:Hide()
+  end
+  measurer:SetFontObject(K.font(size or 13, narrow))
+  measurer:SetWidth(w)
+  if measurer.SetWordWrap then measurer:SetWordWrap(true) end
+  if measurer.SetNonSpaceWrap then measurer:SetNonSpaceWrap(nonSpace and true or false) end
+  measurer:SetText(text or "")
+  return math.ceil(measurer:GetStringHeight() or 0)
+end
+
+-- Text. o: size, narrow, color, w (width; wraps when o.wrap), justify, right (x is the right edge), mid (row height:
+-- centred vertically in a row starting at y), layer.
+function Canvas:text(key, str, x, y, o)
+  o = o or {}
+  local fs = self:get(key, function(f) return K.fs(f, 13, false, "ink", o.layer) end)
+  K.styleText(fs, o.size or 13, o.narrow, o.color or "ink")
+  fs:SetText(str or "")
+  fs:SetWidth(o.w or 0)
+  if fs.SetWordWrap then fs:SetWordWrap(o.wrap and true or false) end
+  fs:SetJustifyH(o.justify or (o.right and "RIGHT" or "LEFT"))
+  fs:SetJustifyV("TOP")
+  if o.spacing and fs.SetSpacing then fs:SetSpacing(o.spacing) end
+  K.fitHeight(fs, o.wrap and (o.w or 0) > 0)
+  local f = self.frame
+  if o.mid then
+    fs:SetPoint(o.right and "RIGHT" or "LEFT", f, "TOPLEFT", x, -(y + o.mid / 2))
+  elseif o.center then
+    fs:SetPoint("TOP", f, "TOPLEFT", x, -y)
+  else
+    fs:SetPoint(o.right and "TOPRIGHT" or "TOPLEFT", f, "TOPLEFT", x, -y)
+  end
+  return fs
+end
+function Canvas:rect(key, x, y, w, h, c, a, layer, sub)
+  local t = self:get(key, function(f) return K.tex(f, layer or "BACKGROUND", sub or 0) end)
+  t:SetDrawLayer(layer or "BACKGROUND", sub or 0)
+  K.color(t, c, a)
+  at(t, self.frame, x, y, w, h)
+  return t
+end
+function Canvas:hline(key, x, y, w, c) return self:rect(key, x, y, w, 1, c or "line", 1, "BACKGROUND", 2) end
+function Canvas:vline(key, x, y, h, c) return self:rect(key, x, y, 1, h, c or "line", 1, "BACKGROUND", 2) end
+-- A flat box: background and a 1 px border. o.layer: draw layer of the background (default BACKGROUND -8).
+function Canvas:box(key, x, y, w, h, bg, border, o)
+  o = o or {}
+  local b = self:get(key, function(f)
+    local e = edges(f, "BACKGROUND", -4)
+    return comp({ bg = K.tex(f, "BACKGROUND", -8), t = e[1], b = e[2], l = e[3], r = e[4] })
+  end)
+  local sub = o.sub or -8
+  b.bg:SetDrawLayer(o.layer or "BACKGROUND", sub)
+  for _, k in ipairs({ "t", "b", "l", "r" }) do b[k]:SetDrawLayer(o.layer or "BACKGROUND", sub + 3) end
+  if bg then K.color(b.bg, bg, o.bgAlpha) at(b.bg, self.frame, x, y, w, h) else b.bg:Hide() end
+  if border then placeEdges({ b.t, b.b, b.l, b.r }, self.frame, x, y, w, h, border, o.borderAlpha)
+  else b.t:Hide() b.b:Hide() b.l:Hide() b.r:Hide() end
+  return b
+end
+-- An icon with the mockup's 1 px black frame. o: coord {l,r,t,b}, desat, vertex, mid (row height), noBorder.
+function Canvas:icon(key, x, y, size, path, o)
+  o = o or {}
+  local ic = self:get(key, function(f) return comp({ frame = K.tex(f, "BORDER", 2), img = K.tex(f, "ARTWORK", 1) }) end)
+  if o.mid then y = y + (o.mid - size) / 2 end
+  if o.noBorder then ic.frame:Hide() else K.color(ic.frame, "black") at(ic.frame, self.frame, x, y, size, size) end
+  ic.img:SetTexture(path or K.TEX.question)
+  local c = o.coord or { .07, .93, .07, .93 }
+  ic.img:SetTexCoord(c[1], c[2], c[3], c[4])
+  if ic.img.SetDesaturated then ic.img:SetDesaturated(o.desat and true or false) end
+  ic.img:SetVertexColor(col(o.vertex or "ffffff"))
+  if o.noBorder then at(ic.img, self.frame, x, y, size, size) else at(ic.img, self.frame, x + 1, y + 1, size - 2, size - 2) end
+  return ic
+end
+function Canvas:classIcon(key, x, y, size, class, o)
+  o = o or {}
+  local c = K.classCoords(class)
+  if not c then return self:icon(key, x, y, size, K.TEX.question, o) end
+  local p = { c[1] + .01, c[2] - .01, c[3] + .01, c[4] - .01 }
+  return self:icon(key, x, y, size, K.TEX.classes, { coord = p, mid = o.mid })
+end
+function Canvas:roleIcon(key, x, y, size, role, o)
+  o = o or {}
+  if not K.ROLE_ICON[role or ""] then
+    return self:text(key .. "-", "-", x + size / 2 - 2, y, { size = 12, color = "ink3", mid = o.mid })
+  end
+  return self:icon(key, x, y, size, K.ROLE_ICON[role], { mid = o.mid, noBorder = true, desat = o.desat, vertex = o.vertex })
+end
+-- A chip (addon.css .chip): 19 high, Narrow 11.5, tone colours, optional check. Returns the chip and its width.
+-- o: check, right (x is the right edge), mid (row height), h.
+function Canvas:chip(key, x, y, tone, text, o)
+  o = o or {}
+  local ch = self:get(key, function(f)
+    local e = edges(f, "BORDER", 1)
+    return comp({ bg = K.tex(f, "BORDER", 0), t = e[1], b = e[2], l = e[3], r = e[4], ic = K.tex(f, "OVERLAY", 1), label = K.fs(f, 11.5, true) })
+  end)
+  local tn = TONES[tone] or TONES.mute
+  K.styleText(ch.label, 11.5, true, tn[1])
+  ch.label:SetText(text or "")
+  ch.label:SetWidth(0)
+  local h = o.h or 19
+  local tw = math.ceil(ch.label:GetStringWidth())
+  local w = tw + 14 + (o.check and 15 or 0)
+  if o.right then x = x - w end
+  if o.mid then y = y + (o.mid - h) / 2 end
+  K.color(ch.bg, tn[2], tn[3]) at(ch.bg, self.frame, x, y, w, h)
+  placeEdges({ ch.t, ch.b, ch.l, ch.r }, self.frame, x, y, w, h, tn[4], tn[5])
+  if tone == "red" then ch.t:Hide() ch.b:Hide() ch.l:Hide() ch.r:Hide() end
+  if o.check then
+    ch.ic:SetTexture(K.TEX.check)
+    ch.ic:SetTexCoord(0, 1, 0, 1)
+    ch.ic:SetVertexColor(col(tn[1]))
+    at(ch.ic, self.frame, x + 5, y + (h - 12) / 2, 12, 12)
+  else ch.ic:Hide() end
+  ch.label:ClearAllPoints()
+  ch.label:SetPoint("LEFT", self.frame, "TOPLEFT", x + 7 + (o.check and 15 or 0), -(y + h / 2))
+  ch.x, ch.y, ch.w, ch.h = x, y, w, h
+  return ch, w
+end
+-- A sidebar badge (.tag): red or amber, 16 high.
+function Canvas:tag(key, x, y, tone, text, o)
+  o = o or {}
+  local tg = self:get(key, function(f) return comp({ bg = K.tex(f, "BORDER", 0), label = K.fs(f, 11, true) }) end)
+  K.styleText(tg.label, 11, true, tone == "red" and "white" or "warn")
+  tg.label:SetText(text or "")
+  tg.label:SetWidth(0)
+  local w = math.max(18, math.ceil(tg.label:GetStringWidth()) + 10)
+  if o.right then x = x - w end
+  if o.mid then y = y + (o.mid - 16) / 2 end
+  K.color(tg.bg, tone == "red" and "red" or "amberBg") at(tg.bg, self.frame, x, y, w, 16)
+  tg.label:ClearAllPoints()
+  tg.label:SetPoint("CENTER", self.frame, "TOPLEFT", x + w / 2, -(y + 8))
+  return tg, w
+end
+local DOT = { ok = "ok", warn = "warn", bad = "bad", off = "ink3" }
+function Canvas:dot(key, x, y, tone, o)
+  o = o or {}
+  if o.mid then y = y + (o.mid - 7) / 2 end
+  if o.right then x = x - 7 end
+  return self:rect(key, x, y, 7, 7, DOT[tone] or "ink3", 1, "BORDER", 3)
+end
+-- Section label (.sec): uppercase 10.5, ink3, optional right text. Returns the y below it.
+function Canvas:sec(key, x, y, w, text, right, rightColor)
+  self:text(key, (text or ""):upper(), x, y, { size = 10.5, color = "ink3" })
+  if right then self:text(key .. "R", right, x + w, y, { size = 11.5, narrow = true, color = rightColor or "ink3", right = true }) end
+  return y + 20
+end
+-- A banner (.ban). Returns the banner and its height. o: action (label), onAction, icon tone.
+function Canvas:banner(key, x, y, w, tone, bold, text, o)
+  o = o or {}
+  local bn = self:get(key, function(f)
+    local e = edges(f, "BACKGROUND", -3)
+    return comp({ bg = K.tex(f, "BACKGROUND", -6), t = e[1], b = e[2], l = e[3], r = e[4], ic = K.tex(f, "ARTWORK", 2), label = K.fs(f, 12.5, false, "ink2") })
+  end)
+  local bt = BANNERS[tone] or BANNERS.info
+  local actionW = 0
+  if o.action then
+    local b = self:button(key .. "Act", 0, 0, o.action, { variant = "link", onClick = o.onAction })
+    actionW = b:GetWidth() + 8
+  end
+  local body = (bold and (K.paint("ink", bold) .. (text and text ~= "" and " " or "")) or "") .. (text or "")
+  K.styleText(bn.label, 12.5, false, "ink2")
+  bn.label:SetText(body)
+  bn.label:SetWidth(w - 47 - actionW)
+  if bn.label.SetWordWrap then bn.label:SetWordWrap(true) end
+  if bn.label.SetSpacing then bn.label:SetSpacing(3) end
+  bn.label:SetJustifyH("LEFT")
+  local th = K.fitHeight(bn.label, true)
+  local h = math.max(th, 15) + 18 + (o.extra or 0)
+  K.color(bn.bg, bt[1], bt[2]) at(bn.bg, self.frame, x, y, w, h)
+  placeEdges({ bn.t, bn.b, bn.l, bn.r }, self.frame, x, y, w, h, bt[3], bt[4])
+  local icon = tone == "ok" and K.TEX.check or (tone == "info" and K.TEX.info or K.TEX.alert)
+  bn.ic:SetTexture(icon)
+  bn.ic:SetTexCoord(0, 1, 0, 1)
+  bn.ic:SetVertexColor(col(BANNER_ICON[tone] or "gold2"))
+  at(bn.ic, self.frame, x + 12, y + 10, 15, 15)
+  bn.label:ClearAllPoints()
+  bn.label:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x + 37, -(y + 9))
+  if o.action then
+    local b = self.w[key .. "Act"]
+    b:ClearAllPoints()
+    b:SetPoint("TOPRIGHT", self.frame, "TOPLEFT", x + w - 12, -(y + 7))
+  end
+  bn.h = h
+  return bn, h
+end
+
+-- ---------------------------------------------------------------- buttons
+-- Variants (addon.css .btn): default (gold on dark), pri (crimson), ghost, danger, link (gold text only), plain (text only).
+local VARIANT = {
+  default = { "btn", 1, "edge", 1, "gold" }, pri = { "pri", 1, "priEdge", 1, "white" }, ghost = { nil, 0, "line", 1, "ink2" },
+  danger = { nil, 0, "dangerEdge", 1, "bad" }, link = { nil, 0, nil, 0, "gold" }, plain = { nil, 0, nil, 0, "ink2" },
+  on = { "sel", 1, "edge2", 1, "gold" },
+}
+function K.newButton(parent)
+  local b = CreateFrame("Button", nil, parent)
+  b.bg = K.tex(b, "BACKGROUND")
+  b.bg:SetAllPoints(b)
+  b.edges = frameEdges(b, "BORDER")
+  b.hl = K.tex(b, "HIGHLIGHT")
+  b.hl:SetAllPoints(b)
+  K.color(b.hl, "white", .06)
+  b.label = K.fs(b, 12.5, false, "gold")
+  b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+  b:RegisterForClicks("LeftButtonUp")
+  return b
+end
+-- Styles a button and returns its width. o: variant, sm, w, h, size (font), disabled, narrow.
+function K.styleButton(b, text, o)
+  o = o or {}
+  local v = VARIANT[o.variant or "default"] or VARIANT.default
+  b.variant = o.variant or "default"
+  local size = o.size or (o.sm and 12 or 12.5)
+  K.styleText(b.label, size, o.narrow, v[5])
+  b.label:SetText(text or "")
+  b.label:SetWidth(0)
+  local pad = (o.variant == "link" or o.variant == "plain") and 0 or (o.sm and 9 or 13)
+  local w = o.w or (math.ceil(b.label:GetStringWidth()) + pad * 2)
+  local h = o.h or (o.sm and 22 or 26)
+  if o.variant == "link" or o.variant == "plain" then h = o.h or 18 end
+  b:SetSize(w, h)
+  if v[1] then K.color(b.bg, v[1], v[2]) b.bg:Show() else b.bg:Hide() end
+  if v[3] then colorEdges(b.edges, v[3], v[4]) for i = 1, 4 do b.edges[i]:Show() end else for i = 1, 4 do b.edges[i]:Hide() end end
+  if o.variant == "link" or o.variant == "plain" then b.hl:Hide() else b.hl:Show() end
+  local enabled = not o.disabled
+  b:SetEnabled(enabled)
+  b:SetAlpha(enabled and 1 or .45)
+  return w, h
+end
+-- o: variant, sm, w, h, onClick, disabled, right, mid, tip = function(tooltip) end.
+function Canvas:button(key, x, y, text, o)
+  o = o or {}
+  local b = self:get(key, K.newButton)
+  local w, h = K.styleButton(b, text, o)
+  if o.right then x = x - w end
+  if o.mid then y = y + (o.mid - h) / 2 end
+  b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -y)
+  b:SetScript("OnClick", o.onClick)
+  K.tip(b, o.tip)
+  b.x, b.y = x, y
+  return b, w
+end
+-- An invisible clickable area (rows, links, tooltips).
+function Canvas:hit(key, x, y, w, h, onClick, tip)
+  local b = self:get(key, function(f)
+    local h2 = CreateFrame("Button", nil, f)
+    h2.hl = K.tex(h2, "HIGHLIGHT") h2.hl:SetAllPoints(h2) K.color(h2.hl, "white", .03)
+    return h2
+  end)
+  at(b, self.frame, x, y, w, h)
+  b:SetScript("OnClick", onClick)
+  b:EnableMouse(onClick ~= nil or tip ~= nil)
+  K.tip(b, tip)
+  return b
+end
+
+-- GameTooltip on hover. fn(tooltip) fills it. The tooltip takes the owner's scale (the window's), so its text matches the
+-- window at any window scale; its own scale comes back when it hides, for whoever uses it next.
+local tipScaled
+local function tipRestore()
+  if tipScaled and GameTooltip then
+    local s = tipScaled
+    tipScaled = nil
+    GameTooltip:SetScale(s)
+  end
+end
+K.tipRestore = tipRestore
+function K.tip(frame, fn)
+  if not fn then frame:SetScript("OnEnter", nil) frame:SetScript("OnLeave", nil) return end
+  frame:SetScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    if not K.tipHooked and GameTooltip.HookScript then
+      K.tipHooked = true
+      GameTooltip:HookScript("OnHide", tipRestore)
+    end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT") -- may hide it (and restore an earlier scale) first
+    tipRestore()
+    local ui = UIParent:GetEffectiveScale()
+    local s = (ui and ui > 0) and self:GetEffectiveScale() / ui or 1
+    tipScaled = GameTooltip:GetScale()
+    GameTooltip:SetScale(s)
+    fn(GameTooltip)
+    GameTooltip:Show()
+  end)
+  frame:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end tipRestore() end)
+end
+
+-- ---------------------------------------------------------------- inputs
+function K.newEdit(parent)
+  local eb = CreateFrame("EditBox", nil, parent)
+  eb:SetAutoFocus(false)
+  eb.bg = K.tex(eb, "BACKGROUND") eb.bg:SetAllPoints(eb) K.color(eb.bg, "input")
+  eb.edges = frameEdges(eb, "BORDER")
+  colorEdges(eb.edges, "inputEdge")
+  eb.ph = K.fs(eb, 13, false, "ink3", "ARTWORK")
+  eb.ph:SetPoint("LEFT", eb, "LEFT", 9, 0)
+  eb:SetTextInsets(9, 9, 0, 0)
+  eb:SetFontObject(K.font(13))
+  eb:SetTextColor(col("ink"))
+  eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  eb:SetScript("OnEditFocusGained", function(self) self.focused = true K.editBorder(self) end)
+  eb:SetScript("OnEditFocusLost", function(self) self.focused = false K.editBorder(self) end)
+  eb:SetScript("OnTextChanged", function(self, user)
+    self.ph:SetShown((self:GetText() or "") == "")
+    if self.onChange then self.onChange(self:GetText() or "", user) end
+  end)
+  return eb
+end
+function K.editBorder(eb)
+  if eb.err then colorEdges(eb.edges, "bad") elseif eb.focused or eb.keepFocusLook then colorEdges(eb.edges, "gold2")
+  else colorEdges(eb.edges, "inputEdge") end
+end
+-- o: size, narrow, maxLetters, placeholder, onChange(text, user), onEnter, err, multi, focusLook.
+function Canvas:edit(key, x, y, w, h, o)
+  o = o or {}
+  local eb, fresh = self:get(key, K.newEdit)
+  at(eb, self.frame, x, y, w, h)
+  eb:SetFontObject(K.font(o.size or 13, o.narrow))
+  eb:SetTextColor(col(o.color or "ink"))
+  if o.maxLetters then eb:SetMaxLetters(o.maxLetters) end
+  if o.multi and eb.SetMultiLine then eb:SetMultiLine(true) eb:SetTextInsets(10, 10, 8, 8) end
+  K.styleText(eb.ph, o.size or 13, o.narrow, "ink3")
+  eb.ph:SetText(o.placeholder or "")
+  eb.ph:SetShown((eb:GetText() or "") == "")
+  eb.onChange = o.onChange
+  eb:SetScript("OnEnterPressed", o.onEnter or function(self) self:ClearFocus() end)
+  eb.err = o.err
+  eb.keepFocusLook = o.focusLook
+  K.editBorder(eb)
+  return eb, fresh
+end
+
+-- Dropdown button (.inp with a caret). Content: icon (class), text, extra (grey).
+function K.newDropdown(parent)
+  local d = CreateFrame("Button", nil, parent)
+  d.bg = K.tex(d, "BACKGROUND") d.bg:SetAllPoints(d) K.color(d.bg, "input")
+  d.edges = frameEdges(d, "BORDER")
+  colorEdges(d.edges, "inputEdge")
+  d.ic = K.tex(d, "ARTWORK")
+  d.label = K.fs(d, 13, false, "ink")
+  d.extra = K.fs(d, 12, false, "ink3")
+  d.caret = K.tex(d, "ARTWORK")
+  d.caret:SetTexture(K.TEX.caret)
+  d.caret:SetSize(16, 16)
+  d.caret:SetPoint("RIGHT", d, "RIGHT", -6, 0)
+  d.hl = K.tex(d, "HIGHLIGHT") d.hl:SetAllPoints(d) K.color(d.hl, "white", .04)
+  return d
+end
+-- o: icon (path), class, role, text, color, extra, onClick, focus, disabled, size.
+function Canvas:dropdown(key, x, y, w, h, o)
+  o = o or {}
+  local d = self:get(key, K.newDropdown)
+  at(d, self.frame, x, y, w, h)
+  colorEdges(d.edges, o.focus and "gold2" or "inputEdge")
+  local tx = 9
+  d.ic:ClearAllPoints()
+  if o.class and K.classCoords(o.class) then
+    local c = K.classCoords(o.class)
+    d.ic:SetTexture(K.TEX.classes) d.ic:SetTexCoord(c[1] + .01, c[2] - .01, c[3] + .01, c[4] - .01) d.ic:SetSize(16, 16)
+    d.ic:SetPoint("LEFT", d, "LEFT", 9, 0) d.ic:Show() tx = 32
+  elseif o.role and K.ROLE_ICON[o.role] then
+    d.ic:SetTexture(K.ROLE_ICON[o.role]) d.ic:SetTexCoord(.07, .93, .07, .93) d.ic:SetSize(14, 14)
+    d.ic:SetPoint("LEFT", d, "LEFT", 9, 0) d.ic:Show() tx = 30
+  else d.ic:Hide() end
+  K.styleText(d.label, o.size or 13, false, o.color or "ink")
+  d.label:SetText(o.text or "")
+  d.label:ClearAllPoints()
+  d.label:SetPoint("LEFT", d, "LEFT", tx, 0)
+  K.styleText(d.extra, 12, false, "ink3")
+  d.extra:SetText(o.extra or "")
+  d.extra:ClearAllPoints()
+  d.extra:SetPoint("LEFT", d.label, "RIGHT", 8, 0)
+  d:SetScript("OnClick", o.onClick)
+  d:SetEnabled(not o.disabled)
+  d:SetAlpha(o.disabled and .45 or 1)
+  return d
+end
+
+-- Segmented control (.seg). items = { { label, n, value } }. o: fill (equal widths over w), onPick(value), h.
+function Canvas:seg(key, x, y, items, current, o)
+  o = o or {}
+  local h = o.h or 24
+  local widths, total = {}, 0
+  local probe = self:get(key .. "Probe", function(f) return K.fs(f, 12) end)
+  probe:Hide()
+  for i, it in ipairs(items) do
+    probe:SetText(it[1] .. (it[2] and ("  " .. it[2]) or ""))
+    widths[i] = o.fill and math.floor(o.w / #items) or (math.ceil(probe:GetStringWidth()) + 20)
+    total = total + widths[i]
+  end
+  if o.fill then widths[#items] = o.w - (total - widths[#items]) total = o.w end
+  if o.right then x = x - total end
+  self:box(key .. "Box", x, y, total, h, nil, "edge2", { layer = "BORDER", sub = 0 })
+  local cx = x
+  for i, it in ipairs(items) do
+    local on = it[3] == current
+    local b = self:get(key .. i, K.newButton)
+    K.styleButton(b, it[1], { variant = on and "on" or "plain", w = widths[i], h = h, size = 12 })
+    if not on then b.label:SetTextColor(col("ink2")) end
+    for e = 1, 4 do b.edges[e]:Hide() end
+    b.hl:Show()
+    b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", cx, -y)
+    if it[2] then
+      local n = self:text(key .. i .. "n", tostring(it[2]), 0, 0, { size = 11, narrow = true, color = "ink3" })
+      b.label:ClearAllPoints()
+      local lw = b.label:GetStringWidth()
+      local nw = n:GetStringWidth()
+      local start = cx + (widths[i] - lw - 5 - nw) / 2
+      b.label:SetPoint("LEFT", b, "LEFT", start - cx, 0)
+      n:ClearAllPoints()
+      n:SetPoint("LEFT", self.frame, "TOPLEFT", start + lw + 5, -(y + h / 2))
+      n:SetDrawLayer("OVERLAY")
+    end
+    local v = it[3]
+    b:SetScript("OnClick", function() if o.onPick then o.onPick(v) end end)
+    if i > 1 then self:vline(key .. i .. "s", cx, y, h, "edge2") end
+    cx = cx + widths[i]
+  end
+  return total
+end
+
+-- Toggle (.tgl) 30x16.
+function Canvas:toggle(key, x, y, on, onClick, o)
+  o = o or {}
+  local t = self:get(key, function(f)
+    local b = CreateFrame("Button", nil, f)
+    b:SetSize(30, 16)
+    b.bg = K.tex(b, "BACKGROUND") b.bg:SetAllPoints(b)
+    b.edges = frameEdges(b, "BORDER")
+    b.knob = K.tex(b, "ARTWORK") b.knob:SetSize(10, 10)
+    return b
+  end)
+  if o.right then x = x - 30 end
+  if o.mid then y = y + (o.mid - 16) / 2 end
+  t:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -y)
+  K.color(t.bg, on and "red" or "2b2420")
+  colorEdges(t.edges, on and "e04050" or "inputEdge")
+  K.color(t.knob, on and "white" or "ink3")
+  t.knob:ClearAllPoints()
+  t.knob:SetPoint("LEFT", t, "LEFT", on and 17 or 3, 0)
+  t.on = on and true or false
+  t:SetScript("OnClick", onClick)
+  return t
+end
+-- Checkbox (.cb) with a label.
+function Canvas:check(key, x, y, text, on, onClick, o)
+  o = o or {}
+  local c = self:get(key, function(f)
+    local b = CreateFrame("CheckButton", nil, f)
+    b.box = K.tex(b, "BACKGROUND") b.box:SetSize(14, 14) b.box:SetPoint("LEFT", b, "LEFT", 0, 0) K.color(b.box, "input")
+    b.edges = edges(b, "BORDER")
+    b.mark = K.tex(b, "ARTWORK") b.mark:SetTexture(K.TEX.check) b.mark:SetSize(14, 14) b.mark:SetPoint("CENTER", b.box, "CENTER", 0, 0)
+    b.label = K.fs(b, 12, false, "ink2") b.label:SetPoint("LEFT", b, "LEFT", 21, 0)
+    return b
+  end)
+  for i, e in ipairs(c.edges) do
+    e:ClearAllPoints()
+    if i == 1 then e:SetPoint("TOPLEFT", c.box) e:SetPoint("TOPRIGHT", c.box) e:SetHeight(1)
+    elseif i == 2 then e:SetPoint("BOTTOMLEFT", c.box) e:SetPoint("BOTTOMRIGHT", c.box) e:SetHeight(1)
+    elseif i == 3 then e:SetPoint("TOPLEFT", c.box) e:SetPoint("BOTTOMLEFT", c.box) e:SetWidth(1)
+    else e:SetPoint("TOPRIGHT", c.box) e:SetPoint("BOTTOMRIGHT", c.box) e:SetWidth(1) end
+    K.color(e, "edge")
+  end
+  c.label:SetText(text or "")
+  c:SetSize(21 + math.ceil(c.label:GetStringWidth()), 16)
+  if o.mid then y = y + (o.mid - 16) / 2 end
+  c:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -y)
+  c:SetChecked(on and true or false)
+  c.mark:SetShown(on and true or false)
+  c:SetScript("OnClick", onClick)
+  return c
+end
+-- Horizontal slider (window scale). o: min, max, step, value, onChange(value), w.
+function Canvas:slider(key, x, y, w, o)
+  local s, fresh = self:get(key, function(f)
+    local sl = CreateFrame("Slider", nil, f)
+    sl:SetOrientation("HORIZONTAL")
+    sl:SetHeight(16)
+    sl.track = K.tex(sl, "BACKGROUND") sl.track:SetHeight(4)
+    sl.track:SetPoint("LEFT", sl, "LEFT", 0, 0) sl.track:SetPoint("RIGHT", sl, "RIGHT", 0, 0)
+    K.color(sl.track, "bg3")
+    sl:SetThumbTexture(WHITE)
+    local th = sl:GetThumbTexture()
+    if th then th:SetSize(10, 16) th:SetVertexColor(col("gold")) end
+    sl:EnableMouseWheel(true)
+    sl:SetScript("OnMouseWheel", function(self, d) self:SetValue(self:GetValue() + d * (self:GetValueStep() or 1)) end)
+    return sl
+  end)
+  at(s, self.frame, x, y, w, 16)
+  s.onChange = nil
+  s:SetMinMaxValues(o.min, o.max)
+  if s.SetValueStep then s:SetValueStep(o.step or 1) end
+  if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
+  s:SetValue(o.value)
+  s.onChange = o.onChange
+  s:SetScript("OnValueChanged", function(self, v) if self.onChange then self.onChange(v) end end)
+  return s
+end
+
+-- ---------------------------------------------------------------- dropdown menu (flat UIDropDownMenu look)
+-- items: { { header = "Healer", role = "HEALER" }, { text, value, on, disabled, right }, { sep = true } }
+local menu
+local function menuFrame()
+  if menu then return menu end
+  menu = CreateFrame("Frame", ADDON .. "Menu", UIParent)
+  menu:SetFrameStrata("FULLSCREEN_DIALOG")
+  menu:EnableMouse(true)
+  menu:Hide()
+  menu.canvas = K.canvas(menu)
+  menu.catcher = CreateFrame("Button", nil, UIParent)
+  menu.catcher:SetFrameStrata("FULLSCREEN")
+  menu.catcher:SetAllPoints(UIParent)
+  menu.catcher:Hide()
+  menu.catcher:SetScript("OnClick", function() K.closeMenu() end)
+  menu:SetScript("OnHide", function() menu.catcher:Hide() end)
+  return menu
+end
+function K.closeMenu() if menu then menu:Hide() menu.owner = nil end end
+function K.menuOpen() return menu ~= nil and menu:IsShown() end
+function K.menu() return menu end
+function K.openMenu(owner, items, onPick, o)
+  o = o or {}
+  local m = menuFrame()
+  local c = m.canvas
+  local scale = owner:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  m:SetScale(scale)
+  local w = o.w or owner:GetWidth()
+  c:begin()
+  local y = 5
+  for i, it in ipairs(items) do
+    if it.sep then
+      c:hline("s" .. i, 0, y + 4, w)
+      y = y + 9
+    elseif it.header then
+      if it.role then c:roleIcon("hi" .. i, 12, y + 6, 12, it.role) end
+      c:text("h" .. i, it.header, it.role and 30 or 12, y + 6, { size = 11.5, color = "gold" })
+      y = y + 24
+    else
+      if it.on then c:rect("bg" .. i, 0, y, w, 24, "sel", 1, "BACKGROUND", 0) c:rect("dot" .. i, 12, y + 7, 9, 9, "gold", 1, "ARTWORK", 0) end
+      local b = c:hit("i" .. i, 0, y, w, 24, (not it.disabled) and function() K.closeMenu() if onPick then onPick(it.value, it) end end or nil)
+      b:EnableMouse(true)
+      c:text("t" .. i, it.text, 30, y, { size = 12.5, color = it.disabled and "ink3" or "ink", mid = 24 })
+      if it.right then c:text("r" .. i, it.right, w - 12, y, { size = 11.5, narrow = true, color = "ink3", right = true, mid = 24 }) end
+      y = y + 24
+    end
+  end
+  y = y + 5
+  c:box("frame", 0, 0, w, y, "menu", "edge")
+  c:finish()
+  m:SetSize(w, y)
+  m:ClearAllPoints()
+  m:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", (o.x or 0), -(o.y or 4))
+  m.owner = owner
+  m.items = items
+  m:Show()
+  m.catcher:Show()
+  return m
+end
+-- The menu's item buttons by text (tests).
+function K.menuItem(text)
+  if not menu or not menu:IsShown() then return nil end
+  for i, it in ipairs(menu.items or {}) do if it.text == text then return menu.canvas.w["i" .. i] end end
+end
+
+-- ---------------------------------------------------------------- column layout
+-- Grid columns like the mockup's grid-template-columns: spec = list of widths, "fr" fills. Returns x positions.
+function K.cols(total, spec, gap, pad)
+  pad, gap = pad or 8, gap or 12
+  local fixed, fr = 0, 0
+  for _, s in ipairs(spec) do if s == "fr" then fr = fr + 1 else fixed = fixed + s end end
+  local free = total - 2 * pad - gap * (#spec - 1) - fixed
+  local xs, ws, x = {}, {}, pad
+  for i, s in ipairs(spec) do
+    local w = s == "fr" and math.max(0, free / math.max(fr, 1)) or s
+    xs[i], ws[i] = x, w
+    x = x + w + gap
+  end
+  return xs, ws
+end
+
+-- ---------------------------------------------------------------- refresh plumbing
+ns.ui.redraw = ns.ui.redraw or function() end
+-- Model change hooks (ns.feed/outbox/loot/relay .onChange lists) redraw the window and the popup.
+function K.hook()
+  if K.hooked then return end
+  K.hooked = true
+  for _, t in ipairs({ "feed", "outbox", "loot", "relay" }) do
+    local m = ns[t]
+    if m and type(m.onChange) == "table" then
+      m.onChange[#m.onChange + 1] = function() if ns.ui.redraw then ns.ui.redraw() end end
+    end
+  end
+end
+
+-- ---------------------------------------------------------------- shared views of the model
+-- The next n raid nights: { { raid, start, end, event } } (ns.feed.upcoming, else from raids() + nextOccurrence).
+function K.upcoming(n)
+  local u = api("feed", "upcoming", n)
+  if type(u) == "table" then return u end
+  local out = {}
+  for _, r in ipairs(api("feed", "raids") or {}) do
+    local s, e, ev = api("feed", "nextOccurrence", r)
+    if s then out[#out + 1] = { raid = r, start = s, ["end"] = e, event = ev } end
+  end
+  table.sort(out, function(a, b) return a.start < b.start end)
+  while n and #out > n do table.remove(out) end
+  return out
+end
+-- A character's name by GUID: this account's toons, the feed's characters, the roster.
+function K.charName(guid)
+  if not guid then return nil end
+  if guid == UnitGUID("player") then return UnitName("player") end
+  local d = K.db()
+  local t = d and d.toons and d.toons[guid]
+  if t and t.name then return t.name end
+  local c = api("feed", "linkedChar", guid)
+  if c and c.name then return c.name end
+  for _, m in ipairs(api("feed", "myChars") or {}) do if m.guid == guid then return m.name end end
+end
+function K.charClass(guid)
+  if not guid then return nil end
+  if guid == UnitGUID("player") then local _, c = UnitClass("player") return c end
+  local d = K.db()
+  local t = d and d.toons and d.toons[guid]
+  if t and t.class then return t.class end
+  local c = api("feed", "linkedChar", guid)
+  return c and c.class
+end
+-- My state for a raid group: status ("signed" | "pending" | "bench" | "none"), details { spec, guid, ... }.
+function K.signupStatus(group)
+  local s, d = api("signup", "status", group)
+  return s or "none", d or {}
+end
+-- Can this character sign up at all (linked here and the site lists it)? Returns ok, why.
+function K.canSignUp()
+  local list = api("signup", "eligible")
+  if type(list) == "table" then
+    for _, e in ipairs(list) do if e.ok then return true end end
+    return false, (list[1] and list[1].why) or "not-linked"
+  end
+  return K.isLinked(K.linkState(UnitGUID("player"))), "not-linked"
+end
+-- Characters this WoW account has played with the addon (toons), the logged-in one first.
+function K.toons()
+  local d = K.db() or {}
+  local me = UnitGUID("player")
+  local out, seen = {}, {}
+  for guid, t in pairs(d.toons or {}) do out[#out + 1] = { guid = guid, name = t.name, class = t.class, level = t.level, guild = t.guild, t = t.t } seen[guid] = true end
+  if me and not seen[me] then
+    local m = K.me()
+    out[#out + 1] = { guid = me, name = m.name, class = m.class, level = m.level, t = GetServerTime() }
+  end
+  table.sort(out, function(a, b)
+    if (a.guid == me) ~= (b.guid == me) then return a.guid == me end
+    if (a.level or 0) ~= (b.level or 0) then return (a.level or 0) > (b.level or 0) end
+    return (a.name or "") < (b.name or "")
+  end)
+  return out
+end
+function K.guildName()
+  if not (IsInGuild and IsInGuild()) or not GetGuildInfo then return nil end
+  local ok, g = pcall(GetGuildInfo, "player")
+  if ok and type(g) == "string" and g ~= "" then return g end
+end
+-- Status cell for a raid (Home rows, c1 table): a chip, or a Sign up button. o.primary: crimson button.
+function K.raidStatusCell(c, key, x, y, raid, o)
+  o = o or {}
+  local status, d = K.signupStatus(raid.group)
+  local who = K.charName(d.guid)
+  if status == "signed" then
+    return c:chip(key, x, y, "ok", o.short and (who or "Signed up") or ("Signed up" .. (who and (" · " .. who) or "")), { check = true, right = true, mid = o.mid })
+  elseif status == "pending" then
+    return c:chip(key, x, y, "warn", "Pending" .. (who and (" · " .. who) or ""), { right = true, mid = o.mid })
+  elseif status == "bench" then
+    return c:chip(key, x, y, "mute", o.short and "Bench" or "Static roster · on Bench", { right = true, mid = o.mid })
+  end
+  local ok = K.canSignUp()
+  return c:button(key .. "Btn", x, y, "Sign up", { variant = o.primary and "pri" or "default", sm = true, right = true, mid = o.mid,
+    disabled = not ok or raid.mode == "static", onClick = function() if ns.ui.openSignup then ns.ui.openSignup(raid.group) end end })
+end

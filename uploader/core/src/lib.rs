@@ -1,9 +1,11 @@
 //! Uploader core (SPEC §19). Files only: reads `WTF/Account/*/SavedVariables/<addon>.lua` and posts the
 //! signed export strings it finds to the site's `/api/uploader/ingest`. It never reads, writes or talks to
-//! the game process, and it never edits SavedVariables.
+//! the game process, and it never edits SavedVariables. The one file it writes into the game folder is the
+//! site data file `Interface/AddOns/<addon>/Feed.lua` (`feed.rs`, contract/SPEC.md 3.7.5).
 pub mod browser_auth;
 pub mod detect;
 mod envelope;
+pub mod feed;
 pub mod http;
 pub mod launch;
 pub mod log;
@@ -25,16 +27,39 @@ pub use process::{background_command, game_seems_running, is_game_process, CREAT
 pub use ranks::{newest_guild_ranks, parse_guild_block, post_ranks, GuildRanks, RanksMark, RanksOutcome};
 pub use update::{latest_addon, latest_addon_any, latest_app, install_addon, installed_version, addons_dir, download_bytes, download_text, sha256_hex, sums_entry, AddonRelease, UpdateError};
 
-/// Types the site's uploader endpoint accepts.
-pub const TYPES: &[&str] = &["gbank", "recipes", "ranks"];
+/// Types the uploader may post to the site's uploader endpoint (contract/SPEC.md 3.1 and 4.3).
+pub const TYPES: &[&str] = &["gbank", "recipes", "ranks", "signup", "loot", "link"];
+/// The one version of each type in `TYPES` that the site's uploader path reads. `signup` v1 is for the
+/// calendar paste form only and `link` v1 needs the `link-ok` answer pasted back, so neither is posted.
+pub const VERSIONS: &[(&str, &str)] = &[("gbank", "1"), ("recipes", "1"), ("ranks", "1"), ("signup", "2"), ("loot", "1"), ("link", "2")];
 const BATCH: usize = 20;
 
-/// Every `!BF:<type>:v1:` string for an accepted type, in file order, without repeats.
-pub fn extract(text: &str) -> Vec<String> {
-    let re = Regex::new(r"!BF:(gbank|recipes|ranks):v1:[A-Za-z0-9()]+").unwrap();
+/// Whether the uploader posts `!BF:<ty>:v<ver>:` strings.
+pub fn accepted_version(ty: &str, ver: &str) -> bool { VERSIONS.iter().any(|(t, v)| *t == ty && *v == ver) }
+
+/// Every `!BF:` string of an accepted type and version, in file order, without repeats, and how many
+/// `!BF:` strings of another type or version were passed over. Strings can be anywhere in the file:
+/// the outbox (`["signup:2"] = { s = "!BF:..." }`), the relay list (`relay = { { s = "!BF:..." } }`) or
+/// any other field.
+pub fn extract_counted(text: &str) -> (Vec<String>, usize) {
+    let re = Regex::new(r"!BF:([a-z-]+):v([0-9]+):[A-Za-z0-9()]+").unwrap();
     let mut seen = BTreeSet::new();
-    re.find_iter(text).map(|m| m.as_str().to_string()).filter(|s| seen.insert(s.clone())).collect()
+    let mut out = vec![];
+    let mut skipped = 0usize;
+    for c in re.captures_iter(text) {
+        let (Some(all), Some(ty), Some(ver)) = (c.get(0), c.get(1), c.get(2)) else { continue };
+        if !accepted_version(ty.as_str(), ver.as_str()) {
+            skipped += 1;
+            continue;
+        }
+        let s = all.as_str().to_string();
+        if seen.insert(s.clone()) { out.push(s) }
+    }
+    (out, skipped)
 }
+
+/// Every `!BF:` string of an accepted type and version (`VERSIONS`), in file order, without repeats.
+pub fn extract(text: &str) -> Vec<String> { extract_counted(text).0 }
 
 /// SavedVariables files for `addon` under a game folder such as `.../World of Warcraft/_classic_era_`.
 pub fn saved_variables(game_dir: &Path, addon: &str) -> Vec<PathBuf> {
@@ -50,7 +75,7 @@ pub fn saved_variables(game_dir: &Path, addon: &str) -> Vec<PathBuf> {
 
 pub fn digest(s: &str) -> String { Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect() }
 
-/// Hashes of strings already handled (accepted or duplicate), so restarts don't resend them.
+/// Hashes of strings already handled (accepted, duplicate or a final refusal, see `done`), so restarts don't resend them.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -69,16 +94,93 @@ impl State {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+/// One `results[]` item of an ingest answer (SPEC 4.2, contract/SPEC.md 3.1 and 4.3). `reason` comes with a
+/// `signup` refusal, `applied` and `entries` with a `loot` result. Unknown fields are ignored, and a
+/// field of an unexpected shape reads as absent instead of failing the whole answer.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
 pub struct Outcome {
     #[serde(rename = "type")]
     pub ty: Option<String>,
     pub ok: bool,
     pub error: Option<String>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub applied: Option<u64>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<EntryError>>,
     /// The site chose not to use this string and does not want it again (`"not_officer"`: rank names from a
     /// member with no officer character). Done, silent, and not counted as sent (contract/SPEC.md 4.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+}
+
+/// A refused entry of a `loot` list: its `k` (null when the entry had no usable one) and the error code.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct EntryError {
+    #[serde(default)]
+    pub k: Option<String>,
+    #[serde(default)]
+    pub error: String,
+}
+
+/// Read an optional field; a value of another shape (or `null`) is `None`.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
+}
+
+/// Per-string errors the site gives a final answer with (contract/SPEC.md 3.1 and 4.3): the string is marked
+/// handled and never resent. The feed's `receipts` section tells the addon what happened.
+pub const FINAL_ERRORS: &[&str] = &["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited"];
+
+impl Outcome {
+    /// The site took the string (or already had it). A string the site skipped on purpose was not taken.
+    pub fn accepted(&self) -> bool { self.skipped.is_none() && (self.ok || self.error.as_deref() == Some("duplicate")) }
+
+    /// One short line for the window, `<type> <result>`: `signup accepted`,
+    /// `loot accepted 2 (1 entry refused)`, `signup refused level`, `link taken`, `gbank bad_sig`,
+    /// `ranks skipped (not_officer)`.
+    pub fn line(&self) -> String {
+        let ty = self.ty.as_deref().unwrap_or("?");
+        if let Some(code) = &self.skipped {
+            return format!("{ty} skipped ({code})");
+        }
+        if self.ok {
+            let mut out = format!("{ty} accepted");
+            if let Some(n) = self.applied { out.push_str(&format!(" {n}")) }
+            let refused = self.entries.as_ref().map(|e| e.len()).unwrap_or(0);
+            if refused > 0 {
+                out.push_str(&format!(" ({refused} {} refused)", if refused == 1 { "entry" } else { "entries" }));
+            }
+            return out;
+        }
+        let error = self.error.clone().unwrap_or_default();
+        match self.reason.as_deref().filter(|r| is_code(r)) {
+            Some(reason) if error == "refused" => format!("{ty} refused {reason}"),
+            _ => format!("{ty} {error}"),
+        }
+    }
+}
+
+/// A site code such as `level` or `not_allowed`: short, lower case letters and `_`.
+fn is_code(s: &str) -> bool { !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') }
+
+/// A site reason code we are willing to keep and log (`is_code`).
+pub(crate) fn reason_code(s: &str) -> Option<String> { is_code(s).then(|| s.to_string()) }
+
+/// One result as the log shows it: `gbank ok`, `recipes bad_sig`, `ranks skipped (not_officer)`.
+fn outcome_log(o: &Outcome) -> String {
+    let ty = o.ty.as_deref().unwrap_or("?");
+    match &o.skipped {
+        Some(code) => format!("{ty} skipped ({code})"),
+        None if o.ok => format!("{ty} ok"),
+        None => format!("{ty} {}", o.error.as_deref().unwrap_or("refused")),
+    }
 }
 
 #[derive(Debug)]
@@ -105,28 +207,16 @@ impl std::fmt::Display for UploadError {
     }
 }
 
-/// A string is finished when the site accepted it or already had it.
-/// A per-string refusal (including guild-bank permission) stays unfinished and
-/// does not discard the saved token.
-pub fn done(o: &Outcome) -> bool { o.ok || o.error.as_deref() == Some("duplicate") || o.skipped.is_some() }
+/// A string is finished when the site accepted it, already had it, gave a final answer
+/// (`FINAL_ERRORS`: refused, superseded, no_event, taken, rate_limited), or skipped it on purpose.
+/// Any other per-string refusal (including guild-bank permission) stays unfinished, is resent on the
+/// next pass, and does not discard the saved token.
+pub fn done(o: &Outcome) -> bool {
+    o.ok || o.skipped.is_some() || o.error.as_deref().map(|e| FINAL_ERRORS.contains(&e)).unwrap_or(false)
+}
 
 /// The site skipped this string on purpose: done, but neither sent nor refused, and never shown.
 pub fn skipped(o: &Outcome) -> bool { o.skipped.is_some() }
-
-/// A site reason code we are willing to keep and log: short, lower case letters and `_` only.
-pub(crate) fn reason_code(s: &str) -> Option<String> {
-    (!s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).then(|| s.to_string())
-}
-
-/// One result as the log shows it: `gbank ok`, `recipes bad_sig`, `ranks skipped (not_officer)`.
-fn outcome_log(o: &Outcome) -> String {
-    let ty = o.ty.as_deref().unwrap_or("?");
-    match &o.skipped {
-        Some(code) => format!("{ty} skipped ({code})"),
-        None if o.ok => format!("{ty} ok"),
-        None => format!("{ty} {}", o.error.as_deref().unwrap_or("refused")),
-    }
-}
 
 /// Only a no-longer-member `401 {"error":"bad_token"}` drops the saved token.
 pub fn drops_saved_token(err: &UploadError) -> bool {
@@ -158,6 +248,14 @@ pub fn interpret_ingest(status: u16, body: &str) -> Result<Vec<Outcome>, UploadE
 fn redact_outcome(mut o: Outcome) -> Outcome {
     if let Some(error) = o.error.take() {
         o.error = Some(redact_uploader_token(&error));
+    }
+    if let Some(reason) = o.reason.take() {
+        o.reason = Some(redact_uploader_token(&reason));
+    }
+    if let Some(entries) = o.entries.as_mut() {
+        for e in entries.iter_mut() {
+            e.error = redact_uploader_token(&e.error);
+        }
     }
     // A `skipped` that isn't a plain reason code still means "skipped"; only the text is replaced.
     if let Some(code) = o.skipped.take() {
@@ -255,8 +353,20 @@ pub fn run_all(files: &[PathBuf], site: &str, token: &str, state_path: &Path, ra
 
 fn run_strings(files: &[PathBuf], site: &str, token: &str, state_path: &Path) -> Result<Report, UploadError> {
     let mut state = State::load(state_path);
-    let mut all = vec![];
-    for f in files { if let Ok(t) = fs::read_to_string(f) { all.extend(extract(&t)) } }
+    let mut all: Vec<String> = vec![];
+    let mut seen = BTreeSet::new();
+    let mut skipped = 0usize;
+    for f in files {
+        if let Ok(t) = fs::read_to_string(f) {
+            let (strings, other) = extract_counted(&t);
+            skipped += other;
+            all.extend(strings.into_iter().filter(|s| seen.insert(s.clone())));
+        }
+    }
+    if skipped > 0 {
+        // SPEC gap 6: say so instead of skipping in silence. Not an error: the site doesn't take them here.
+        log::info("upload", &format!("skipped {skipped} string(s) of a type or version the uploader doesn't send"));
+    }
     let found = all.len();
     let todo: Vec<String> = all.into_iter().filter(|s| !state.sent.contains(&digest(s))).collect();
     let mut results = vec![];
@@ -287,6 +397,120 @@ mod tests {
         assert!(done(&Outcome { ty: None, ok: false, error: Some("duplicate".into()), ..Default::default() }));
         assert!(!done(&Outcome { ty: None, ok: false, error: Some("bad_sig".into()), ..Default::default() }));
     }
+
+    #[test]
+    fn extracts_the_versions_the_site_takes_from_outbox_and_relay() {
+        // Shape of a SavedVariables file with an outbox keyed `type:version` and the relay list.
+        let sv = concat!(
+            "ExampleDB = {\n",
+            "\t[\"outbox\"] = {\n",
+            "\t\t[\"signup:2\"] = { [\"type\"] = \"signup\", [\"s\"] = \"!BF:signup:v2:Sg2\", [\"state\"] = \"Pending\" },\n",
+            "\t\t[\"link\"] = { [\"type\"] = \"link\", [\"s\"] = \"!BF:link:v1:Lk1\" },\n",
+            "\t\t[\"link:2\"] = { [\"type\"] = \"link\", [\"s\"] = \"!BF:link:v2:Lk2\" },\n",
+            "\t\t[\"loot\"] = { [\"type\"] = \"loot\", [\"s\"] = \"!BF:loot:v1:Lt1\" },\n",
+            "\t},\n",
+            "\t[\"relay\"] = {\n",
+            "\t\t{ [\"s\"] = \"!BF:signup:v1:Old1\", [\"from\"] = \"Testchar\" }, -- [1]\n",
+            "\t\t{ [\"s\"] = \"!BF:loot:v1:Rl9\" }, -- [2]\n",
+            "\t\t{ [\"s\"] = \"!BF:signup:v2:Sg2\" }, -- [3]\n",
+            "\t\t{ [\"s\"] = \"!BF:signup:v20:Big\" }, -- [4]\n",
+            "\t\t{ [\"s\"] = \"!BF:link-ok:v1:Ok1\" }, -- [5]\n",
+            "\t},\n",
+            "}\n",
+        );
+        let (got, skipped) = extract_counted(sv);
+        assert_eq!(got, vec!["!BF:signup:v2:Sg2", "!BF:link:v2:Lk2", "!BF:loot:v1:Lt1", "!BF:loot:v1:Rl9"]);
+        // link v1, signup v1, signup v20 and link-ok are passed over (and counted), never posted.
+        assert_eq!(skipped, 4);
+        assert_eq!(extract(sv), got);
+        for (ty, ver) in VERSIONS {
+            assert!(TYPES.contains(ty), "{ty} is in TYPES");
+            assert!(accepted_version(ty, ver));
+        }
+        assert!(!accepted_version("signup", "1") && !accepted_version("link", "1") && !accepted_version("gbank", "2"));
+        assert!(!accepted_version("loot", "01"));
+    }
+
+    #[test]
+    fn final_site_answers_are_done_and_others_are_resent() {
+        let o = |e: &str| Outcome { ty: Some("signup".into()), ok: false, error: Some(e.into()), ..Default::default() };
+        for e in ["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited"] {
+            assert!(done(&o(e)), "{e} is final");
+        }
+        for e in ["forbidden", "bad_sig", "stale", "not_linked", "not_allowed", "bad_envelope", "unsupported_version"] {
+            assert!(!done(&o(e)), "{e} is resent");
+        }
+        assert!(o("duplicate").accepted());
+        assert!(!o("refused").accepted());
+        assert!(done(&Outcome { ok: true, ..Default::default() }));
+    }
+
+    #[test]
+    fn new_result_fields_are_read_and_unknown_or_odd_fields_ignored() {
+        let body = r#"{"results":[
+            {"type":"signup","ok":false,"error":"refused","reason":"level","extra":1},
+            {"type":"loot","ok":true,"applied":2,"entries":[{"k":"fedcba9876543210","error":"superseded"},{"k":null,"error":"bad_entry"}]},
+            {"type":"link","ok":false,"error":"taken"},
+            {"type":"loot","ok":true,"applied":"two","entries":{"k":"x"}},
+            {"type":"signup","ok":false,"error":"refused","reason":"Not A Code"},
+            {"type":"signup","ok":false,"error":"refused","reason":null}
+        ]}"#;
+        let r = interpret_ingest(200, body).unwrap();
+        assert_eq!(r.len(), 6);
+        assert_eq!(r[0].reason.as_deref(), Some("level"));
+        assert_eq!(r[1].applied, Some(2));
+        assert_eq!(r[1].entries.as_ref().unwrap(), &vec![
+            EntryError { k: Some("fedcba9876543210".into()), error: "superseded".into() },
+            EntryError { k: None, error: "bad_entry".into() },
+        ]);
+        assert_eq!((r[3].applied, r[3].entries.is_none()), (None, true), "odd shapes read as absent");
+        let lines: Vec<String> = r.iter().map(Outcome::line).collect();
+        assert_eq!(lines, vec![
+            "signup refused level",
+            "loot accepted 2 (2 entries refused)",
+            "link taken",
+            "loot accepted",
+            "signup refused",
+            "signup refused",
+        ]);
+        let one = Outcome { ty: Some("loot".into()), ok: true, applied: Some(0), entries: Some(vec![EntryError { k: None, error: "bad_entry".into() }]), ..Default::default() };
+        assert_eq!(one.line(), "loot accepted 0 (1 entry refused)");
+        assert_eq!(Outcome { ty: Some("gbank".into()), ok: false, error: Some("bad_sig".into()), ..Default::default() }.line(), "gbank bad_sig");
+        assert_eq!(Outcome { ty: None, ok: true, ..Default::default() }.line(), "? accepted");
+        // Old answers (no new fields) still read.
+        let old = interpret_ingest(200, r#"{"results":[{"type":"gbank","ok":true}]}"#).unwrap();
+        assert_eq!(old[0], Outcome { ty: Some("gbank".into()), ok: true, ..Default::default() });
+    }
+
+    #[test]
+    fn a_refused_signup_is_not_resent_and_a_forbidden_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let sv = dir.path().join("WTF").join("Account").join("A").join("SavedVariables");
+        fs::create_dir_all(&sv).unwrap();
+        fs::write(sv.join("Example.lua"), "ExampleDB = { outbox = { [\"signup:2\"] = { s = \"!BF:signup:v2:Aa1\" }, [\"loot\"] = { s = \"!BF:loot:v1:Bb2\" } } }\n").unwrap();
+        // A second account relays the same signup string: sent once.
+        let sv2 = dir.path().join("WTF").join("Account").join("B").join("SavedVariables");
+        fs::create_dir_all(&sv2).unwrap();
+        fs::write(sv2.join("Example.lua"), "ExampleDB = { relay = { { s = \"!BF:signup:v2:Aa1\" } } }\n").unwrap();
+        let files = saved_variables(dir.path(), "Example");
+        let state = dir.path().join("state.json");
+        let (site, seen) = serve(vec![
+            (200, r#"{"results":[{"type":"signup","ok":false,"error":"refused","reason":"level"},{"type":"loot","ok":false,"error":"forbidden"}]}"#),
+            (200, r#"{"results":[{"type":"loot","ok":false,"error":"duplicate"}]}"#),
+        ]);
+        let r = run(&files, &site, "upl_test", &state).unwrap();
+        assert_eq!((r.found, r.sent), (2, 2));
+        assert_eq!(r.results.iter().map(|(_, o)| o.line()).collect::<Vec<_>>(), vec!["signup refused level", "loot forbidden"]);
+        let again = run(&files, &site, "upl_test", &state).unwrap();
+        assert_eq!(again.sent, 1, "only the forbidden loot list is sent again");
+        assert_eq!(again.results[0].0, "!BF:loot:v1:Bb2");
+        let reqs = seen.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2);
+        let body: serde_json::Value = serde_json::from_str(&reqs[0][reqs[0].find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(body, serde_json::json!({ "strings": ["!BF:signup:v2:Aa1", "!BF:loot:v1:Bb2"] }));
+        let third = run(&files, &site, "upl_test", &state).unwrap();
+        assert_eq!(third.sent, 0, "duplicate is done too");
+    }
     #[test]
     fn r1_a_skipped_ingest_result_is_done_silent_and_not_sent() {
         let body = r#"{"results":[{"type":"ranks","ok":true,"skipped":"not_officer"},{"type":"gbank","ok":true},{"type":"recipes","ok":false,"error":"bad_sig"}]}"#;
@@ -298,6 +522,7 @@ mod tests {
         assert!(!done(&out[2]) && !skipped(&out[2]));
         assert_eq!(outcome_log(&out[0]), "ranks skipped (not_officer)");
         assert_eq!(outcome_log(&out[1]), "gbank ok");
+        assert!(!out[0].accepted() && out[1].accepted(), "a skipped string is not counted as sent");
         // Only short [a-z_] codes are kept; anything else is still a skip, with neutral text.
         let odd = interpret_ingest(200, r#"{"results":[{"type":"ranks","ok":true,"skipped":"upl_secret Not Officer"}]}"#).unwrap();
         assert_eq!(odd[0].skipped.as_deref(), Some("other"));
@@ -360,7 +585,7 @@ mod tests {
         assert!(shown.contains("upl_…"));
     }
     /// Answers each request with the next (status, body) and records request lines and bodies.
-    fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    pub(crate) fn serve(answers: Vec<(u16, &'static str)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let site = format!("http://{}", l.local_addr().unwrap());

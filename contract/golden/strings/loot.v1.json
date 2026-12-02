@@ -1,0 +1,54 @@
+{
+  "addon": "0.3.0",
+  "char": {
+    "guid": "Player-1234-0ABCDEF1",
+    "name": "Testchar",
+    "realm": "Example"
+  },
+  "id": "fedcba9876543210fedcba9876543210",
+  "p": {
+    "event": "cgoldenevent0000000000000",
+    "group": 2,
+    "items": [
+      {
+        "at": 1764543600,
+        "boss": "Ragnaros",
+        "ed": 1764543600,
+        "enc": 672,
+        "item": 17204,
+        "k": "0123456789abcdef",
+        "method": "MS",
+        "name": "Eye of Sulfuras",
+        "note": "Council vote",
+        "winner": "Player-1234-0ABCDEF2",
+        "wname": "Testwin"
+      },
+      {
+        "at": 1764543700,
+        "boss": "Ragnaros",
+        "ed": 1764545400,
+        "enc": 672,
+        "item": 16922,
+        "k": "89abcdef01234567",
+        "method": "TIER",
+        "name": "Leggings of Transcendence",
+        "was": "Player-1234-0ABCDEF3",
+        "winner": "Player-1234-0ABCDEF1"
+      },
+      {
+        "at": 1764540000,
+        "boss": "Golemagg the Incinerator",
+        "ed": 1764546300,
+        "enc": 670,
+        "gone": true,
+        "item": 17203,
+        "k": "fedcba9876543210",
+        "method": "BANK",
+        "winner": "Player-1234-0ABCDEF3"
+      }
+    ],
+    "ml": "Player-1234-0ABCDEF1"
+  },
+  "sig": "3e045292a2f2ab11f67d447814a1c539d6fcadc4abf7144bd5c022e07e7dcb8d",
+  "t": 1764547200
+}

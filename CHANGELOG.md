@@ -3,6 +3,55 @@
 The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
 source carries it. Pushing the tag publishes the release.
 
+## Unreleased
+- A window (`<cmd>` with no argument): Home, Characters, Raids & Signups, Loot, Sync and Settings, built from the approved
+  mockups (flat dark, gold edges, crimson buttons, the client's own fonts). Drag the grip in its bottom-right corner to
+  scale it (60% to 140%, kept for the whole WoW account).
+- Raid sign-ups in game: sign up, edit or withdraw for a site raid with a character linked on this account, its spec
+  (the active talent tree preselected; the raid role follows from the spec) and an optional note only officers see. Each one is a signed
+  `signup` v2 string the uploader posts (`contract/SPEC.md` §3.5).
+- Loot tracker: records who got what in a raid (loot window, "receives loot" chat lines, `/roll` results (/roll 100
+  main spec, /roll 99 off spec), the boss from the encounter), lets the master looter, raid leader or an officer fix rows
+  and send the night's list as one signed `loot` v1 string, and docks Roll / Give / Bank / DE buttons to the master
+  looter's loot window. A one-line loot toast is on for senders and off by default for everyone else (§3.6).
+- Site data in game: the uploader writes the site feed to `Feed.lua` in the addon folder; the addon checks every
+  section's Ed25519 signature with the site key from the build config before using it, and keeps what it checked
+  (§3.7). Guildmates without the uploader get the guild-wide sections from one who runs it, and hand their sign-ups and
+  loot lists to that guildmate's uploader (the relay), over addon messages within the client's limits. Personal
+  sections and notes are never relayed.
+- Linking: the link string also goes to the outbox, so the uploader on this PC posts it; pasting on the site still works.
+  The window has a paste-the-code flow.
+- Site strings pasted with `<cmd> import` (`link-ok`, `signups`) are accepted only with the site's signature (plan A9).
+  A build without the site key (`ADDON_SITE_PUBKEY`) refuses them and says so.
+- Outbox states for sign-ups, loot lists and links: Pending, Relayed, Sent, Accepted, Refused (with the site's reason),
+  Conflict (the site has a newer change: keep the site's or send yours again) and Expired.
+- Owner review, round 3:
+  - Settings: the roll convention and window scale rows are gone. Loot keeps /roll 100 = main spec and /roll 99 = off
+    spec; the window scales by its resize grip, saved once for the WoW account (an old Settings scale carries over).
+  - Sync: sign-ups and loot lists that find no guildmate with the uploader stay queued and are retried when one comes
+    online and on a backing-off timer, one transfer at a time, marked Relayed only on that guildmate's answer. The
+    Outbox says "Waiting for uploader" with when it retries; the Log tab lists every try.
+  - Raid roster: no Read-only banner; your own character has a gold name, a gold tint and a You chip.
+  - Sign-up: a close X, Cancel and Esc close the dialog; no role choice (the role comes from the spec; the sign-up string
+    is unchanged).
+  - Linking: the button says "Link character"; "Open link page" shows the site's `/settings/link` address to copy
+    (build config `ADDON_SITE_URL`, else the origin of the icon URL; without either, the path alone). The linked page has
+    no Done button.
+  - Home: the first run has "Link this character" as its main button, beside what linking does, and an overview of linked
+    characters, the next raid night and sync. The linked Home shows "This WoW account: N characters" and scrolls
+    through up to 50 or more.
+  - Saved data stays account-wide; outbox entries, relayed strings, characters and loot recordings name the character's
+    GUID and the WoW account (a random id), so several accounts' files merge without doubt.
+- Owner review, round 4:
+  - The window and its dialogs have no bottom Close button. The X at the top and Esc still close them (a dialog first,
+    then the window).
+  - First-run Home shows a "Get the uploader" button when the build has a site address (`ADDON_SITE_URL`, else the
+    origin of an https `ADDON_ICON`). It shows that address to copy. Without an address the button is hidden. The
+    release workflow passes the `ADDON_SITE_URL` repo variable, like `ADDON_ICON`.
+- Uploader: posts `signup` v2, `loot` v1 and `link` v2 strings (its own and relayed ones), reads the new result fields
+  and treats the new final answers as handled, fetches the feed after each upload and every 15 minutes, writes
+  `Feed.lua`, and keeps `Feed.lua` through addon updates. Its window says it writes that file.
+
 ## 0.2.4 (Nov 30, 2026)
 - No changes to the addon itself since 0.2.3. This is the first release also published to CurseForge, uploaded by the
   release workflow's new curseforge job.

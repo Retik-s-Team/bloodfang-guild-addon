@@ -1,8 +1,12 @@
 # Desktop uploader
 
 Tray/menu-bar app that watches the addon’s SavedVariables and uploads new export
-strings to the site. Also installs addon updates from GitHub releases after
-verifying `SHA256SUMS`. Files only — it never reads or writes the game process.
+strings to the site (it never edits SavedVariables). After each upload pass, and at
+most every 15 minutes otherwise, it fetches the site feed and writes it to the
+addon’s data file `Interface/AddOns/<addon>/Feed.lua` (only when the addon is
+installed); the addon reads it at login and `/reload`. Also installs addon updates
+from GitHub releases after verifying `SHA256SUMS`; an update never replaces
+`Feed.lua`. Files only — it never reads or writes the game process.
 
 Build-time non-secret defaults:
 

@@ -269,7 +269,7 @@ impl Retry {
 
 /// A file another program holds open: Windows sharing or lock violation, or access denied while
 /// the file is in use. These are worth retrying; anything else fails at once.
-fn is_lock_error(e: &std::io::Error) -> bool {
+pub(crate) fn is_lock_error(e: &std::io::Error) -> bool {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
         return true;
     }
@@ -329,6 +329,16 @@ fn list_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// `Feed.lua` at the root of the addon folder is the site data file the uploader writes
+/// (`feed.rs`, mockup risk R4). An update never writes over it, even when a zip ships one.
+fn is_feed_file(rel_path: &Path) -> bool {
+    let mut parts = rel_path.components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(name)), None) => name.to_string_lossy().eq_ignore_ascii_case(crate::feed::FEED_FILE),
+        _ => false,
+    }
+}
+
 /// Install order: every other file first, `.toc` files last, so the game never sees a new `.toc`
 /// that points at files not written yet.
 fn install_order(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -346,6 +356,8 @@ fn install_order(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
 ///   version no longer ships are left in place (the `.toc` no longer loads them).
 /// - A file that stays locked after the retries rolls back every file already replaced and
 ///   returns `UpdateError::Locked`.
+/// - `Feed.lua` at the addon folder's root (the uploader's site data file) is never written or
+///   removed, even when the zip has one.
 fn install_zip_with(zip_bytes: &[u8], rel: &AddonRelease, game_dir: &Path, addon_name: &str, retry: &Retry, rename: RenameFn) -> Result<String, UpdateError> {
     let addons = addons_dir(game_dir);
     let interface = addons.parent().map(Path::to_path_buf).unwrap_or_else(|| game_dir.to_path_buf());
@@ -373,7 +385,8 @@ fn install_zip_with(zip_bytes: &[u8], rel: &AddonRelease, game_dir: &Path, addon
             .filter(|p| p.is_dir())
             .ok_or_else(|| UpdateError::Zip("zip has no addon folder".into()))?
     };
-    let files = list_files(&from).map_err(|e| UpdateError::Zip(format!("couldn't read the unpacked addon: {e}")))?;
+    let mut files = list_files(&from).map_err(|e| UpdateError::Zip(format!("couldn't read the unpacked addon: {e}")))?;
+    files.retain(|p| !is_feed_file(p));
     if files.is_empty() {
         return Err(UpdateError::Zip("zip has no addon files".into()));
     }
@@ -789,6 +802,42 @@ mod tests {
         // And a clean first install works with the real rename.
         assert_eq!(install_zip_bytes(&new_zip(), &rel_021(), game.path(), "Example").unwrap(), "0.2.1");
         only_example_left(game.path());
+    }
+
+    // Mockup risk R4: the addon update keeps the uploader's Feed.lua.
+    #[test]
+    fn an_addon_update_keeps_feed_lua_with_or_without_one_in_the_zip() {
+        let fast = Retry { attempts: 3, base_ms: 1 };
+        let plain = |from: &Path, to: &Path| fs::rename(from, to);
+        for with_entry in [false, true] {
+            let game = tempfile::tempdir().unwrap();
+            let dest = old_addon(game.path());
+            fs::write(dest.join("Feed.lua"), "-- site data\n").unwrap();
+            let zip = if with_entry {
+                zip_of(&[
+                    ("Example/Example.toc", "## Version: 0.2.1\nCore.lua\nFeed.lua\n"),
+                    ("Example/Core.lua", "new core"),
+                    ("Example/Feed.lua", "-- shipped by mistake\n"),
+                    ("Example/libs/Feed.lua", "a lib file of that name is installed"),
+                ])
+            } else {
+                new_zip()
+            };
+            assert_eq!(install_zip_with(&zip, &rel_021(), game.path(), "Example", &fast, &plain).unwrap(), "0.2.1");
+            assert_eq!(fs::read_to_string(dest.join("Feed.lua")).unwrap(), "-- site data\n", "with_entry {with_entry}");
+            assert_eq!(fs::read_to_string(dest.join("Core.lua")).unwrap(), "new core");
+            if with_entry {
+                assert_eq!(fs::read_to_string(dest.join("libs").join("Feed.lua")).unwrap(), "a lib file of that name is installed");
+            }
+            only_example_left(game.path());
+            no_tmp_files(&dest);
+        }
+        // A first install never creates Feed.lua from the zip either.
+        let game = tempfile::tempdir().unwrap();
+        let zip = zip_of(&[("Example/Example.toc", "## Version: 0.2.1\n"), ("Example/Feed.lua", "-- shipped\n")]);
+        assert_eq!(install_zip_with(&zip, &rel_021(), game.path(), "Example", &fast, &plain).unwrap(), "0.2.1");
+        assert!(!addons_dir(game.path()).join("Example").join("Feed.lua").exists());
+        assert!(is_feed_file(Path::new("feed.lua")) && !is_feed_file(Path::new("libs/Feed.lua")) && !is_feed_file(Path::new("Feed.lua.bak")));
     }
 
     #[test]

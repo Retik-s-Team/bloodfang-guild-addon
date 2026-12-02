@@ -2,9 +2,10 @@
 //! Requests are generated from the code that sends them and must match the committed files byte for byte;
 //! `WRITE_GOLDEN=1 cargo test -p guild-uploader-core golden` writes them (for a NEW case only, SPEC 5.2).
 //! Responses are written by hand from SPEC 4.2; this test proves the uploader reads each one as the SPEC says.
+use crate::feed::{feed_lua, feed_path, interpret_feed, parse_feed, Feed, FeedOutcome};
 use crate::ranks::{interpret_ranks, ranks_body, GuildRanks, RanksOutcome, NEEDS_OFFICER};
 use crate::report::{log_outcome, LogReport, SendOutcome};
-use crate::{ingest_body, interpret_ingest, UploadError};
+use crate::{done, ingest_body, interpret_ingest, EntryError, Outcome, UploadError};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -41,7 +42,30 @@ fn requests() -> Vec<(String, String)> {
     for case in ["ok", "not-published"] {
         out.push((format!("addon-latest/{case}.request.json"), request("GET", "/api/addon/latest", false, Value::Null)));
     }
+    // Addon sync (contract/SPEC.md 3.1 and 4.3): signup v2, loot v1 and link v2 in one ingest request.
+    let sync = vec![string("signup.v2.set.txt"), string("loot.v1.txt"), string("link.v2.txt")];
+    let sync = request("POST", "/api/uploader/ingest", true, ingest_body(&sync));
+    for case in ["sync-results", "sync-final-results"] {
+        out.push((format!("ingest/{case}.request.json"), sync.clone()));
+    }
+    // Feed (SPEC 3.7.1): the first call holds nothing; the next lists what the `ok` answer gave.
+    for case in ["ok", "bad-token", "rate-limited", "not-configured"] {
+        out.push((format!("feed/{case}.request.json"), request("GET", &feed_path(""), true, Value::Null)));
+    }
+    out.push(("feed/same.request.json".into(), request("GET", &feed_path(&ok_feed().have()), true, Value::Null)));
     out
+}
+
+/// The feed the `feed/ok` answer gives (read as the uploader reads it).
+fn ok_feed() -> Feed {
+    let (s, b) = response("feed/ok.response.json");
+    match interpret_feed(s, &b, None) {
+        FeedOutcome::Fetched(p) => {
+            assert!(p.dropped.is_empty(), "feed/ok drops nothing: {:?}", p.dropped);
+            p.feed
+        }
+        other => panic!("feed/ok: {other:?}"),
+    }
 }
 
 #[test]
@@ -91,6 +115,78 @@ fn golden_ingest_responses_read_as_the_spec_says() {
     assert!(matches!(interpret_ingest(s, &b), Err(UploadError::Http(413, _))));
     let (s, b) = response("ingest/bad-request.response.json");
     assert!(matches!(interpret_ingest(s, &b), Err(UploadError::Http(400, _))));
+}
+
+/// contract/SPEC.md 3.1 and 4.3: `reason`, `applied`, `entries`, and the final per-string codes.
+#[test]
+fn golden_sync_ingest_responses_read_as_the_contract_says() {
+    let (s, b) = response("ingest/sync-results.response.json");
+    let r = interpret_ingest(s, &b).unwrap();
+    assert_eq!(r.len(), 3);
+    assert_eq!(r[0], Outcome { ty: Some("signup".into()), ok: false, error: Some("refused".into()), reason: Some("level".into()), ..Default::default() });
+    assert_eq!(r[1], Outcome {
+        ty: Some("loot".into()),
+        ok: true,
+        applied: Some(2),
+        entries: Some(vec![EntryError { k: Some("fedcba9876543210".into()), error: "superseded".into() }]),
+        ..Default::default()
+    });
+    assert_eq!(r[2], Outcome { ty: Some("link".into()), ok: false, error: Some("taken".into()), ..Default::default() });
+    assert!(r.iter().all(done), "refused, an ok loot list and taken are all final");
+    let lines: Vec<String> = r.iter().map(Outcome::line).collect();
+    assert_eq!(lines, vec!["signup refused level", "loot accepted 2 (1 entry refused)", "link taken"]);
+
+    let (s, b) = response("ingest/sync-final-results.response.json");
+    let r = interpret_ingest(s, &b).unwrap();
+    let got: Vec<_> = r.iter().map(|o| (o.ty.clone().unwrap_or_default(), o.error.clone().unwrap_or_default(), done(o))).collect();
+    assert_eq!(got, vec![
+        ("signup".to_string(), "superseded".to_string(), true),
+        ("loot".to_string(), "no_event".to_string(), true),
+        ("link".to_string(), "rate_limited".to_string(), true),
+    ]);
+}
+
+#[test]
+fn golden_feed_responses_read_as_the_contract_says() {
+    let ok = ok_feed();
+    assert_eq!(ok.sections.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["raids", "me"]);
+    // `same` sections come from the feed kept after `ok`.
+    let (s, b) = response("feed/same.response.json");
+    match interpret_feed(s, &b, Some(&ok)) {
+        FeedOutcome::Fetched(p) => {
+            assert_eq!(p.feed.sections, ok.sections);
+            assert_eq!((p.same, p.dropped.len()), (2, 0));
+        }
+        other => panic!("feed/same: {other:?}"),
+    }
+    // Without a kept feed the `same` sections are dropped (and not listed in `have` next time).
+    match interpret_feed(s, &b, None) {
+        FeedOutcome::Fetched(p) => assert!(p.feed.sections.is_empty() && p.dropped == ["raids", "me"]),
+        other => panic!("feed/same without a kept feed: {other:?}"),
+    }
+    let read = |c: &str| { let (s, b) = response(&format!("feed/{c}.response.json")); interpret_feed(s, &b, None) };
+    assert_eq!(read("bad-token"), FeedOutcome::BadToken);
+    assert_eq!(read("rate-limited"), FeedOutcome::RateLimited);
+    assert_eq!(read("not-configured"), FeedOutcome::NotConfigured);
+}
+
+/// The site's feed golden (`contract/golden/feed`): the uploader keeps every section and writes
+/// exactly `feed.v1.lua` (fetched 1764547200, addon "Guildaddon"; `tests/golden.py` `feed_lua`).
+#[test]
+fn golden_feed_writes_feed_lua_byte_for_byte() {
+    let read = |name: &str| {
+        let p = root().join("feed").join(name);
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    };
+    let parsed = parse_feed(&read("feed.v1.json"), None).unwrap();
+    assert!(parsed.dropped.is_empty(), "{:?}", parsed.dropped);
+    assert_eq!(parsed.feed.sections.len(), 8);
+    assert_eq!(feed_lua(&parsed.feed, 1764547200, "Guildaddon"), read("feed.v1.lua"));
+    // The uploader does not check signatures (the addon does, SPEC 3.7.3), so the bad-sig copy is
+    // written as it came; the addon drops its `raids` section.
+    let bad = parse_feed(&read("feed.v1.bad-sig.json"), None).unwrap();
+    assert_eq!(bad.feed.sections.len(), 8);
+    assert_ne!(bad.feed.sections[0].sig, parsed.feed.sections[0].sig);
 }
 
 #[test]

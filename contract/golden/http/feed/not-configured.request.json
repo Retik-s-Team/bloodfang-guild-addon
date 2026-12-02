@@ -1,0 +1,5 @@
+{
+  "auth": "Bearer <uploader token>",
+  "method": "GET",
+  "path": "/api/uploader/feed"
+}

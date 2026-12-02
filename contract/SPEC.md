@@ -1,7 +1,8 @@
 # Wire-format contract: addon, uploader, site
 
-Status: describes the code as it is today. It is not a redesign. Exception: `link` v2 (section 3.3) is produced by the
-addon in this repo; the site accepts it only after its own follow-up change (section 3.3.7).
+Status: describes the code as it is today. It is not a redesign. Addon sync (plan A14, 2026-12-01): `signup` v2, `loot` v1,
+`link` v2 by the uploader and the site feed (3.3.9-3.7) come from the site's addon sync contract v1 (site plan P6.3), which
+the site built first and which this file now holds; the site side is live.
 This file replaces `export-format.md`, which many files cite but which never existed (see Gap 1).
 
 Path notation:
@@ -17,8 +18,8 @@ Three parts:
 
 | Part | Code | Role |
 |---|---|---|
-| Addon (Lua, in game) | `addon/*.lua` | Captures data, signs `!BF:` export strings, keeps them in SavedVariables (`<Addon>DB.outbox`). Imports site strings by paste. |
-| Uploader (Rust core + Tauri app) | `uploader/core/src/`, `uploader/app/` | Reads SavedVariables files, posts export strings and rank names to the site. Signs in with OAuth. Checks for addon/app updates. |
+| Addon (Lua, in game) | `addon/*.lua` | Captures data, signs `!BF:` export strings (gbank, recipes, ranks, raid sign-ups, loot lists, links), keeps them in SavedVariables (`<Addon>DB.outbox`). Imports site strings by paste (Ed25519-checked). Reads the site feed from `Feed.lua` and relays guild sections and outgoing strings between guildmates in game. |
+| Uploader (Rust core + Tauri app) | `uploader/core/src/`, `uploader/app/` | Reads SavedVariables files, posts export strings (also those guildmates relayed) and rank names to the site. Fetches the site feed and writes `Feed.lua` into the addon folder. Signs in with OAuth. Checks for addon/app updates. |
 | Site (Next.js) | `site:src/lib/`, `site:src/app/api/` | Verifies strings, stores data. Issues per-character secrets and signed import strings. Publishes latest-release info. |
 
 ```
@@ -27,6 +28,8 @@ Three parts:
  | addon                     |     | uploader                |     | https://guild.example       |
  |  capture -> sign (HMAC)   |     |  read SavedVariables    |     |                             |
  |  outbox in SavedVariables |---->|  extract !BF: strings   |---->| POST /api/uploader/ingest   |
+ |  Feed.lua (site feed)     |<----|  write Feed.lua         |<----| GET  /api/uploader/feed     |
+ |  guild relay (in game)    |     |                         |     |   (Ed25519 per section)     |
  |                           |     |  read guild rank block  |---->| POST /api/uploader/ranks    |
  |                           |     |  error reports          |---->| POST /api/uploader/logs     |
  |                           |     |  OAuth loopback sign-in |<--->| /api/uploader/oauth/*       |
@@ -39,11 +42,11 @@ Three parts:
 ```
 
 Paths into the site:
-- Uploader: `gbank`, `recipes`, `ranks` strings via `/api/uploader/ingest` (`uploader/core/src/lib.rs:29`, `site:src/app/api/uploader/ingest/route.ts:13`).
+- Uploader: `gbank`, `recipes`, `ranks`, `signup` v2, `loot` v1 and `link` v2 strings via `/api/uploader/ingest` (`uploader/core/src/lib.rs` `TYPES`, `site:src/app/api/uploader/ingest/route.ts`); the feed via `GET /api/uploader/feed` (3.7).
 - Paste forms: `link` (`site:src/app/settings/link/actions.ts:51`), `gbank` (`site:src/app/bank/actions.ts:77`), `signup`, `attendance`, `kills` (`site:src/app/calendar/actions.ts:36,164-165`).
 - Site to addon: `link-ok` (`site:src/app/settings/link/actions.ts:90`, link v1 only; link v2 has no import, section 3.3) and `signups` (`site:src/app/calendar/[id]/page.tsx:59`), pasted with `/cmd import` (`addon/Core.lua:136-150`).
 
-In-game addon messages are not sent to the site. Prefix: addon folder name, upper case, 16 chars max (`addon/Core.lua:5`). Messages: `VER:<x.y.z>` (`addon/Comms.lua:24`), `VREQ` (`addon/Comms.lua:54,68`), `LOC:<zone>:<subzone>:<x>:<y>` with x and y in 0..1000 (`addon/Comms.lua:46`).
+In-game addon messages are not sent to the site. Prefix: addon folder name, upper case, 16 chars max (`addon/Core.lua:5`). Messages: `VER:<x.y.z>` (`addon/Comms.lua:24`), `VREQ` (`addon/Comms.lua:54,68`), `LOC:<zone>:<subzone>:<x>:<y>` with x and y in 0..1000 (`addon/Comms.lua:46`), and the guild relay's `HI`, `WHO`, `REQ`, `D`, `O`, `OK` (3.7.6).
 
 ---
 
@@ -101,7 +104,8 @@ Two schemes. Neither covers the `!BF:` prefix; both cover only JSON.
 | Addon to site (all types except `link`) | HMAC-SHA256 | per-character 32-byte secret. Issued at link time, sent to the addon as 64 hex in `link-ok`, stored as `chars[guid].secret` (`addon/Core.lua:144`). Site stores it AES-256-GCM sealed (`site:src/lib/addon-codec.ts:105-122`). | UTF-8 canonical JSON of the envelope without `sig` (`addon/Codec.lua:174`) | `sig` at top level of the envelope | site: `site:src/lib/ingest.ts:36-39` (constant-time compare) |
 | `link` v1 | none | - | - | no `sig` | site trusts the one-time link code (`site:src/app/settings/link/actions.ts:65-68`) |
 | `link` v2 | HMAC-SHA256 | the per-character secret derived from the link code (section 3.3.2) | as for the other types | `sig` | site, after re-deriving the secret from its stored code (section 3.3.4) |
-| Site to addon (`link-ok`, `signups`) | Ed25519 | site key `ADDON_SIGNING_KEY`, base64 PKCS#8 DER (`site:src/lib/addon-codec.ts:83-84`) | UTF-8 canonical JSON of `{id, t, char:{guid}, p}` (`site:src/lib/addon-codec.ts:99-100`) | `sig`, 128 hex, top level | nobody yet: the addon does not check it (`addon/Core.lua:134-135`) |
+| Site to addon (`link-ok`, `signups`) | Ed25519 | site key `ADDON_SIGNING_KEY`, base64 PKCS#8 DER (`site:src/lib/addon-codec.ts:83-84`) | UTF-8 canonical JSON of `{id, t, char:{guid}, p}` (`site:src/lib/addon-codec.ts:99-100`); `null` values are kept (the addon decodes them as `ns.NULL` to rebuild the text) | `sig`, 128 hex, top level | the addon (A9, `addon/Core.lua` `verifyImport`), with the raw public key from the build config `ADDON_SITE_PUBKEY` (`ns.sitePubKey`); refused when missing or wrong, and refused when the build has no key |
+| Site feed sections | Ed25519 | the same site key | `BF-FEED-1`, name, scope, t, body (3.7.3) | `sig` per section | the addon (`addon/Sync.lua`), before parsing |
 
 The HMAC key is the raw 32 bytes (`ns.fromHex(secretHex)`, `addon/Codec.lua:174`; `openSecret()`, `site:src/lib/ingest.ts:37`). HMAC uses a 64-byte block (`addon/Codec.lua:157-163`).
 
@@ -129,17 +133,19 @@ The site does not verify the received bytes. It parses the JSON, removes `sig`, 
 | Type | Ver | Direction | Producer | Consumer(s) | Site accepts | Notes |
 |---|---|---|---|---|---|---|
 | `link` | 1 | addon to site (paste) | `addon/Core.lua` `linkV1` | `site:src/app/settings/link/actions.ts:51` | `{link:[1]}` | unsigned; 8-char code |
-| `link` | 2 | addon to site (paste) | `addon/Core.lua` `linkV2` | site follow-up (3.3.7) | not yet | HMAC with the derived secret; no `link-ok` (3.3) |
-| `link-ok` | 1 | site to addon (paste) | `site:src/app/settings/link/actions.ts:90` | `addon/Core.lua:141-145` | - | Ed25519, unchecked |
+| `link` | 2 | addon to site (paste, or the player's own uploader) | `addon/Core.lua` `linkV2` | Link page; `/api/uploader/ingest` (3.3.9) | `{link:[1,2]}` on the Link page, `[2]` on ingest | HMAC with the derived secret; no `link-ok` (3.3); never relayed |
+| `link-ok` | 1 | site to addon (paste) | `site:src/app/settings/link/actions.ts:90` | `addon/Core.lua` `import` | - | Ed25519, checked by the addon (A9) |
 | `gbank` | 1 | addon to site (uploader or paste) | `addon/Bank.lua:54` | `site:src/lib/uploader.ts:37-51` | `{gbank:[1]}` (`site:src/lib/ingest.ts:29`) | officer roles |
 | `recipes` | 1 | addon to site (uploader only) | `addon/Recipes.lua:21` | `site:src/lib/uploader.ts:54-69` | `{recipes:[1]}` | no paste form exists |
 | `ranks` | 1 | addon to site (uploader only) | `addon/Guild.lua:72` | `site:src/lib/uploader.ts:77-86` | `{ranks:[1]}` | refused unless source is UPLOADER |
-| `signup` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:31-47` | `{signup:[1]}` | accepted, never produced |
+| `signup` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:31-47` | calendar paste form only | accepted, never produced |
+| `signup` | 2 | addon to site (uploader, own or relayed) | `addon/Signup.lua` | `/api/uploader/ingest` (3.5) | ingest only (`ACCEPTED_VERSIONS.signup = [1, 2]`, `PATH_VERSIONS` narrows) | signed as the chosen character; site acts as its owner |
+| `loot` | 1 | addon to site (uploader, own or relayed) | `addon/Loot.lua` | `/api/uploader/ingest` (3.6) | `{loot:[1]}` | ML / raid lead / officer; merged by (event, boss, item, winner) |
 | `attendance` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:158-182`, `site:src/lib/raids.ts:67` | `{attendance:[1]}` | accepted, never produced |
 | `kills` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:158-182`, `site:src/lib/raids.ts:105` | `{kills:[1]}` | accepted, never produced |
-| `signups` | 1 | site to addon (paste) | `site:src/app/calendar/[id]/page.tsx:59-62` | **addon rejects** (`addon/Core.lua:148`) | - | produced, never consumed |
+| `signups` | 1 | site to addon (paste) | `site:src/app/calendar/[id]/page.tsx:59-62` | `addon/Core.lua` `import`: signature checked, count noted; the raid list itself comes from the feed | - | Ed25519, checked by the addon (A9) |
 
-There is no per-type accepted-versions map. Each caller passes `{[type]: [1]}`: `site:src/lib/ingest.ts:29` (all signed types) and `site:src/app/settings/link/actions.ts:51` (`link`). The uploader's extractor also hard-codes `v1` (`uploader/core/src/lib.rs:34`).
+The site keeps one accepted-versions map (`ACCEPTED_VERSIONS`) narrowed per reader (`PATH_VERSIONS`, site `contract-schemas.ts`). The uploader extracts exactly the type and version pairs ingest takes (`uploader/core/src/lib.rs` `TYPES`, `VERSIONS`): `gbank` v1, `recipes` v1, `ranks` v1, `signup` v2, `loot` v1, `link` v2, from the outbox and from `relay[]`, and logs how many other `!BF:` strings it skipped.
 
 ### 3.2 Payloads (`p`)
 
@@ -202,7 +208,9 @@ There is no `code` field: the code itself and the secret never appear in the str
 | `ranks` | array 1..10 strings, GM first | each cleaned, 1..40 chars (`site:src/lib/rank-names.ts:13-35`) |
 | `t` | integer Unix seconds | > 0; newer than stored to replace (`site:src/lib/rank-names.ts:109-111`) |
 
-`signup` (site reader only, `site:src/app/calendar/actions.ts:38-43`): `eventId` (must equal page event), `status` (upper-cased, in `STATUSES`), `role` (optional), `note` (140 chars).
+`signup` v1 (site calendar paste form only, `site:src/app/calendar/actions.ts:38-43`): `eventId` (must equal page event), `status` (upper-cased, in `STATUSES`), `role` (optional), `note` (140 chars). `signup` v2: 3.5.1.
+
+`loot` v1: 3.6.1.
 
 `attendance` (site reader only, `site:src/lib/raids.ts:67-80`): `instanceId`, `firstPull` (Unix s, within event +/- 3 h), `members[]` `{guid, online}`, `snapshots[]` `{t, guids[]}`. Signer must be in the list. Ownership not required (`othersOk`, `site:src/app/calendar/actions.ts:165`).
 
@@ -354,6 +362,293 @@ so a v2 code cannot exist and every link takes v1. The site must accept `link` v
 | Secret strength | 256 random bits | at least the code's 130 bits | equal in practice (both out of reach) |
 | Local disk (SavedVariables) | secret in clear | secret, `lookup` and `n` in clear | equal |
 
+#### 3.3.9 Link v2 by the uploader
+
+The addon also keeps the `!BF:link:v2:` string it shows in the outbox (key `link:<guid>`, `addon/Core.lua` `linkV2`), so the
+uploader on the player's own PC posts it to `/api/uploader/ingest`; pasting it on the Link page stays the fallback (mockup b3,
+"Link pending" until the feed's `me` section lists the character). The site runs exactly the Link page's v2 rules (3.3.4,
+`redeemLink`) as the **token's user**: the code must belong to that user, be unused and live; the HMAC must match the
+re-derived secret; the `linkpaste` rate limit counts it. Answers (`results[]`): `{ ok: true }` when linked; otherwise
+`{ ok: false, error }` with `not_allowed` (code not this user's, used or expired), `bad_sig`, `decode_failed`, `rate_limited`,
+`taken` (the character, or one of that name, is linked to another account), the decoder's `too_large` / `bad_prefix`,
+`unsupported_version` (also for a class the site doesn't know), or `forbidden` (the token's user may not link). The link
+audit row says `via: "uploader"`. `link` v1 is `unsupported_version` on this path (it needs the `link-ok` answer pasted back).
+The addon never relays a link string to a guildmate (3.4): the site would refuse it, because the code isn't the poster's.
+
+### 3.4 Relays and who acts
+
+A **relay** is a guildmate whose uploader posts strings another player whispered to them in game (3.7.6, mockups f1/f2). A
+relay can carry a string but cannot change it: the string is HMAC-signed with the signing character's secret (2.5).
+
+| Type | Who the site acts as | Posted by someone else's uploader? |
+|---|---|---|
+| `gbank`, `recipes`, `ranks` | the token's user (the signer must be theirs) | no |
+| `signup` v2 | the **signing character's owner** | yes |
+| `loot` v1 | the **signing character's owner** | yes |
+| `link` v2 | the token's user (the code must be theirs, 3.3.4) | no (3.3.9) |
+
+For `signup` and `loot` the site checks the HMAC, the time window and the envelope-id dedupe as for every type
+(`verifyString` with `othersOk`), then runs every permission check as the character's owner. Its `Ingest` row records the
+owner as `userId` and the token's user as `postedById`. A string that verified but was then refused (`bad_envelope` for its
+payload, `forbidden`, `refused`, `superseded`, `no_event`) gets an `Ingest` row too (`status: "rejected"`, its `error`, and
+`detail` = `{ reason }` or `{ applied, entries }`): that row is its receipt (3.7.2 `receipts`), and its envelope id is used
+up, so posting the same string again answers `duplicate`. Strings that never verified (`bad_sig`, `stale`, `not_linked`,
+decoder errors) leave no row and no receipt; only the uploader sees their error, in the ingest response.
+
+Replay: the envelope id is single use (4.3 `duplicate`) and `t` must be within 30 days back / 24 h ahead (2.4). The
+ordering rules (3.5.3, 3.6.4) stop an old string from undoing a newer change.
+
+### 3.5 `signup` v2: raid sign-ups in game
+
+Producer: `addon/Signup.lua` (mockups c1, c2). The character signed up is the signing character (`char.guid`): one character
+per raid, so the string is signed as the character the player picks (the panel lists this WoW account's linked level-60
+characters; the addon holds the secret of every character linked on the account and the envelope `char` comes from the
+`toons` record of that character, `addon/Core.lua` `exportAs`). No `guild` block. Outbox key `signup:<group>`: a new
+sign-up for the same raid replaces the old string.
+
+#### 3.5.1 Payload `p`
+
+| Field | Type | Rule |
+|---|---|---|
+| `group` | integer | `RaidGroup.number`, from feed `raids[].group` |
+| `op` | `"set"` or `"withdraw"` | set = sign up or edit; withdraw = leave the raid |
+| `spec` | string, at most 40 | required for `set`: a label of the character's class in feed `specs` (site `CLASS_SPECS`; the addon's fallback copy is `addon/Specs.lua`); the role comes from it. A label of another class is refused with reason `spec` |
+| `note` | string, at most 140 characters after trim | `set` only, optional; empty means no note (the addon leaves the field out). Only officers ever see it (3.7.4). A longer note is refused with reason `note`, not `bad_envelope` |
+| `level` | integer 1..60 | optional; the signing character's level. When higher than the site's `Character.level` the site stores it first |
+
+Golden: `contract/golden/strings/signup.v2.set.txt/.json`, `signup.v2.withdraw.txt/.json` (made by the site).
+
+#### 3.5.2 Site rules
+
+1. `verifyString(raw, "signup", poster, othersOk = true)` restricted to version 2; payload by schema `SignupV2Payload`, else `bad_envelope`.
+2. Actor = the character's owner. `op:"set"` runs `signUpForRaid(owner, { group, characterId, spec, note, replace: true })`
+   (SIGNUP permission = Members and Trials, level 60, open raid, not archived or ended, one character per raid, no clash in
+   the same instance). `replace: true` because switching characters in the panel is "edit sign-up with another character".
+   `op:"withdraw"` runs `withdrawSignup(owner, group)`.
+3. Ordering (3.5.3): a string older than the member's last sign-up change is refused `superseded`, checked before the
+   other rules (so an old string for a raid that has since become a static roster is `superseded`, not `refused`) and again
+   inside the write's transaction.
+4. A refusal from those rules answers `{ ok: false, error: "refused", reason }` with the site's `SignupErr` codes: `perm`,
+   `group`, `static`, `char`, `level`, `clash`, `one`, `spec`, `note`, `none`, `save` (the addon's sentences:
+   `addon/Outbox.lua` `reasonText`; the uploader's: `uploader/app/ui/upload-lines.js`).
+5. Accepted: `{ ok: true }`; audit `raid.signup` / `raid.withdraw` with `source: "addon"` (and `postedBy` when relayed). The
+   calendar rows the sign-up adds have `source: UPLOADER`.
+
+#### 3.5.3 Ordering: the newest change wins
+
+The site keeps one clock per (raid group, user): `RaidSignupClock.at`, the time of that member's last sign-up change from any
+source (the site dialog, Withdraw, an officer's removal, an addon string). A `signup` v2 string applies only when
+`t * 1000 > at`; otherwise `superseded` (the addon shows Conflict, mockup f1 "site copy newer", with Keep site / Send mine;
+Send mine signs the same change again with a new `t`). Equal times lose (the site change came first). The sign-up dialog,
+Withdraw and an officer's removal set the clock to "now"; an applied addon string sets it to its `t`.
+
+`signup` v1 (3.2, per calendar event, produced by no addon) stays readable only by the calendar paste form; the uploader
+path takes `signup` v2 only (site `ACCEPTED_VERSIONS.signup = [1, 2]`, narrowed per reader by `PATH_VERSIONS`).
+
+### 3.6 `loot` v1: the loot tracker's list
+
+Producer: `addon/Loot.lua` (mockups d1-d3, e). One string carries one recorder's list for one raid night ("Mark ready to
+send"), at most 200 entries, signed as the recorder, outbox key `loot:<session id>`. No `guild` block.
+
+#### 3.6.1 Payload `p`
+
+| Field | Type | Rule |
+|---|---|---|
+| `group` | integer | `RaidGroup.number` (feed `raids[].group`); required |
+| `event` | string | optional: `Event.id` from feed `raids[].next[].event`; when absent or wrong the site finds the event (3.6.3) |
+| `ml` | string GUID | optional: the master looter when the list was made (the addon sets it when the recorder is the master looter) |
+| `items` | array 1..200 of entries | |
+
+Entry:
+
+| Field | Type | Rule |
+|---|---|---|
+| `k` | string, 16 lower hex | the recorder's entry id (stable across edits); echoed in per-entry errors |
+| `boss` | string 1..64 | boss name as the client shows it (`ENCOUNTER_END` name; "Trash" when no boss died in the last minutes) |
+| `enc` | integer | optional `encounterId`; when it matches a `Boss` row the site uses that boss's name |
+| `item` | integer 1..1000000 | item id |
+| `name` | string 1..100 | optional item name (else the site's item cache) |
+| `winner` | string GUID | the receiving character |
+| `wname` | string 2..12 letters | optional winner name, used only when `winner` matches no linked character |
+| `method` | `"MS"`, `"OS"`, `"COUNCIL"`, `"BANK"`, `"DE"`, `"TIER"` | the addon sets MS/OS from the winner's roll (`/roll 100` = MS, `/roll 99` = OS by default, Settings) and `"MS"` when nothing else was chosen |
+| `note` | string 0..140 | optional; officers only (3.7.4) |
+| `at` | integer Unix s | when it was looted; within the event window (3.6.3) |
+| `ed` | integer Unix s, >= `at` | last edit time on the recorder's PC (= `at` when never edited) |
+| `was` | string GUID | optional: the previous winner when the winner was changed after the list was sent |
+| `gone` | `true` | optional: the entry was removed after the list was sent |
+
+Golden: `contract/golden/strings/loot.v1.txt/.json` (made by the site).
+
+#### 3.6.2 Who may send
+
+Anyone may record in game. The addon enables "Mark ready to send" for the master looter (`GetLootMethod()`), the raid
+leader (`UnitIsGroupLeader("player")`) and officers (an `officer` feed section is present). The site accepts a `loot` string
+when the signing character's owner:
+- has `LOOT_IMPORT` (Officer, GM, Webmaster), or
+- leads the raid group (`RaidGroupLead`), or
+- is the master looter: `p.ml == char.guid` and the signing character is on the event (a `Signup` row on it, or a
+  `RaidGroupMember` of the group).
+
+Otherwise `{ ok: false, error: "forbidden" }`. The site can't prove who was master looter: a raider on the roster who claims
+`ml` is accepted (risk R-A in 6). Order of the checks: an unknown `group` is `no_event`; then who may send (`forbidden`); a
+list with no valid entry is then `ok` with every entry `bad_entry`; then the event (3.6.3, `no_event`).
+
+#### 3.6.3 Event
+
+`p.event` when it is a non-cancelled event of `p.group`; else the group's non-cancelled event whose window
+`[startsAt - 1 h, endsAt + 4 h]` holds the first entry's `at`; else `{ ok: false, error: "no_event" }`. Entries whose `at` is
+outside that window are refused per entry (`outside_event`). The addon picks `group` and `event` the same way from the feed's
+`raids[].next[]` when a session starts (`addon/Sync.lua` `raidAt`).
+
+#### 3.6.4 Merge: the newest edit wins
+
+The merge key is **(event, boss, item, winner)**. For each entry, in `ed` order:
+1. Resolve the winner: the linked character with `guid == winner`; else, when `wname` names exactly one character the site
+   knows (case-insensitive, linked or not), that one; else the entry is refused `unknown_winner`. `was` is resolved by GUID only.
+2. Resolve the boss name (`enc` -> `Boss.name`, else `boss` trimmed).
+3. `was` set: the row at (event, boss, item, `was`) is removed when its `editedAt` is older than `ed` (never a TMB row); then
+   step 5 runs for the new winner.
+4. `gone`: the row at the key is removed when its `editedAt` is older than `ed`; a row with an equal or newer edit stays
+   (`superseded`); no row at the key is nothing.
+5. Otherwise upsert the row at the key when it is new or its `editedAt` is older than `ed` (`method`, `isOffspec = (method ==
+   "OS")`, `note`, `receivedAt = at`, `editedAt = ed`, `source = UPLOADER`, `recordedById` = owner, `importId = "addon:" +
+   envelope id`). A row with a newer `editedAt`, or an equal one with other values, stays (`superseded`). A row that already
+   holds exactly this edit (same `ed`, `method`, `note` and `at`: the same list sent again) is left alone and the entry is
+   neither applied nor refused.
+6. Two copies of one item from one boss to one winner are one row; the later one is `duplicate` per entry, as is an entry
+   that would give the same character the same item at the same second as another row.
+
+Rows from the TMB import are never changed or removed by an addon string (`superseded`). Result: `{ ok: true, applied,
+entries: [{ k, error }] }`: `applied` counts entries that changed a row; only refused entries are listed, in list order
+(`unknown_winner`, `outside_event`, `superseded`, `duplicate`, `bad_entry`; `k` null when a bad entry has no usable `k`).
+
+### 3.7 Site feed: site -> uploader -> addon
+
+#### 3.7.1 `GET /api/uploader/feed`
+
+- Auth: `Authorization: Bearer <uploader token>` (4); 401 `{error:"bad_token"}`. Rate limit 60 per token per hour (429
+  `{error:"rate_limited"}`). The uploader calls it after an upload pass that sent something, and otherwise at most every
+  15 minutes (`uploader/core/src/feed.rs` `feed_due`).
+- Query `have`: optional comma list of `<name>.<rev>` the caller already holds; those sections come back as
+  `{ name, scope, rev, same: true }` without `body` and `sig` (the uploader keeps its last merged feed next to its state file).
+- 200 body (JSON, `Cache-Control: no-store`):
+
+```json
+{ "feed": 1, "t": 1764547200, "kid": "<16 hex>",
+  "sections": [ { "name": "raids", "scope": "guild", "rev": "<16 hex>", "t": 1764547200, "body": "<canonical JSON text>", "sig": "<128 hex>" } ] }
+```
+
+- 503 `{error:"not_configured"}` when `ADDON_SIGNING_KEY` is not set (after the token check, before the rate limit). The
+  uploader logs it once and keeps any old Feed.lua.
+
+#### 3.7.2 Sections
+
+`scope` is `"guild"` (the same for every member; may be relayed) or `"chars:<guid>,<guid>,..."` (the caller's own linked
+characters, sorted; never relayed). Every body is an object made with the site's `canonical()` (2.6). Times are Unix
+seconds, ids are site ids, GUIDs are `Player-...`.
+
+| Name | Scope | Body |
+|---|---|---|
+| `raids` | guild | `{ raids: [{ group, name, instance, size, mode: "open"\|"static", kind: "recurring"\|"one_off", oneOff: {start,end}\|null, nights: [{weekday, start, end, tz}], next: [{event, start, end, cancelled}] (next 3), counts: {TANK, HEALER, MELEE, RANGED, none, total} }] }`: active raids, soonest next start first. `nights`: weekly rules, `weekday` (0 = Sunday), wall-clock `start`/`end` (`"19:00"`) in IANA zone `tz`; an `end` at or before `start` ends the next day; the addon shows times in the player's own zone. `oneOff` and every `next` event are UTC instants. `next`: the first 3 events (cancelled too) whose loot window (end + 4 h) hasn't closed |
+| `rosters` | guild | `{ rosters: [{ group, members: [{ guid\|null, name, class, spec\|null, role\|null, party\|null, slot\|null, signed }] }] }`, same raids and order as `raids`; members by party and slot, then the pool by name; `party: null` is the pool (Sign-ups in open mode, Bench in static). **No notes.** |
+| `chars` | guild | `{ chars: [{ guid, name, class, level }] }` every linked character (with a GUID) of a guild member, by name (the loot "not linked" check) |
+| `specs` | guild | `{ specs: { <CLASS>: [{ label, role }] } }` = site `CLASS_SPECS` |
+| `loot` | guild | `{ loot: [{ event, group, boss, item, name, winner\|null, wname, method\|null, at, ed\|null }] }` last 30 days, newest first, at most 500; TMB rows too (`method`, `ed` null; `event`, `group`, `boss` null when TMB had none). **No notes.** |
+| `receipts` | guild | `{ receipts: [{ id, type, ok, error?, reason?, applied?, entries?, at }] }` every `signup` and `loot` envelope that verified in the last 7 days, accepted or refused (3.4), newest first; `at` = when the site read it |
+| `me` | chars | `{ user: { display }, chars: [{ guid, name, class, level, main }], signups: [{ group, guid, spec, role, at }], links: [{ guid, at }] }`; `signups` in active raids with `at` = the member's last sign-up change (3.5.3); `links` = links of the last 7 days. Left out when the caller has no linked character with a GUID |
+| `officer` | chars | only for callers with `ASSIGN` or `LOOT_IMPORT`: `{ notes: [{ group, guid, note }], lootNotes: [{ event, boss, item, winner, note }] }` |
+
+`rev` = the first 16 lower-hex characters of SHA-256(`body`): it changes only when the data changes. `t` = when the site made
+the section. The response stays under 256 KiB; the site trims `loot`, then `receipts`, oldest first, and signs what it keeps.
+
+#### 3.7.3 Signature and reader rules (normative)
+
+Each section is signed on its own with Ed25519 and the site key `ADDON_SIGNING_KEY` (the key of 2.5's site-to-addon row):
+
+```
+msg = "BF-FEED-1" || 0x0A || name || 0x0A || scope || 0x0A || decimal(t) || 0x0A || body       (UTF-8 bytes)
+sig = Ed25519(site key, msg)                                                                   (128 lower hex)
+kid = first 16 lower hex of SHA-256(raw 32-byte public key)
+```
+
+The signature covers the exact `body` bytes, so a reader verifies **before** parsing and never re-serializes. The `BF-FEED-1`
+prefix keeps feed signatures apart from import-string signatures.
+
+Reader rules (the addon, `addon/Sync.lua`, and a relay's receiver):
+1. The public key is the one shipped in the addon build (`ns.sitePubKey`, repo variable `ADDON_SITE_PUBKEY`, the raw key the
+   site shows on its addon settings); the feed's `kid` must match it. A key inside the feed is never trusted. A build
+   without the key uses no feed section and imports nothing (`ns.feed.available()` is false).
+2. Verify `sig` over `msg`; drop the section on failure.
+3. `rev` must equal SHA-256(body)[0..16].
+4. A `chars:` section is used only when its scope lists the current character's GUID; it is never relayed or cached for
+   another character.
+5. Keep the section with the greatest `t` per name (an older valid section never replaces a newer one).
+6. Verify once per (name, rev) and cache the result: the addon keeps `verified["<name>.<rev>"] = { scope, t, sig }` and
+   re-uses it only when all three match (same signed message). Verified sections are cached in SavedVariables
+   (`feedCache.guild[name]`, `feedCache.chars[guid][name]`) and used at the next login until a newer one arrives.
+
+Verification is spread over frames (`ns.ed25519Job(pub, msg, sig)`, `job:step(budget)`, `addon/Crypto.lua`): a budget of
+1000 field multiplications per frame, 4 steps per section. Measured cost per section: see `addon/Crypto.lua` and the PR.
+
+#### 3.7.4 Notes privacy
+
+Sign-up and loot notes travel only inside the signed string their author made (to the site) and in the `officer` section of
+an officer's own feed. They are never in a `guild` section, so never in a relayed section.
+
+#### 3.7.5 `Feed.lua` (uploader -> addon)
+
+The uploader writes the merged 200 body to `Interface/AddOns/<Addon>/Feed.lua` (listed in the `.toc`, so the game never
+overwrites it; never shipped in a release zip, and an addon update never replaces or deletes it), only when that addon
+folder exists, atomically (temp file in the folder, then rename):
+
+```lua
+-- Written by the uploader. Do not edit.
+<Addon>Feed = { feed = 1, fetched = 1764547200, kid = "…", sections = {
+  { name = "raids", scope = "guild", rev = "…", t = 1764547200, sig = "…", body = [==[{"raids":[…]}]==] },
+} }
+```
+
+- One line per section, fields in that order, two-space indent; `fetched` = when the uploader fetched it (Unix s).
+- `name`, `scope`, `rev`, `sig`, `kid` are checked against their patterns before writing (`[a-z]{1,32}`, `guild` or
+  `chars:` + GUIDs, 16 / 128 / 16 lower hex), so plain double quotes are safe. A section whose `rev` doesn't match its
+  body is dropped.
+- `body` is a Lua long string with the lowest level `n` (number of `=`) such that `]` + n`=` + `]` does not occur in
+  `body .. "]"` and, for n = 0, `body` contains no `[[` (the Lua 5.1 lexer refuses `[[` inside a level-0 long string). Bodies
+  start with `{` (canonical JSON objects), so the newline a long string drops after its opening bracket never matters.
+- Reference writer: `tests/golden.py` `feed_lua`; `contract/golden/feed/feed.v1.lua` is the file for `feed.v1.json`
+  (fetched 1764547200, addon `Guildaddon`), and the uploader's cargo test must produce it byte for byte.
+
+The addon reads it only at login and `/reload` (`addon/Sync.lua` `feed.load`). It treats the uploader as running on this PC
+when `fetched` is at most 20 minutes before login.
+
+#### 3.7.6 Guild relay (addon messages, this repo only)
+
+Members without the uploader get `guild` sections from a guildmate who runs it, and hand their outgoing strings to one
+(`addon/Relay.lua`, mockups f1/f2). Prefix: the addon message prefix (1). Messages:
+
+| Message | Channel | Sender | Meaning |
+|---|---|---|---|
+| `HI uploader=1 rev=<8 hex> t=<unix>` | GUILD | a member whose uploader wrote Feed.lua | beacon, 20-40 s after login (once the feed is verified), then every 5 min. `rev` = first 8 hex of SHA-256 of the sorted `name.rev` list of its guild sections, joined by `,`; `t` = the newest guild section's `t` |
+| `WHO` | GUILD | a member without the uploader, once after login | relays answer with a beacon after 2-8 s |
+| `REQ <name>.<rev>,...` (or `REQ -`) | WHISPER | a member whose rev differs and whose sections are older | asks the freshest relay (greatest `t`, then name) after a 2-8 s random wait |
+| `D<xid>:<i>:<n>:<data>` | WHISPER | relay | one guild section per transfer: `data` = chunk `i` of `n` (at most 240 bytes) of LibDeflate `EncodeForWoWAddonChannel(CompressDeflate(JSON {name, scope, rev, t, sig, body}))`; `xid` = 4 random `[0-9a-z]` |
+| `O<xid>:<i>:<n>:<data>` | WHISPER | member without the uploader | the same framing for `{ strings: [...] }`: its pending `signup` and `loot` strings |
+| `OK <id>,<id>` | WHISPER | relay | the envelope ids it kept in `relay[]`; the sender marks them Relayed |
+
+Rules: every message is at most 255 bytes; bulk data goes only by WHISPER; one bulk transfer at a time; all sends go through
+ChatThrottleLib when another addon loaded it, and through the addon's own cap of 600 bytes per second (burst 600); bulk
+pauses in combat and during boss encounters; a partial transfer is dropped 30 s after its last chunk. A receiver verifies
+every section (3.7.3) before using or caching it, and refuses a relayed `chars:` section. A relay keeps strings unchanged in
+`<Addon>DB.relay = { { s, type, id, from, t } }` (only `signup` v2 and `loot` v1, at most 200, 7 days); its uploader extracts
+them like outbox strings. Never relayed: `chars:` sections (so no notes and no `me`), link strings, anything unsigned.
+
+#### 3.7.7 Outbox states (addon)
+
+`addon/Outbox.lua`: Pending (in the outbox) -> Relayed (a relay acknowledged it) or Sent (this PC's uploader wrote Feed.lua
+after the string was saved) -> Accepted / Refused (a receipt with `ok` / an error and reason) or Conflict (receipt
+`superseded`), and Expired (no receipt within 7 days). Answered and expired entries are removed 7 days later. Links have no
+receipts: the feed's `me.links` confirms them. `gbank`, `recipes` and `ranks` entries show only Pending and Sent.
+
 ---
 
 ## 4. Uploader to site HTTP API
@@ -383,7 +678,8 @@ Constants: `client_id=guild-uploader`, `scope=ingest`, transaction 5 min, code 6
 | `/api/uploader/oauth/consent` | POST form | session + `upl_txn` cookie + csrf; same origin | `txn, csrfToken, decision` | 302 to loopback; 400 HTML `invalid`; 400 HTML `expired`; 403 HTML `forbidden`; 429 HTML `invalid` (20/h per user) (`consent/route.ts:12-34`) | browser only; uploader waits for the callback |
 | `/api/uploader/oauth/switch` | POST form | session + cookie + csrf; same origin | `txn, csrfToken, decision=switch` | sign-out then redirect to sign-in; 400 HTML `invalid`/`expired`; 429 (`switch/route.ts:15-33`) | browser only |
 | `/api/uploader/oauth/token` | POST JSON | none (no cookies) | 4.1 step 9 | 200 `{token, token_type:"Bearer"}`; 400 `{error:"invalid_grant"}`; 403 `{error:"forbidden"}`; 429 `{error:"rate_limited"}` (60/h per IP) (`token/route.ts:16-24`) | 400 `InvalidGrant`, 403 `Forbidden`, 404 `NotDeployed`, other (incl. 429) `BadResponse` (`browser_auth.rs:436-443`); token must start `upl_`, <= 512 chars (`:452-457`) |
-| `/api/uploader/ingest` | POST JSON | Bearer token | `{strings: string[1..20]}` | 200 `{results:[{type, ok, error?, skipped?}]}` in input order (`skipped`: see 4.3); 401 `{error:"bad_token"}`; 429 `{error:"rate_limited"}` (120/h per token); 413 `{error:"too_large"}`; 400 `{error:"bad_request"}` (`ingest/route.ts:15-29`) | 200 parsed (a result with `skipped` is done, silent and not counted as sent: 4.3); 401 `bad_token` drops the saved token; other 401 shown; 429 `RateLimited`; other codes shown redacted (`uploader/core/src/lib.rs:112-129`). Network and 429 retried up to 3 times, 200-1000 ms pause (`uploader/app/src-tauri/src/upload_gate.rs:167-173`) |
+| `/api/uploader/ingest` | POST JSON | Bearer token | `{strings: string[1..20]}` (types and versions: 3.1) | 200 `{results:[{type, ok, error?, reason?, applied?, entries?, skipped?}]}` in input order (`reason` on signup refusals, `applied`/`entries` on loot, `skipped`: see 4.3); 401 `{error:"bad_token"}`; 429 `{error:"rate_limited"}` (120/h per token); 413 `{error:"too_large"}`; 400 `{error:"bad_request"}` (`ingest/route.ts:15-29`) | 200 parsed (a result with `skipped` is done, silent and not counted as sent: 4.3); 401 `bad_token` drops the saved token; other 401 shown; 429 `RateLimited`; other codes shown redacted (`uploader/core/src/lib.rs:112-129`). Network and 429 retried up to 3 times, 200-1000 ms pause (`uploader/app/src-tauri/src/upload_gate.rs:167-173`) |
+| `/api/uploader/feed` | GET | Bearer token | query `have=<name>.<rev>,...` (optional) | 200 feed (3.7.1); 401 `{error:"bad_token"}`; 429 `{error:"rate_limited"}` (60/h per token); 503 `{error:"not_configured"}` | 200: sections checked and merged, Feed.lua written (3.7.5); 401 `bad_token` drops the saved token like ingest; 429 waits 15 min; 503 logged once, old Feed.lua kept; network or other: next due time (`uploader/core/src/feed.rs`) |
 | `/api/uploader/ranks` | POST JSON | Bearer token | `{guild, t, ranks[]}` | 200 `{stored:true}` (stored or unchanged); 200 `{stored:false}` (older); 200 `{stored:false, skipped:"not_officer"}` (non-officer uploader, 4.3); 400 `{error}` = `bad_request`, `other_guild`, `bad_time`, `bad_ranks`, `invalid`; 401 `bad_token`; 403 `not_on_roster`/`not_officer` (only a user with the site officer role); 413 `too_large` (16 KiB); 429 `rate_limited` (60/h) (`site:src/app/api/uploader/ranks/route.ts:12-17`, `site:src/lib/rank-sync.ts:19-31`, `site:src/lib/rank-names.ts:117-126`) | 200 final; 200 with `skipped` final and silent (`RanksOutcome::Skipped`: no line, no card, not counted as sent; logged as `ranks skipped (not_officer)`); 401 `bad_token` stops the pass; 403/400 final refusal, not resent for that block; 404/429/other retry next pass (`uploader/core/src/ranks.rs:397-422`, `lib.rs:203-213`) |
 | `/api/uploader/logs` | POST JSON | Bearer optional | `{errorCode, message, appVersion, os, addonVersion?, log}` (log <= 64 KiB, body <= 80 KiB) | 201 `{ok, id}`; 400 `bad_request`, `bad_error_code`, `bad_app_version`, `bad_os`, `bad_addon_version`, `bad_log`; 413 `too_large`/`log_too_large`; 429 `rate_limited` (20/h token; 3/h per IP and 60/h total anonymous) (`site:src/lib/uploader-logs.ts:14-35`, `site:src/lib/uploader-log-rules.ts:5-50`) | any status is final, never retried; one report per code per hour (`uploader/core/src/report.rs:77-107`). Codes: `addon_check`, `addon_install`, `upload`, `app_update_check`, `app_update_install` (`report.rs:15-21`) |
 | `/api/addon/latest` | GET | none | - | 200 `{version, tag, publishedAt, assets:[{name, sizeBytes, sha256, url}]}`, cached 300 s; 404 `{error:"No release published yet"}` (`site:src/app/api/addon/latest/route.ts:8-9`) | needs a `<Addon>-*.zip` asset with 64-hex sha256 and https URL, else falls back to GitHub `addon-v*` + `SHA256SUMS` (`uploader/core/src/update.rs:65-127`) |
@@ -393,15 +689,21 @@ Constants: `client_id=guild-uploader`, `scope=ingest`, transaction 5 min, code 6
 
 `results[].error` values, from `site:src/lib/ingest.ts:8-21` and `site:src/lib/uploader.ts:34`:
 
-| Code | Cause | Uploader treats as done? | UI sentence (`uploader/app/ui/upload-lines.js:69-81`) |
+| Code | Cause | Uploader treats as done? | UI sentence (`uploader/app/ui/upload-lines.js:98-126`) |
 |---|---|---|---|
 | (ok) | accepted | yes | "accepted" |
-| `duplicate` | envelope id seen | yes (`uploader/core/src/lib.rs:102`) | counted as accepted (`upload-lines.js:39`) |
+| `duplicate` | envelope id seen | yes (`uploader/core/src/lib.rs:102`) | counted as accepted (`upload-lines.js:29`) |
 | `forbidden` | role check failed (`uploader.ts:38,55,78,83`) | no, resent next pass | "The site didn't accept the guild bank scan." / "...this." |
 | `bad_envelope` | missing fields, or payload parse failed | no | "The site couldn't use this scan." |
 | `unknown_type` | type not in ingest map (`ingest/route.ts:25-27`) | no | "The site doesn't take this kind of scan yet." |
-| `bad_prefix`, `unsupported_version`, `decode_failed`, `too_large`, `not_linked`, `bad_sig`, `stale`, `not_allowed` | `site:src/lib/ingest.ts:28-43` | no | generic "The site didn't accept this." |
-| `site_refused` | never sent by the site | - | mapped anyway (`upload-lines.js:75`) |
+| `bad_prefix`, `unsupported_version`, `decode_failed`, `too_large`, `not_linked`, `bad_sig`, `stale`, `not_allowed` | `site:src/lib/ingest.ts:28-43` | no | generic "The site didn't accept this."; `not_allowed` on a link: "The link code isn't yours, was used, or expired." |
+| `refused` (+ `reason`) | a `signup` v2 refused by the sign-up rules (3.5.2) | **yes (final)** | one sentence per reason code |
+| `superseded` | an older `signup` v2 than the site's last change (3.5.3) | **yes (final)** | "The site already has a newer change." (the addon shows Conflict) |
+| `no_event` | a `loot` list for no known raid night (3.6.3) | **yes (final)** | "The site found no raid night for this loot list." |
+| `taken` | a `link` v2 for a character linked to another account (3.3.9) | **yes (final)** | "That character is linked to another account." |
+| `rate_limited` (per string) | a `link` v2 over the `linkpaste` limit | **yes (final)** | "Too many link attempts; get a new code later." |
+| ok with `applied`, `entries` | a `loot` list read; `entries` lists refused entries `{k, error}` | yes | "accepted N (M entries refused)" |
+| `site_refused` | never sent by the site | - | mapped anyway (`upload-lines.js:118`) |
 | (`ok:true, skipped:"not_officer"`) | `ranks` string from a non-officer uploader (below) | yes (`uploader/core/src/lib.rs` `done`, `skipped`) | nothing: no line, no card, not counted as sent |
 
 **Skipped results.** A *non-officer uploader* is a signed-in uploader user with no character at in-game rank 0 or 1 on
@@ -419,7 +721,7 @@ read as `other`) and treats every skipped answer as done (never resent), silent 
 A pass where only skipped answers came back shows "Nothing new to send". Older uploaders read `{stored:false}` as
 "unchanged" and `ok:true` as done, so they are silent too.
 
-A refusal card shows each distinct refusal sentence once, in first-seen order, and ends with "This sign-in is still saved." once for the whole message (`upload-lines.js:83-103`). Only `rejected the uploader token` text drops the token (`upload-lines.js:105-107`, `uploader/core/src/lib.rs:89`). Sign-in error sentences come from Rust `AuthError` (`uploader/core/src/browser_auth.rs:79-88`).
+A refusal card shows each distinct refusal sentence once, in first-seen order, and ends with "This sign-in is still saved." once for the whole message (`upload-lines.js:135-156`). Only `rejected the uploader token` text drops the token (`upload-lines.js:158-160`, `uploader/core/src/lib.rs:89`). Sign-in error sentences come from Rust `AuthError` (`uploader/core/src/browser_auth.rs:79-88`).
 
 The uploader remembers handled strings by SHA-256 of the full string (`uploader/core/src/lib.rs:51,223,228`). The site dedupes by envelope `id` (`site:src/lib/ingest.ts:43`).
 
@@ -431,8 +733,9 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
 
 | Situation | Addon | Uploader | Site |
 |---|---|---|---|
-| Unknown type | import: "aren't supported" (`addon/Core.lua:148`) | not extracted (`lib.rs:34`); not counted (`envelope.rs:38-42`) | `unknown_type` (`addon-codec.ts:54`; `ingest/route.ts:27`) |
-| Version other than 1 | import: `v > 1` refused (`addon/Core.lua:139`) | `v2+` silently skipped by extractor regex (`lib.rs:34`) | `unsupported_version` (`addon-codec.ts:55`) |
+| Unknown type | import: "aren't supported" (`addon/Core.lua`) | not extracted; counted in the log line of skipped strings (`lib.rs` `extract_counted`) | `unknown_type` (`addon-codec.ts:54`; `ingest/route.ts:27`) |
+| Version the reader doesn't take | import: `v > 1` refused (`addon/Core.lua`) | only the pairs in 3.1 are extracted; others are counted in the log | `unsupported_version` (`addon-codec.ts:55`) |
+| Feed version | `feed ~= 1` ignored (`addon/Sync.lua`); a new meaning needs `feed: 2` and `BF-FEED-2`, served side by side for one addon release | `feed != 1` keeps the old Feed.lua | serves `feed: 1` |
 | Old addon version | - | - | Not refused. `addon` string stored per ingest (`ingest.ts:48-50`); `AddonOutdated` banner if older than latest release (`ingest.ts:55-59`, `site:src/components/AddonOutdated.tsx:6-10`) |
 | Addon update | in-game `VER` warning after 2 newer senders (`addon/Comms.lua:27-36`) | site then GitHub, sha256 checked (`update.rs:80-127,234-244`) | `/api/addon/latest` |
 | App update | - | semver compare, deferred version skipped (`app_update.rs:49-60`) | `/api/uploader/latest` exists, unused |
@@ -445,7 +748,11 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
 3. The uploader must extract every version the site accepts (today it matches only `v1`).
 4. Golden fixtures live under `contract/golden/` in this repo. They are add-only. Never edit an existing `v<n>` file; a change is a new `v<n+1>` file.
 5. This repo is the single home of this contract. The site vendors the fixtures under `scripts/tests/fixtures/contract/` with a `SOURCE` file recording the addon commit SHA (`site:docs/workflow/01-decisions.md:10-13`).
-6. A new type is added to this file, the registry, the site's accepted map, and (if uploaded) `uploader/core/src/lib.rs:29,34` in the same change.
+6. A new type is added to this file, the registry, the site's accepted map, and (if uploaded) `uploader/core/src/lib.rs` `TYPES`/`VERSIONS` in the same change.
+7. The feed is versioned by `feed: 1` and the `BF-FEED-1` signing prefix together. A new optional field in a section body needs
+   no new version; a changed meaning needs `feed: 2` and `BF-FEED-2`, served side by side for one addon release. A new
+   section name needs no new version (old addons ignore it).
+8. `signup` v2 is a new version of `signup` because the payload changed meaning (a raid group, not a calendar event).
 
 ---
 
@@ -453,15 +760,15 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
 
 1. **`export-format.md` does not exist.** Cited at `addon/Codec.lua:1`, `addon/Core.lua:5,26,82`, `addon/Bank.lua:1`, `addon/Recipes.lua:1`, `addon/Comms.lua:1`, `uploader/core/src/envelope.rs:2`, `site:src/lib/addon-codec.ts:5,68`, `site:src/lib/ingest.ts:24`, `site:src/lib/crafting.ts:14`, `site:src/lib/raids.ts:62`, `site:prisma/schema.prisma:322`, `site:docs/workflow/01-decisions.md:12`. Point them at `contract/SPEC.md`.
 2. **No cross-language signature test.** `tests/run.py:1` says it writes for `verify.mjs`, which exists in neither repo. It writes `/tmp/addon-out.json` (`tests/run.py:97`) that nothing reads. Nothing proves the site verifies a Lua HMAC. The site test only round-trips TS (`site:scripts/tests/addon-codec.test.ts:9-17`).
-3. **Import signatures are not verified.** The addon skips the Ed25519 check (`addon/Core.lua:134-135`) and ships no public key. Any pasted `link-ok` with the right GUID replaces the secret (`addon/Core.lua:140-144`).
-4. **`signups` produced, never consumed.** Site builds it (`site:src/app/calendar/[id]/page.tsx:59`); addon refuses it (`addon/Core.lua:148`).
-5. **`signup`, `attendance`, `kills` accepted, never produced.** No producer in `addon/`. Their payloads are defined only by site readers (`site:src/app/calendar/actions.ts:38`, `site:src/lib/raids.ts:67,105`). UI labels also list `loot`, which no part produces or accepts (`uploader/app/ui/upload-lines.js:13`).
-6. **Version 1 hard-coded in five places.** `addon/Core.lua:36`, `site:src/lib/ingest.ts:29,50`, `site:src/app/calendar/actions.ts:178`, `uploader/core/src/lib.rs:34`. A `v2` string is silently ignored by the uploader, with no message.
+3. ~~**Import signatures are not verified.**~~ Fixed by A9 (2026-12-01): the addon checks Ed25519 on `link-ok` and `signups` with the key from the build config (`ADDON_SITE_PUBKEY`) and refuses unsigned or forged strings; a build without the key refuses them with a message. Until the owner sets the repo variable, release builds have no key (see `docs/workflow/07-open-questions.md` Q9).
+4. **`signups` produced, barely consumed.** The addon now checks its signature and notes it, but the raid list in game comes from the feed (3.7); the paste flow could be retired by the site.
+5. **`signup` v1, `attendance`, `kills` accepted, never produced.** No producer in `addon/` (sign-ups now go as `signup` v2, 3.5; loot as `loot` v1, 3.6). Their payloads are defined only by site readers (`site:src/app/calendar/actions.ts:38`, `site:src/lib/raids.ts:67,105`).
+6. **Version 1 hard-coded.** `addon/Core.lua` (`ns.export` still signs v1 for gbank, recipes, ranks), `site:src/lib/ingest.ts:50`, `site:src/app/calendar/actions.ts:178`. The uploader now extracts each accepted pair (3.1) and logs the count of the others instead of skipping them silently.
 7. **Duplicated constants.** ALPHA, MAX_STRING, MAX_DECODED in `site:src/lib/addon-codec.ts:6-9` and `uploader/core/src/envelope.rs:8-10`. Type list in `uploader/core/src/lib.rs:29`, the regex at `lib.rs:34`, and `site:src/app/api/uploader/ingest/route.ts:13`. The Lua decoder has no size limits (`addon/Codec.lua:178-187`).
 8. **Rank-name limits disagree.** Addon: 160 bytes (`addon/Guild.lua:23`). Uploader: 160 bytes, guild 96 bytes (`uploader/core/src/ranks.rs:20-21`). Site envelope path: 40 chars, guild 64 (`site:src/lib/rank-names.ts:10,44`). `/ranks` endpoint: 32 chars (`site:src/lib/rank-names.ts:114`). A 33-40 char name is accepted in a `ranks` string but refused by `/ranks`.
 9. **Two paths for rank names, one unsigned.** `/api/uploader/ranks` takes a block the uploader reads from SavedVariables, with no HMAC (`uploader/core/src/lib.rs:198-216`). The signed `ranks` string goes through ingest. Both end in `storeRankNames` (`site:src/lib/rank-sync.ts:26`, `site:src/lib/uploader.ts:81`).
 10. **`/ranks` response shape drift.** Site sends `{stored: boolean}` (`site:src/lib/rank-sync.ts:27-28`); uploader tests use `{"stored":"stored"}` (`uploader/core/src/lib.rs:337`). The parser accepts both (`uploader/core/src/ranks.rs:403-408`).
-11. **UI error map drift.** UI maps `site_refused` which the site never sends (`uploader/app/ui/upload-lines.js:75`). `bad_sig`, `not_linked`, `stale`, `unsupported_version` all show one generic line (`upload-lines.js:80`); the site's helpful `INGEST_ERR` text (`site:src/lib/ingest.ts:9-21`) never reaches the uploader.
+11. **UI error map drift.** UI maps `site_refused` which the site never sends (`uploader/app/ui/upload-lines.js:118`). `bad_sig`, `not_linked`, `stale`, `unsupported_version` still show one generic line; the new addon sync codes (4.3) have their own sentences.
 12. **Canonical JSON edge cases.** DEL (0x7F) is escaped by Lua (`addon/Codec.lua:14`) but not by `JSON.stringify` (`site:src/lib/addon-codec.ts:72`), so a tab name containing it fails with `bad_sig`. Invalid UTF-8 and `-0` also break. The Lua decoder has no surrogate pairs (`addon/Codec.lua:63-67`).
 13. **`link` identity field mismatch.** The addon sends `char.realm` (`addon/Core.lua:20-23`); the site wants `char.surname` and falls back to `realm` (`site:src/app/settings/link/actions.ts:56`). A bad class gives the "too old or too new" message (`:61`).
 14. **Fields sent but unused or unvalidated.** `recipes.skill` is ignored (`site:src/lib/crafting.ts:15-20`). Bad recipe ids are dropped, not refused (`:18`). `char.name`/`realm` in signed exports are never read. `envelope.addon` is optional in the TS type (`site:src/lib/ingest.ts:7`).
@@ -471,6 +778,12 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
 18. **Ingest size check trusts the header.** `Content-Length` is checked but `req.json()` reads the full body (`site:src/app/api/uploader/ingest/route.ts:18-20`). `/logs` reads with a cap (`site:src/lib/uploader-log-rules.ts:53-68`).
 19. **`pasteRaid` guesses the type.** Anything not starting `!BF:kills:` is treated as `attendance` (`site:src/app/calendar/actions.ts:164`).
 20. **`/api/uploader/latest` is unused** by the uploader (section 4.2). Its contract has no client.
+21. **Open risks from the addon sync contract** (owner): R-A the master looter is self-claimed (3.6.2); R-B loot recorded by
+    the addon and the same loot later imported from TMB are separate rows until TMB is retired; R-C feed bodies list every
+    linked character's GUID, name, class and level to every member; R-D a relay can delay or drop strings it carries (it
+    can't change them); the receipts section shows what arrived.
+22. **The master looter's Bank / DE buttons only set the method.** The addon has no setting for the banker or enchanter, so
+    the item is still given with Give (mockup e). A setting would need its own mockup.
 
 ---
 
@@ -491,6 +804,9 @@ Export strings (`contract/golden/strings/`), each a `.txt` (the string) plus `.j
 - `attendance.v1.txt`, `attendance.v1.json`
 - `kills.v1.txt`, `kills.v1.json`
 - `signups.v1.txt`, `signups.v1.json`
+- `signup.v2.set.txt/.json`, `signup.v2.withdraw.txt/.json`, `loot.v1.txt/.json`: made by the site (deflate stored blocks,
+  so compare decoded canonical envelopes and HMACs, not body bytes); `tests/sync_test.py` R1/R2 make the same envelopes and
+  signatures in Lua
 - `canonical.v1.json` (input object and expected canonical text, including non-ASCII and control chars)
 - `secret.v1.hex` (the test HMAC secret)
 
@@ -498,13 +814,19 @@ Negative strings (`contract/golden/strings/bad/`):
 
 - `bad-prefix.txt`, `unknown-type.txt`, `unsupported-version.txt`, `decode-failed.txt`, `too-large.txt`, `bad-envelope.txt`, `bad-sig.txt`, `stale.txt`
 
+Feed (`contract/golden/feed/`): `feed.v1.json` (a whole officer's feed made by the site, every section signed with the test
+key whose seed is the bytes 00..1f), `feed.v1.pub.hex` (its raw public key), `feed.v1.msg.txt` (the `raids` section's exact
+signed bytes), `feed.v1.bad-sig.json` (the `raids` signature changed), `SITE-README.md` (the site's notes), and
+`feed.v1.lua` (the Feed.lua the uploader writes for `feed.v1.json`, 3.7.5).
+
 HTTP pairs (`contract/golden/http/<endpoint>/<case>.request.json` and `.response.json`):
 
 - `oauth-authorize/`: `preflight`, `bad-query`, `rate-limited`, `no-session-redirect`
 - `oauth-consent/`: `approve`, `deny`, `expired`, `invalid`, `forbidden`
 - `oauth-switch/`: `switch`, `invalid`
 - `oauth-token/`: `ok`, `invalid-grant`, `forbidden`, `rate-limited`
-- `ingest/`: `ok-mixed-results`, `ok-skipped`, `duplicate`, `forbidden-gbank`, `unknown-type`, `bad-token`, `rate-limited`, `too-large`, `bad-request`
+- `ingest/`: `ok-mixed-results`, `ok-skipped`, `duplicate`, `forbidden-gbank`, `unknown-type`, `bad-token`, `rate-limited`, `too-large`, `bad-request`, `sync-results`, `sync-final-results`
+- `feed/`: `ok`, `same`, `bad-token`, `rate-limited`, `not-configured`
 - `ranks/`: `stored`, `older`, `skipped-not-officer`, `other-guild`, `bad-ranks`, `bad-time`, `not-officer`, `not-on-roster`, `bad-token`, `rate-limited`
 - `logs/`: `stored-token`, `stored-anonymous`, `bad-error-code`, `log-too-large`, `rate-limited`
 - `addon-latest/`: `ok`, `not-published`

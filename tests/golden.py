@@ -8,7 +8,11 @@ import hashlib, hmac, json, os, re, zlib
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "contract", "golden")
 ALPHA = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789()"
-TYPES = {"link": [1, 2], "gbank": [1], "recipes": [1], "ranks": [1]}
+TYPES = {"link": [1, 2], "gbank": [1], "recipes": [1], "ranks": [1], "signup": [2], "loot": [1]}
+# Made by the site (its addon sync golden generator), copied here unchanged (contract/SPEC.md 7). tests/sync_test.py proves
+# the addon makes the same envelopes and HMACs; run.py checks they are still here, byte for byte as listed in MANIFEST.json.
+VENDORED = ["strings/signup.v2.set.txt", "strings/signup.v2.set.json", "strings/signup.v2.withdraw.txt",
+            "strings/signup.v2.withdraw.json", "strings/loot.v1.txt", "strings/loot.v1.json"]
 # Golden export strings: (file name base, version). The file is strings/<base>.v<version>.txt.
 STRINGS = [("link", 1), ("gbank", 1), ("gbank.no-guild", 1), ("recipes", 1), ("ranks", 1), ("link", 2)]
 
@@ -256,13 +260,47 @@ def link_kdf_file(a):
     }, indent=2, ensure_ascii=False) + "\n"
 
 
+
+# ---------- Feed.lua (contract/SPEC.md 3.7.5), the uploader's writer rules, written from the SPEC ----------
+FEED_FETCHED = 1764547200
+FEED_ADDON = "Guildaddon"
+NAME_RE = re.compile(r"[a-z]{1,32}")
+SCOPE_RE = re.compile(r"guild|chars:Player-\d{1,5}-[0-9A-F]{8}(,Player-\d{1,5}-[0-9A-F]{8})*")
+
+
+def long_level(body):
+    """Lowest n with no ']' + n*'=' + ']' in body + ']' (so a body ending in ']' is safe too); level 0 also needs no '[['
+    in the body, which the Lua 5.1 lexer refuses inside a level-0 long string."""
+    n = 0
+    while ("]" + "=" * n + "]") in body + "]" or (n == 0 and "[[" in body):
+        n += 1
+    return n
+
+
+def feed_lua(feed, fetched=FEED_FETCHED, addon=FEED_ADDON):
+    """The Feed.lua text for a GET /api/uploader/feed 200 body (every section full, none `same`)."""
+    assert re.fullmatch(r"[0-9a-f]{16}", feed["kid"]) and feed["feed"] == 1
+    out = ["-- Written by the uploader. Do not edit.\n",
+           f'{addon}Feed = {{ feed = 1, fetched = {int(fetched)}, kid = "{feed["kid"]}", sections = {{\n']
+    for s in feed["sections"]:
+        assert NAME_RE.fullmatch(s["name"]) and SCOPE_RE.fullmatch(s["scope"]), s["name"]
+        assert re.fullmatch(r"[0-9a-f]{16}", s["rev"]) and re.fullmatch(r"[0-9a-f]{128}", s["sig"])
+        body = s["body"]
+        assert body.startswith("{") and "\r" not in body and "\0" not in body
+        eq = "=" * long_level(body)
+        out.append(f'  {{ name = "{s["name"]}", scope = "{s["scope"]}", rev = "{s["rev"]}", t = {int(s["t"])}, '
+                   f'sig = "{s["sig"]}", body = [{eq}[{body}]{eq}] }},\n')
+    out.append("} }\n")
+    return "".join(out)
+
+
 def manifest(files):
     """MANIFEST.json over every file under contract/golden (strings from here, http from cargo)."""
     entries = {}
     for dirpath, _, names in os.walk(ROOT):
         for n in names:
             rel = os.path.relpath(os.path.join(dirpath, n), ROOT).replace(os.sep, "/")
-            if rel in ("MANIFEST.json", "README.md") or rel.startswith("strings/"):
+            if rel in ("MANIFEST.json", "README.md") or (rel.startswith("strings/") and rel not in VENDORED):
                 continue
             entries[rel] = open(os.path.join(dirpath, n), "rb").read()
     for rel, text in files.items():
@@ -272,8 +310,11 @@ def manifest(files):
         "uploaderProtocol": UPLOADER_PROTOCOL,
         "generators": {"strings/": "python tests/run.py --write-golden",
                        "http/*.request.json": "WRITE_GOLDEN=1 cargo test -p guild-uploader-core golden",
-                       "http/*.response.json": "written by hand from contract/SPEC.md section 4.2; checked by the site"},
-        "pending": ["link-ok, signup, attendance, kills, signups strings: produced or read only by the site; added by a site PR",
+                       "http/*.response.json": "written by hand from contract/SPEC.md section 4.2; checked by the site",
+                       "strings/signup.v2.*, strings/loot.v1.*, feed/feed.v1.*.json, feed/feed.v1.msg.txt, feed/feed.v1.pub.hex":
+                           "made by the site (npm run gen:addon-sync-golden), copied unchanged",
+                       "feed/feed.v1.lua": "tests/golden.py feed_lua (the uploader's Feed.lua rules), checked by the cargo golden test"},
+        "pending": ["link-ok, signup v1, attendance, kills, signups strings: produced or read only by the site; added by a site PR",
                     "oauth-* http pairs: A5", "stale and bad-envelope strings: need the site's rules"],
         "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in sorted(entries.items())},
     }, indent=2) + "\n"

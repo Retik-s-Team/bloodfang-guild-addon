@@ -3,6 +3,7 @@ mod app_update;
 mod autostart;
 mod baked;
 mod config;
+mod feed_gate;
 mod install_hook;
 mod mac_update;
 mod reports;
@@ -61,6 +62,7 @@ struct AppState {
     upload_flight: upload_gate::Flight,
     addon_started: AtomicBool,
     addon_stop: Arc<AtomicBool>,
+    feed_started: AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -458,6 +460,9 @@ fn upload_once(app: &AppHandle) -> Result<(), String> {
         }
     };
     note_upload_result(&prefs, &result);
+    if let Some(sent_something) = feed_gate::after_upload(&result) {
+        spawn_feed(app, sent_something);
+    }
     let step = {
         let mut prefs = state.prefs.lock().map_err(|e| e.to_string())?;
         match upload_gate::finish_upload(&mut prefs, &state.upload_seq, seq, result) {
@@ -482,7 +487,7 @@ fn upload_once(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn upload_now(state: State<'_, AppState>) -> Result<UploadResult, String> {
+async fn upload_now(app: AppHandle, state: State<'_, AppState>) -> Result<UploadResult, String> {
     let (prefs, seq) = {
         let prefs = state.prefs.lock().map_err(|e| e.to_string())?.clone();
         (prefs, state.upload_seq.note_start())
@@ -495,6 +500,9 @@ async fn upload_now(state: State<'_, AppState>) -> Result<UploadResult, String> 
     })
     .await
     .map_err(|e| e.to_string())?;
+    if let Some(sent_something) = feed_gate::after_upload(&result) {
+        spawn_feed(&app, sent_something);
+    }
     let mut prefs = state.prefs.lock().map_err(|e| e.to_string())?;
     match upload_gate::finish_upload(&mut prefs, &state.upload_seq, seq, result) {
         upload_gate::Finish::Applied(upload) => {
@@ -661,6 +669,7 @@ async fn start_watch(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     let game = PathBuf::from(&prefs.game_folder);
     let watch_paths = if files.is_empty() { saved_variable_dirs(&game) } else { files.clone() };
     spawn_addon_auto(app.clone());
+    spawn_feed_timer(app.clone());
     if watch_paths.is_empty() {
         let mut flag = state.watching.lock().map_err(|e| e.to_string())?;
         *flag = false;
@@ -754,6 +763,57 @@ fn spawn_addon_auto(app: AppHandle) {
             }
         }
     });
+}
+
+/// Fetch the site feed on its own thread (never holds up an upload result).
+fn spawn_feed(app: &AppHandle, sent_something: bool) {
+    let app = app.clone();
+    std::thread::spawn(move || feed_once(&app, sent_something));
+}
+
+/// While the app runs: each minute, fetch the feed when it is due and a sign-in is saved.
+fn spawn_feed_timer(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if state.feed_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let stop = Arc::clone(&state.addon_stop);
+    std::thread::spawn(move || loop {
+        sleep_cancellable(feed_gate::TICK, &stop);
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        feed_once(&app, false);
+    });
+}
+
+/// One feed step: when due, fetch with the saved token, keep the merged feed and write Feed.lua into
+/// the addon folder. Outcomes are logged by core. Only `401 bad_token` drops the saved token.
+fn feed_once(app: &AppHandle, sent_something: bool) {
+    let state = app.state::<AppState>();
+    let prefs = match state.prefs.lock() {
+        Ok(prefs) => prefs.clone(),
+        Err(_) => return,
+    };
+    let Some(target) = feed_gate::target(&prefs, &config::state_path(&prefs)) else { return };
+    let now = feed_gate::unix_now();
+    if !core::feed::FeedStore::load(&target.store).due(now, sent_something) {
+        return;
+    }
+    let Ok(site) = baked::site_url() else { return };
+    let token = match config::get_token() {
+        Ok(Some(token)) => token,
+        _ => return,
+    };
+    let result = core::feed::sync_feed(&site, &token, &target.store, &target.game, &target.addon, now, sent_something);
+    if result.drops_saved_token() {
+        let saved_now = config::get_token().ok().flatten();
+        if feed_gate::drop_token_after_feed(&result, &token, saved_now.as_deref()) {
+            core::log::warn("feed", "the site rejected the uploader token; the saved sign-in was removed");
+            let _ = config::set_token("");
+            let _ = app.emit("sv-changed", &notice_err(core::UploadError::BadToken.to_string()));
+        }
+    }
 }
 
 fn sleep_cancellable(total: Duration, stop: &AtomicBool) {
@@ -1163,6 +1223,7 @@ pub fn run() {
             upload_flight: upload_gate::Flight::default(),
             addon_started: AtomicBool::new(false),
             addon_stop: Arc::new(AtomicBool::new(false)),
+            feed_started: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             get_boot,

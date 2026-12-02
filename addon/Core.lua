@@ -9,6 +9,17 @@ local DBNAME = ADDON .. "DB"
 -- command first (the one hints show), then the addon name in lower case.
 ns.slash = ns.slash or { "/" .. ADDON:lower() }
 ns.cmd = ns.slash[1]
+ns.title = ns.title or ADDON
+-- The site's Ed25519 public key (64 hex, build config ADDON_SITE_PUBKEY). Empty: site strings and the feed can't be checked,
+-- so they are refused (contract/SPEC.md 2.5 and 3.7.3).
+ns.sitePubKey = (type(ns.sitePubKey) == "string" and ns.sitePubKey:match("^%x+$") and #ns.sitePubKey == 64) and ns.sitePubKey:lower() or ""
+-- The guild site's address (build config ADDON_SITE_URL, else the origin of an https ADDON_ICON): https, no trailing slash,
+-- no quotes, backslashes or spaces. Empty: the addon names site pages by their path only.
+local function cleanUrl(u)
+  if type(u) ~= "string" or not u:match("^https://[^/%s\\\"']+") or u:find("[%s\\\"']") or u:sub(-1) == "/" then return "" end
+  return u
+end
+ns.siteUrl = cleanUrl(ns.siteUrl)
 
 function ns.print(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff4fc3f7" .. ADDON .. "|r " .. msg) end
 
@@ -26,6 +37,25 @@ function ns.notLinked()
   ns.print("This character isn't linked yet. Get a code on the site's Link page, then type " .. ns.cmd .. " link <code>.")
 end
 
+-- The envelope `char` for a character on this WoW account: the logged-in one from the client, others from `toons`.
+function ns.charFor(guid)
+  if guid == UnitGUID("player") then return ns.me() end
+  local t = db().toons and db().toons[guid]
+  if t and t.name then return { guid = guid, name = t.name, realm = t.realm } end
+end
+
+-- Signed export as any character linked on this WoW account (signup v2 signs as the chosen character, loot as the
+-- recorder). No guild block: signup, loot and link strings never carry one. Returns the string and its envelope id, or
+-- nil and a reason.
+function ns.exportAs(guid, ty, v, p)
+  local c = db().chars[guid]
+  if not (c and c.secret) then return nil, "not-linked" end
+  local ch = ns.charFor(guid)
+  if not ch then return nil, "unknown" end
+  local env = { id = ns.randomHex(16), t = GetServerTime(), addon = ns.version, char = ch, p = p }
+  return ns.encodeString(ty, v, env, c.secret), env.id
+end
+
 -- Envelope per contract/SPEC.md. Returns the string, or nil when this character isn't linked.
 function ns.export(ty, p)
   local secret = ns.secret()
@@ -37,9 +67,10 @@ function ns.export(ty, p)
 end
 
 -- Outbox: the newest string per key (e.g. "gbank", "recipes:<guid>:Alchemy"). The uploader reads it from
--- SavedVariables after a /reload or logout; members without the uploader copy it with "<cmd> export".
+-- SavedVariables after a /reload or logout; members without the uploader copy it with "<cmd> export". Each entry names
+-- the character that made it and this WoW account (db().account), so several accounts' files merge without doubt.
 function ns.queue(key, ty, s)
-  db().outbox[key] = { type = ty, s = s, t = GetServerTime() }
+  db().outbox[key] = { type = ty, s = s, t = GetServerTime(), guid = UnitGUID("player"), account = db().account }
 end
 
 -- ---------- copy / paste window ----------
@@ -90,7 +121,7 @@ end
 local function linkV1(code)
   local env = linkFields()
   env.p.code = code
-  ns.showCopy("Copy this link string and paste it on the site's Link page", ns.encodeString("link", 1, env, nil))
+  return ns.encodeString("link", 1, env, nil)
 end
 
 -- v2 code normalization (SPEC 3.3.2): the 26-character code, or nil.
@@ -104,7 +135,7 @@ end
 -- v2 (SPEC 3.3): the secret is derived from the code, kept at once (the newest link wins, 3.3.3), and the string the
 -- site needs is signed with it. Nothing comes back from the site.
 local SALT = "BF-LINK-V2"
-local function linkV2(code)
+local function linkV2(code, quiet)
   local guid = UnitGUID("player")
   local chars = db().chars
   local old = chars[guid]
@@ -114,36 +145,77 @@ local function linkV2(code)
   chars[guid] = { secret = secret, linkedAt = GetServerTime(), lookup = lookup, n = n }
   local env = linkFields()
   env.p.lookup, env.p.n = lookup, n
-  ns.showCopy("Copy this string and paste it on the site's Link page. Nothing comes back to paste here.", ns.encodeString("link", 2, env, secret))
-  if old and old.secret and old.lookup ~= lookup then
-    ns.print("This character was already linked. Paste the string on the site to finish, or its uploads are refused until you link it again.")
-  else
-    ns.print("Paste the string on the site's Link page to finish linking this character.")
+  local s = ns.encodeString("link", 2, env, secret)
+  -- The uploader on this PC posts it from the outbox (contract/SPEC.md 3.3.9); pasting on the site stays the fallback.
+  -- Never relayed to a guildmate: the site only takes a link string from the code owner's own uploader.
+  if ns.outbox then ns.outbox.put("link:" .. guid, "link", s, { label = "Link", sub = env.char.name, guid = guid, id = env.id }) end
+  local relink = old and old.secret and old.lookup ~= lookup
+  if not quiet then
+    ns.showCopy("Copy this string and paste it on the site's Link page. Nothing comes back to paste here.", s)
+    if relink then
+      ns.print("This character was already linked. Paste the string on the site to finish, or its uploads are refused until you link it again.")
+    else
+      ns.print("Paste the string on the site's Link page to finish linking this character.")
+    end
   end
   for _, fn in ipairs(ns.afterLink) do fn() end
+  return s, relink
+end
+
+-- Link from the window (mockups b2-b5) or the slash command. Returns { ok = true, version, s, relink } or
+-- { ok = false, err = "code" } (not a site code). `quiet`: no copy box and no chat lines (the window shows the string).
+function ns.linkStart(arg, quiet)
+  local raw = (arg or ""):gsub("[%s%-]", ""):upper()
+  if #raw == 8 and raw:match("^[A-Z0-9]+$") then return { ok = true, version = 1, s = linkV1(raw) } end
+  local code = ns.linkCode(arg)
+  if not code then return { ok = false, err = "code" } end
+  local s, relink = linkV2(code, quiet)
+  return { ok = true, version = 2, s = s, relink = relink and true or false }
 end
 
 local function link(arg)
-  local raw = (arg or ""):gsub("[%s%-]", ""):upper()
-  if #raw == 8 and raw:match("^[A-Z0-9]+$") then return linkV1(raw) end
-  local code = ns.linkCode(arg)
-  if not code then ns.print("Usage: " .. ns.cmd .. " link <code from the site's Link page>") return end
-  linkV2(code)
+  local r = ns.linkStart(arg)
+  if not r.ok then ns.print("Usage: " .. ns.cmd .. " link <code from the site's Link page>") return end
+  if r.version == 1 then ns.showCopy("Copy this link string and paste it on the site's Link page", r.s) end
 end
 
--- Site -> addon imports. Owner decision, 2026-11-04: the Ed25519 signature is not checked yet (OPEN-QUESTIONS);
--- the import is only accepted for the character it names.
+-- A9 (contract/SPEC.md 2.5): a site -> addon string is signed with Ed25519 over the canonical JSON of {id, t, char:{guid}, p}.
+-- Returns true, or false and a reason: "nokey" (this build ships no site key), "sig" (missing or wrong signature).
+function ns.verifyImport(j)
+  if ns.sitePubKey == "" or not ns.ed25519Verify then return false, "nokey" end
+  if type(j) ~= "table" or type(j.sig) ~= "string" or not j.sig:match("^%x+$") or #j.sig ~= 128 or type(j.char) ~= "table" then return false, "sig" end
+  local ok, text = pcall(ns.jsonEncode, { id = j.id, t = j.t, char = { guid = j.char.guid }, p = j.p })
+  if not ok then return false, "sig" end
+  if ns.ed25519Verify(ns.fromHex(ns.sitePubKey), text, ns.fromHex(j.sig:lower())) then return true end
+  return false, "sig"
+end
+
+-- Site -> addon imports, accepted only with a valid site signature (A9) and only for the character they name.
 local function import(text)
-  local ty, v, j = ns.decodeString(text)
+  local ty, v, j = ns.decodeString(text, true)
   if not ty then ns.print("That isn't a site string. Copy the whole string again.") return end
   if v > 1 then ns.print("That string is newer than this addon. Update the addon.") return end
   if type(j.char) ~= "table" or j.char.guid ~= UnitGUID("player") then ns.print("That string is for a different character. Log in to it and import there.") return end
+  if ty == "link-ok" or ty == "signups" then
+    local ok, why = ns.verifyImport(j)
+    if not ok and why == "nokey" then
+      ns.print("This addon build can't check site strings (it has no site key), so it can't import them. Update the addon from the site.") return
+    elseif not ok then
+      ns.print("That string isn't signed by the site. Copy it again from the site; nothing was changed.") return
+    end
+  end
   if ty == "link-ok" then
     local s = type(j.p) == "table" and j.p.secret
     if type(s) ~= "string" or not s:match("^%x+$") or #s ~= 64 then ns.print("That link string is damaged.") return end
     db().chars[j.char.guid] = { secret = s:lower(), linkedAt = GetServerTime() }
     ns.print("Linked. This character can now send signed exports.")
     for _, fn in ipairs(ns.afterLink) do fn() end
+  elseif ty == "signups" then
+    -- Checked and noted; the raid list itself comes from the site feed (Raids & Signups).
+    local p = type(j.p) == "table" and j.p or {}
+    local n = type(p.roster) == "table" and #p.roster or 0
+    db().imports = { signups = { eventId = p.eventId, t = j.t, n = n } }
+    ns.print(("Raid sign-ups checked: %d on the list. Open %s for raids and sign-ups."):format(n, ns.cmd))
   else
     ns.print("Imports of type " .. ty .. " aren't supported by this version yet.")
   end
@@ -171,7 +243,7 @@ ns.commands.export = function(arg)
 end
 ns.commands.help = function()
   local c = ns.cmd
-  ns.print(("%s link <code> · %s import · %s export [gbank|recipes] · %s ranks · %s location on|off · %s where · %s version"):format(c, c, c, c, c, c, c)
+  ns.print(("%s (window) · %s link <code> · %s import · %s export [gbank|recipes] · %s ranks · %s location on|off · %s where · %s version"):format(c, c, c, c, c, c, c, c)
     .. (#ns.slash > 1 and (" (or " .. table.concat(ns.slash, ", ", 2) .. ")") or ""))
 end
 -- One SlashCmdList key per addon (its folder name), with every configured command as SLASH_<KEY>1..n.
@@ -179,7 +251,8 @@ local KEY = ADDON:upper():gsub("[^A-Z0-9]", "")
 for i, c in ipairs(ns.slash) do _G["SLASH_" .. KEY .. i] = c end
 SlashCmdList[KEY] = function(msg)
   local cmd, arg = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
-  local fn = ns.commands[(cmd or ""):lower()] or ns.commands.help
+  -- No argument opens the window (when the UI is loaded); anything unknown prints the help line.
+  local fn = (cmd == "" and ns.commands.show) or ns.commands[(cmd or ""):lower()] or ns.commands.help
   fn(arg or "")
 end
 
@@ -195,12 +268,60 @@ function ns.on(event, fn)
   return true
 end
 ev:SetScript("OnEvent", function(_, event, ...) for _, fn in ipairs(ns.events[event]) do fn(...) end end)
+-- This WoW account's id: random, made once, kept in the account-wide SavedVariables. It doesn't use math.random, so the
+-- addon's other random values (export ids, link nonces) stay as they were.
+local function newAccountId()
+  local seed = table.concat({ tostring(GetServerTime()), tostring(GetTime and GetTime() or 0), tostring({}), tostring(UnitGUID("player")),
+    tostring(collectgarbage and collectgarbage("count") or 0) }, ":")
+  return ns.toHex(ns.sha256(seed)):sub(1, 16)
+end
+ns.WINDOW_SCALE_MIN, ns.WINDOW_SCALE_MAX = 0.6, 1.4
+-- The settings this build uses (Settings page, Comms, the window's position).
+local SETTINGS = { location = true, toast = true, pos = true }
+
+-- All saved data is account-wide (## SavedVariables, one file per WoW account); characters are keyed by GUID.
 ns.on("ADDON_LOADED", function(name)
   if name ~= ADDON then return end
   local d = _G[DBNAME] or {}
   d.chars, d.outbox, d.settings = d.chars or {}, d.outbox or {}, d.settings or {}
+  d.toons, d.relay, d.verified = d.toons or {}, d.relay or {}, d.verified or {}
+  d.feedCache = d.feedCache or { guild = {}, chars = {} }
+  d.loot = d.loot or { sessions = {} }
+  if type(d.account) ~= "string" or not d.account:match("^%x+$") then d.account = newAccountId() end
   if d.settings.location == nil then d.settings.location = true end -- on by default, opt-out (SPEC §18)
+  -- Older builds kept the window scale in settings.scale: it becomes windowScale (set by the window's resize grip; nil =
+  -- 100%). Then every setting this build doesn't use (the old roll convention, the old scale) is dropped.
+  local legacy = tonumber(d.settings.scale)
+  if legacy and d.windowScale == nil and math.abs(legacy - 1) > 0.005 then
+    d.windowScale = math.max(ns.WINDOW_SCALE_MIN, math.min(ns.WINDOW_SCALE_MAX, legacy))
+  end
+  for k in pairs(d.settings) do if not SETTINGS[k] then d.settings[k] = nil end end
   _G[DBNAME] = d
   pcall(math.randomseed, GetServerTime() + math.floor((GetTime() % 1) * 1e6))
   for _, fn in ipairs(ns.ready or {}) do fn() end
+end)
+
+-- Every character that logs in with the addon is remembered for the Characters page and for signing as it later
+-- (`toons[guid]`: name, realm, class, level, guild name or false, last login).
+function ns.rememberMe()
+  local guid = UnitGUID("player")
+  local d = db()
+  if not guid or not d then return end
+  d.toons = d.toons or {}
+  local me = ns.me()
+  local _, class = UnitClass("player")
+  local guild = false
+  if IsInGuild and IsInGuild() and GetGuildInfo then
+    local ok, g = pcall(GetGuildInfo, "player")
+    if ok and type(g) == "string" and g ~= "" then guild = g end
+  end
+  d.toons[guid] = { name = me.name, realm = me.realm, class = class, level = UnitLevel("player"), guild = guild, t = GetServerTime(),
+    account = d.account }
+end
+ns.on("PLAYER_LOGIN", ns.rememberMe)
+ns.on("PLAYER_GUILD_UPDATE", ns.rememberMe)
+ns.on("PLAYER_LEVEL_UP", function(level)
+  ns.rememberMe()
+  local t = db().toons[UnitGUID("player")]
+  if t and tonumber(level) then t.level = tonumber(level) end
 end)

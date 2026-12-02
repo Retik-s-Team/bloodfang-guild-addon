@@ -1,6 +1,6 @@
 """Checks a built addon zip: TOC icon line and file, generated Config.lua, and that loading the packaged Lua registers
 exactly the configured slash commands (short + addon name) and never /bf."""
-import io, re, sys, zipfile
+import io, os, re, sys, zipfile
 import lupa.lua51 as L51
 from PIL import Image
 
@@ -17,7 +17,16 @@ assert im.format == "TGA" and im.size == (64, 64) and im.mode == "RGBA", (im.for
 
 files = [l.strip().replace("\\", "/") for l in toc.splitlines() if l.strip() and not l.startswith("##")]
 assert files[0] == "Config.lua", files
+# Feed.lua is listed (the uploader writes it into the installed folder, contract/SPEC.md 3.7.5) but never shipped, so an
+# update can't replace it.
+assert "Feed.lua" in files and f"{name}/Feed.lua" not in names, "Feed.lua must be listed in the TOC and not shipped"
+files = [f for f in files if f != "Feed.lua"]
 for f in files: assert f"{name}/{f}" in names, f
+config = z.read(f"{name}/Config.lua").decode()
+want_key = sys.argv[5] if len(sys.argv) > 5 else ""
+assert f'ns.sitePubKey = "{want_key}"' in config, config
+want_url = sys.argv[6] if len(sys.argv) > 6 else ""
+assert f'ns.siteUrl = "{want_url}"' in config.splitlines(), config
 
 lua_src = {f: z.read(f"{name}/{f}").decode("utf-8") for f in files}
 for f, src in lua_src.items():
@@ -25,7 +34,7 @@ for f, src in lua_src.items():
     assert not re.search(r"/bf\b", src), f"/bf left in {f}"
 
 lua = L51.LuaRuntime()
-lua.execute(open(__file__.rsplit("/", 1)[0] + "/bitshim.lua").read())
+lua.execute(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bitshim.lua")).read())
 lua.execute(r'''
 SlashCmdList = {} printed = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) printed[#printed+1] = m end }

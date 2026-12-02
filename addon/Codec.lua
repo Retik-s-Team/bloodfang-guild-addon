@@ -10,6 +10,9 @@ local function u(x) return x % M32 end -- the game returns unsigned, LuaJIT sign
 -- ---------- JSON (sorted keys, integers only; matches the site's canonical()) ----------
 local ARRAY = {}
 function ns.array(t) return setmetatable(t or {}, ARRAY) end
+-- JSON null, kept only when a signed import is decoded for verification (ns.jsonDecode(s, true)), so the signed
+-- canonical text can be rebuilt exactly.
+ns.NULL = setmetatable({}, { __tostring = function() return "null" end })
 local esc = { ['"'] = '\\"', ['\\'] = '\\\\', ['\b'] = '\\b', ['\f'] = '\\f', ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t' }
 local function str(s) return '"' .. s:gsub('[%c"\\]', function(c) return esc[c] or format("\\u%04x", byte(c)) end) .. '"' end
 local function isArray(t)
@@ -20,7 +23,8 @@ local function isArray(t)
 end
 local function enc(v, out)
   local ty = type(v)
-  if ty == "string" then out[#out + 1] = str(v)
+  if v == ns.NULL then out[#out + 1] = "null"
+  elseif ty == "string" then out[#out + 1] = str(v)
   elseif ty == "number" then
     assert(v == floor(v) and v > -2^53 and v < 2^53, "integers only")
     out[#out + 1] = format("%.0f", v)
@@ -46,8 +50,8 @@ local function enc(v, out)
 end
 function ns.jsonEncode(v) local out = {} enc(v, out) return concat(out) end
 
--- Small JSON decoder for site -> addon imports.
-function ns.jsonDecode(s)
+-- Small JSON decoder for site -> addon imports and feed bodies. `keepNull`: null becomes ns.NULL instead of nil.
+function ns.jsonDecode(s, keepNull)
   local i = 1
   local function ws() i = s:find("[^ \t\r\n]", i) or #s + 1 end
   local val
@@ -94,7 +98,7 @@ function ns.jsonDecode(s)
     elseif c == '"' then return strv()
     elseif s:sub(i, i + 3) == "true" then i = i + 4 return true
     elseif s:sub(i, i + 4) == "false" then i = i + 5 return false
-    elseif s:sub(i, i + 3) == "null" then i = i + 4 return nil
+    elseif s:sub(i, i + 3) == "null" then i = i + 4 if keepNull then return ns.NULL end return nil
     else
       local n = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", i)
       if not n or n == "" then error("bad value") end
@@ -181,13 +185,13 @@ function ns.encodeString(ty, v, env, secretHex)
   local L = deflate()
   return "!BF:" .. ty .. ":v" .. v .. ":" .. L:EncodeForPrint(L:CompressDeflate(ns.jsonEncode(env), { level = 9 }))
 end
-function ns.decodeString(s)
+function ns.decodeString(s, keepNull)
   local ty, v, body = (s or ""):gsub("^%s+", ""):gsub("%s+$", ""):match("^!BF:([a-z%-]+):v(%d+):(.+)$")
   if not ty then return nil, "bad_prefix" end
   local L = deflate()
   local bin = L:DecodeForPrint(body)
   local txt = bin and L:DecompressDeflate(bin)
-  local j = txt and ns.jsonDecode(txt)
+  local j = txt and ns.jsonDecode(txt, keepNull)
   if type(j) ~= "table" then return nil, "decode_failed" end
   return ty, tonumber(v), j
 end

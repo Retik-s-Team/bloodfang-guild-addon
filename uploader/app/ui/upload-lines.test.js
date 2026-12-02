@@ -130,6 +130,90 @@ console.log("upload-lines.test.js ok");
   assert.strictEqual(sentHeading({ failed: true }), null);
 }
 
+// Addon sync (contract/SPEC.md 4.3): signup, loot and link results, and the final codes.
+{
+  const api = require("./upload-lines.js");
+  assert.strictEqual(api.TYPE_LABELS.signup, "Raid sign-up");
+  assert.strictEqual(api.TYPE_LABELS.loot, "Loot");
+  assert.strictEqual(api.TYPE_LABELS.link, "Character link");
+
+  const lines = [
+    "signup refused level",
+    "loot accepted 2 (1 entry refused)",
+    "link taken",
+    "signup accepted",
+    "link accepted",
+  ];
+  const parts = api.partitionUploadLines(lines);
+  assert.deepStrictEqual(parts.accepted, ["loot accepted 2 (1 entry refused)", "signup accepted", "link accepted"]);
+  assert.deepStrictEqual(parts.refused, [
+    { ty: "signup", error: "refused", reason: "level" },
+    { ty: "link", error: "taken" },
+  ]);
+  assert.strictEqual(api.humanizeUploadLines(lines), "Loot · Raid sign-up · Character link");
+  assert.deepStrictEqual(
+    api.sentList(lines, [{ ty: "loot", n: 2 }]),
+    ["Raid sign-up", "Loot: 2 entries (1 refused)", "Character link"],
+  );
+  assert.deepStrictEqual(api.sentList(["loot accepted 1 (3 entries refused)"], [{ ty: "loot", n: 1 }]), ["Loot: 1 entry (3 refused)"]);
+  assert.deepStrictEqual(api.sentList(["loot accepted 0"], [{ ty: "loot", n: 0 }]), ["Loot: 0 entries"]);
+  assert.strictEqual(api.formatStatus({ acceptedCount: parts.accepted.length, refusedCount: parts.refused.length }), "Sent, with an error");
+
+  const one = (line) => api.refusalMessage(api.partitionUploadLines([line]).refused);
+  const reasons = {
+    perm: "This character's rank can't sign up for raids.",
+    group: "That raid isn't open for sign-ups.",
+    static: "That raid has a fixed roster. Ask an officer.",
+    char: "That character isn't linked to your account on the site.",
+    level: "Only level 60 characters can sign up.",
+    clash: "You're already signed up for a raid in the same instance at that time.",
+    one: "Another of your characters is already signed up for that raid.",
+    spec: "That spec doesn't belong to the character's class.",
+    note: "The note is too long (140 characters at most).",
+    none: "There was no sign-up to withdraw.",
+    save: "The site couldn't save the sign-up. Try again later.",
+  };
+  assert.deepStrictEqual(Object.keys(api.SIGNUP_REASONS).sort(), Object.keys(reasons).sort());
+  for (const [code, sentence] of Object.entries(reasons)) {
+    const note = one(`signup refused ${code}`);
+    assert.strictEqual(note.title, "Sign-up not saved");
+    assert.strictEqual(note.message, `${sentence} This sign-in is still saved.`, code);
+    assert.strictEqual(note.dropsToken, false);
+    assert.doesNotMatch(note.message, /refused/);
+  }
+  // An unknown or missing reason, and odd codes that look like object keys, fall back to a plain sentence.
+  assert.strictEqual(one("signup refused").message, "The site didn't accept the sign-up. This sign-in is still saved.");
+  assert.strictEqual(one("signup refused brand_new").message, "The site didn't accept the sign-up. This sign-in is still saved.");
+  assert.strictEqual(one("signup refused constructor").message, "The site didn't accept the sign-up. This sign-in is still saved.");
+  assert.strictEqual(one("loot refused").message, "The site didn't accept this. This sign-in is still saved.");
+
+  const cases = [
+    ["signup superseded", "Sign-up not saved", "The site already has a newer change."],
+    ["loot superseded", "Loot list not saved", "The site already has a newer change."],
+    ["loot no_event", "Loot list not saved", "The site found no raid night for this loot list."],
+    ["link taken", "Character not linked", "That character is already linked to another account."],
+    ["link rate_limited", "Character not linked", "The site asked us to slow down. Try again in an hour."],
+    ["link not_allowed", "Character not linked", "The link code isn't yours, was already used, or has expired. Make a new one in game."],
+    ["loot forbidden", "Loot list not saved", "Only an officer, the raid lead or the master looter can send a loot list."],
+    ["link forbidden", "Character not linked", "The site doesn't let this account link characters."],
+    ["signup forbidden", "Sign-up not saved", "The site didn't accept this."],
+  ];
+  for (const [line, title, sentence] of cases) {
+    const note = one(line);
+    assert.strictEqual(note.title, title, line);
+    assert.strictEqual(note.message, `${sentence} This sign-in is still saved.`, line);
+    assert.doesNotMatch(note.message, /superseded|no_event|rate_limited|not_allowed|_/, line);
+    assert.strictEqual(note.dropsToken, false);
+  }
+  // Mixed types keep the general title; guild bank still wins.
+  assert.strictEqual(one("recipes taken").title, "Some strings were not accepted");
+  const mixedSync = api.refusalMessage(api.partitionUploadLines(["signup superseded", "link taken"]).refused);
+  assert.strictEqual(mixedSync.title, "Some strings were not accepted");
+  assert.strictEqual(mixedSync.message, "The site already has a newer change. That character is already linked to another account. This sign-in is still saved.");
+  assert.strictEqual(api.refusalMessage(api.partitionUploadLines(["gbank forbidden", "loot no_event"]).refused).title, "Couldn't send guild bank");
+}
+console.log("upload-lines.test.js addon sync ok");
+
 {
   /* R3: a row the site skipped on purpose ("ranks skipped (not_officer)") is neither sent nor refused. */
   const only = partitionUploadLines(["ranks skipped (not_officer)", "ranks skipped"]);
