@@ -30,6 +30,7 @@ jobs:
           ADDON_SLASH: ${{ vars.ADDON_SLASH }}
           ADDON_ICON: ${{ vars.ADDON_ICON }}
           ADDON_SITE_URL: ${{ vars.ADDON_SITE_URL }}
+          ADDON_SITE_PUBKEY: ${{ vars.ADDON_SITE_PUBKEY }}
         run: PATH=/tmp/v/bin:$PATH scripts/build-addon.sh "${GITHUB_REF_NAME#addon-v}"
       - name: SHA256SUMS
         run: cd dist && cat *.sha256 > SHA256SUMS
