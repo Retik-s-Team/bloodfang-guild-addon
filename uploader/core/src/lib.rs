@@ -142,7 +142,7 @@ impl Outcome {
     /// The site took the string (or already had it). A string the site skipped on purpose was not taken.
     pub fn accepted(&self) -> bool { self.skipped.is_none() && (self.ok || self.error.as_deref() == Some("duplicate")) }
 
-    /// One short line for the window and the log, `<type> <result>`: `signup accepted`,
+    /// One short line for the window, `<type> <result>`: `signup accepted`,
     /// `loot accepted 2 (1 entry refused)`, `signup refused level`, `link taken`, `gbank bad_sig`,
     /// `ranks skipped (not_officer)`.
     pub fn line(&self) -> String {
@@ -172,6 +172,16 @@ fn is_code(s: &str) -> bool { !s.is_empty() && s.len() <= 40 && s.bytes().all(|b
 
 /// A site reason code we are willing to keep and log (`is_code`).
 pub(crate) fn reason_code(s: &str) -> Option<String> { is_code(s).then(|| s.to_string()) }
+
+/// One result as the log shows it: `gbank ok`, `recipes bad_sig`, `ranks skipped (not_officer)`.
+fn outcome_log(o: &Outcome) -> String {
+    let ty = o.ty.as_deref().unwrap_or("?");
+    match &o.skipped {
+        Some(code) => format!("{ty} skipped ({code})"),
+        None if o.ok => format!("{ty} ok"),
+        None => format!("{ty} {}", o.error.as_deref().unwrap_or("refused")),
+    }
+}
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -284,7 +294,7 @@ pub fn post(site: &str, token: &str, strings: &[String]) -> Result<Vec<Outcome>,
         Err(ureq::Error::Transport(t)) => Err(UploadError::Network(http::error_chain(&t))),
     };
     match &out {
-        Ok(results) => log::info("upload", &format!("ingest {} string(s): {}", strings.len(), results.iter().map(Outcome::line).collect::<Vec<_>>().join(", "))),
+        Ok(results) => log::info("upload", &format!("ingest {} string(s): {}", strings.len(), results.iter().map(outcome_log).collect::<Vec<_>>().join(", "))),
         Err(e) => log::error("upload", &format!("ingest {} string(s) failed: {e}", strings.len())),
     }
     out
@@ -510,8 +520,8 @@ mod tests {
         // Old answers are unchanged: no `skipped` means accepted or refused as before.
         assert!(done(&out[1]) && !skipped(&out[1]) && out[1].skipped.is_none());
         assert!(!done(&out[2]) && !skipped(&out[2]));
-        assert_eq!(out[0].line(), "ranks skipped (not_officer)");
-        assert_eq!(out[1].line(), "gbank accepted");
+        assert_eq!(outcome_log(&out[0]), "ranks skipped (not_officer)");
+        assert_eq!(outcome_log(&out[1]), "gbank ok");
         assert!(!out[0].accepted() && out[1].accepted(), "a skipped string is not counted as sent");
         // Only short [a-z_] codes are kept; anything else is still a skip, with neutral text.
         let odd = interpret_ingest(200, r#"{"results":[{"type":"ranks","ok":true,"skipped":"upl_secret Not Officer"}]}"#).unwrap();
