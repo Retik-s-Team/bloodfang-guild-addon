@@ -42,6 +42,12 @@ source carries it. Pushing the tag publishes the release.
     through up to 50 or more.
   - Saved data stays account-wide; outbox entries, relayed strings, characters and loot recordings name the character's
     GUID and the WoW account (a random id), so several accounts' files merge without doubt.
+- Owner review, round 4:
+  - The window and its dialogs have no bottom Close button. The X at the top and Esc still close them (a dialog first,
+    then the window).
+  - First-run Home shows a "Get the uploader" button when the build has a site address (`ADDON_SITE_URL`, else the
+    origin of an https `ADDON_ICON`). It shows that address to copy. Without an address the button is hidden. The
+    release workflow passes the `ADDON_SITE_URL` repo variable, like `ADDON_ICON`.
 - Uploader: posts `signup` v2, `loot` v1 and `link` v2 strings (its own and relayed ones), reads the new result fields
   and treats the new final answers as handled, fetches the feed after each upload and every 15 minutes, writes
   `Feed.lua`, and keeps `Feed.lua` through addon updates. Its window says it writes that file.
