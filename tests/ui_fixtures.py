@@ -15,7 +15,10 @@ sys.path.insert(0, HERE)
 import harness, golden, signing  # noqa: E402
 
 FRAMES = ["a", "a2", "b1", "b2", "b3", "b4", "b5", "c1", "c2", "c3", "d1", "d2", "d3", "e", "f1", "settings",
-          "home-full", "b5-url", "f1-outbox", "f1-log"]
+          "home-full", "b5-url", "f1-outbox", "f1-log",
+          # master loot (mockups addon-loot-v1)
+          "ml-e", "ml-e2", "ml-e-pass", "ml-e-pass-done", "ml-e-pass-override", "ml-e-raider", "ml-d2", "ml-d2-raider",
+          "ml-d2-raider-min", "ml-d2-override", "ml-d3", "ml-settings-loot"]
 ACCOUNT = "a1b2c3d4e5f60718"               # db().account of the fixtures' WoW account
 
 ME = harness.GUID                       # Player-4395-0ABCDEF1, "Testchar"
@@ -391,20 +394,24 @@ def _f_e(label):
     loot = [{"item": 17076, "name": "Bonereaver's Edge", "quality": 4}, {"item": 16915, "name": "Netherwind Pants", "quality": 4},
             {"item": 18817, "name": "Crown of Destruction", "quality": 4}]
     g.E2E_LOOT = lua.table_from([lua.table_from(x) for x in loot])
-    # The default loot window, where the client puts it (a stand-in frame: the stub has no Blizzard UI).
-    lua.execute("""
-      local s = 768 / 1080
-      local lf = CreateFrame("Frame", "LootFrame", UIParent)
-      lf:SetSize(200 * s, 250 * s)
-      lf:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 520 * s, -300 * s)
-      local bg = lf:CreateTexture(nil, "BACKGROUND") bg:SetAllPoints(lf) bg:SetColorTexture(.08, .06, .05, .9)
-      lf.bg = bg
-    """)
+    loot_frame(lua)
     fire = lua.eval("function(e, ...) E2E_FIRE(e, ...) end")
     fire("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
     fire("LOOT_OPENED")
     fire("CHAT_MSG_LOOT", "Testdagger receives loot: |cffa335ee|Hitem:17066::::::::60:::::|h[Drillborer Disk]|h|r.")
     return lua, ns
+
+
+def loot_frame(lua, x=520, y=300):
+    """The default loot window, where the client puts it (a stand-in frame: the stub has no Blizzard UI)."""
+    lua.execute("""
+      local s = 768 / 1080
+      local lf = CreateFrame("Frame", "LootFrame", UIParent)
+      lf:SetSize(200 * s, 250 * s)
+      lf:SetPoint("TOPLEFT", UIParent, "TOPLEFT", %d * s, -%d * s)
+      local bg = lf:CreateTexture(nil, "BACKGROUND") bg:SetAllPoints(lf) bg:SetColorTexture(.08, .06, .05, .9)
+      lf.bg = bg
+    """ % (x, y))
 
 
 def _f_f1(label):
@@ -504,6 +511,265 @@ def _f_f1_outbox(label):
 def _f_f1_log(label):
     lua, ns = _sync_r3(label)
     _show(lua, ns, "sync", tab="log")
+    return lua, ns
+
+
+# ---------------------------------------------------------------- master loot (mockups addon-loot-v1, rules 8-11)
+# Item ids and names are game data; every character is a neutral fixture. Tonight's raid is group 1 (Molten Core).
+CAPE, SULFURAS, BINDINGS, STAFF = 17107, 17182, 16799, 18842
+ML_ITEMS = {CAPE: ["Dragon's Blood Cape", 4, ICON + "INV_Misc_Cape_18"], SULFURAS: ["Sulfuras, Hand of Ragnaros", 5, ICON + "INV_Hammer_Unique_Sulfuras"],
+            BINDINGS: ["Arcanist Bindings", 4, ICON + "INV_Belt_29"], STAFF: ["Staff of Dominance", 4, ICON + "INV_Staff_13"]}
+ABSENT = guid(0x200)                    # Testabsent: on the raid's group, not in the raid tonight
+
+
+def ml_list(name, entries, groups=(1,), priority=None):
+    g, cls = (PEOPLE[name][0], PEOPLE[name][1]) if name in PEOPLE else (ABSENT, "WARRIOR")
+    d = {"guid": g, "name": name, "class": cls, "groups": list(groups), "lockedAt": at(1, 0), "entries": [list(e) for e in entries]}
+    if priority is not None:
+        d["priority"] = priority
+    return d
+
+
+def wishlists():
+    """The `wishlists` feed section (contract/SPEC.md 3.8.5) for the master-loot fixtures and tests:
+    cape: rank 1 Testaxe, Testblade, Testwin (3 tied); Testabsent (not in the raid), Testhymn (struck through), Teststab
+    (group 2) and Testrime (no priority) are left out at rank 1; rank 2 Testcurse, Testfrost (Testlight received it);
+    rank 4 Testchar (the master looter), Testknife, Testspark. Staff: Testspark alone at rank 1. Bindings (BoE): nobody.
+    Sulfuras: council. Testtotem has an empty list (no priority); Teststorm and Testmend have none."""
+    lists = [
+        ml_list("Testwin", [(CAPE, 1, 1, 0)]),
+        ml_list("Testaxe", [(CAPE, 1, 1, 0), (STAFF, 3, 1, 0)]),
+        ml_list("Testblade", [(CAPE, 1, 1, 0)]),
+        ml_list("Testabsent", [(CAPE, 1, 1, 0)]),
+        ml_list("Testhymn", [(CAPE, 1, 1, 1), (STAFF, 5, 1, 0)]),
+        ml_list("Teststab", [(CAPE, 1, 1, 0)], groups=(2,)),
+        ml_list("Testrime", [(CAPE, 1, 1, 0)], priority=False),
+        ml_list("Testcurse", [(CAPE, 2, 1, 0)]),
+        ml_list("Testfrost", [(CAPE, 2, 1, 0)]),
+        ml_list("Testlight", [(CAPE, 2, 1, 2)]),
+        ml_list("Testchar", [(CAPE, 4, 2, 0), (CAPE, 7, 1, 2)]),
+        ml_list("Testknife", [(CAPE, 4, 1, 0)]),
+        ml_list("Testspark", [(CAPE, 4, 1, 0), (STAFF, 1, 1, 0)]),
+        ml_list("Testtotem", []),
+    ]
+    return {"phase": {"id": "p1", "name": "Phase 1", "raids": [1], "lockAt": at(1, 0)}, "council": [SULFURAS],
+            "items": [{"id": CAPE, "unique": False, "boe": False}, {"id": BINDINGS, "unique": False, "boe": True},
+                      {"id": STAFF, "unique": True, "boe": False}, {"id": SULFURAS, "unique": True, "boe": False}],
+            "lists": lists}
+
+
+ML_STUBS = r"""
+E2E_CHAT, E2E_ROLLS = {}, {}
+SendChatMessage = function(m, ch) E2E_CHAT[#E2E_CHAT + 1] = { m = m, ch = ch } end
+RandomRoll = function(lo, hi) E2E_ROLLS[#E2E_ROLLS + 1] = { lo = lo, hi = hi } end
+"""
+
+
+def _ml_rt(label, data=True, ml=True, banker="Testtide", enchanter="Testfrost"):
+    """Tonight's raid with the master-loot fixtures: Testchar is the master looter (ml=True) or a raider; the loot session
+    is new; Banker and Enchanter are set (Testtide is in the raid; pass a name that isn't to test giving by hand)."""
+    t = T_LOOT - 3 * HOUR
+    extra = [section("wishlists", "guild", t, wishlists())] if data else []
+    secs = feed(t, t - 60, extra=extra)
+    session = {"id": "m1", "group": 1, "event": "ev1", "raid": "Raid 1", "instance": "Molten Core", "startedAt": at(3, 19, 4),
+               "recording": True, "manual": False, "rows": [], "bosses": 6}
+    st = {k: v for k, v in (("banker", banker), ("enchanter", enchanter)) if v}
+    lua, ns = _runtime(label, t0=T_LOOT, feed_secs=secs, fetched=t, loot={"sessions": {"m1": session}, "current": "m1"}, settings=st)
+    set_raid(lua, ml=ml)
+    if not ml:  # Testwin (raid unit 2) is the master looter
+        lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = nil E2E_ML_RAID = 2")
+    lua.execute(ML_STUBS)
+    g = lua.globals()
+    g.E2E_ITEMS = lua.table_from({k: lua.table_from(v) for k, v in ML_ITEMS.items()})
+    return lua, ns
+
+
+def ml_loot(lua, ids, boss="Ragnaros"):
+    """The master looter opens the boss's loot: rows for each item (Loot.lua), drop notes and the presence check sent."""
+    g = lua.globals()
+    g.E2E_LOOT = lua.table_from([lua.table_from({"item": i, "name": ML_ITEMS[i][0], "quality": ML_ITEMS[i][1], "icon": ML_ITEMS[i][2]})
+                                 for i in ids])
+    fire = lua.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    fire("ENCOUNTER_END", 672, boss, 9, 40, 1)
+    fire("LOOT_OPENED")
+
+
+def row_k(lua, ns, item):
+    return lua.eval("function(ns, id) for _, r in ipairs(ns.loot.current().rows) do if r.item == id then return r.k end end end")(ns, item)
+
+
+# The night so far on This raid (mockup d2): decided rows from earlier bosses, and Ragnaros's cape with an override.
+TRACK = [  # minute after 20:00, boss, item, name, quality, icon, row fields
+    (52, "Ragnaros", CAPE, "Dragon's Blood Cape", 4, "INV_Misc_Cape_18",
+     {"decision": "override", "wname": "Testwin", "overFrom": "Testaxe", "reason": "Testaxe left the raid before the item was given. Testwin was next in the roll (rank 1, rolled 71).",
+      "rank": None, "roll": None}),
+    (31, "Golemagg", STAFF, "Staff of Dominance", 4, "INV_Staff_13", {"decision": "rank-roll", "wname": "Testspark", "rank": 1, "copy": 1, "tied": 1}),
+    (31, "Golemagg", 16796, "Arcanist Leggings", 4, "INV_Pants_08", {"decision": "rank-roll", "wname": "Testfrost", "rank": 2, "copy": 1, "tied": 2, "roll": 61}),
+    (10, "Sulfuron", 16806, "Felheart Belt", 4, "INV_Belt_13", {"decision": "bank", "wname": "Testtide"}),
+    (10, "Sulfuron", 17069, "Striker's Mark", 4, "INV_Weapon_Bow_08", {"decision": "ms-roll", "wname": "Testtotem", "roll": 77}),
+    (-30, "Gehennas", 18815, "Cauterizing Band", 4, "INV_Jewelry_Ring_36", {"decision": "disenchant", "wname": "Testfrost"}),
+]
+METHOD = {"rank-roll": "MS", "council": "COUNCIL", "ms-roll": "MS", "os-roll": "OS", "bank": "BANK", "disenchant": "DE", "override": "MS"}
+
+
+def track_rows():
+    rows = []
+    for i, (m, boss, item, name, q, icon, f) in enumerate(reversed(TRACK)):
+        t = at(3, 20) + m * 60
+        r = {"k": "%016x" % (0xB000 + i), "boss": boss, "item": item, "name": name, "quality": q, "icon": ICON + icon, "at": t, "ed": t + 60,
+             "method": METHOD[f["decision"]], "rolls": []}
+        r.update({k: v for k, v in f.items() if v is not None})
+        r["winner"] = PEOPLE[f["wname"]][0]
+        rows.append(r)
+    return rows
+
+
+def _ml_track(label, ml=True):
+    """The master looter's runtime with the night's decided rows, then Ragnaros's loot window: Sulfuras and the bindings."""
+    lua, ns = _ml_rt(label, ml=ml)
+    lua.eval("function(ns, rows) local s = ns.loot.current() for i, r in ipairs(rows) do s.rows[i] = r end end")(
+        ns, lua.table_from([lua_table(lua, r) for r in track_rows()]))
+    loot_frame(lua)
+    ml_loot(lua, [SULFURAS, BINDINGS])
+    lua.eval("function(ns) local p = ns.ui.popup if p then p.c.w.close:Click() end end")(ns)   # the tracker frames show the window only
+    return lua, ns
+
+
+def lua_table(lua, v):
+    if isinstance(v, dict):
+        return lua.table_from({k: lua_table(lua, x) for k, x in v.items()})
+    if isinstance(v, list):
+        return lua.table_from([lua_table(lua, x) for x in v])
+    return v
+
+
+def deliver(lua, ns, msg, who="Testwin"):
+    lua.eval("function(ns, m, w) E2E_DELIVER(ns.prefix, m, 'RAID', w .. '-Testrealm') end")(ns, msg, who)
+
+
+def popup_click(lua, ns, key):
+    lua.eval("function(ns, k) local b = ns.ui.popup.c.w[k] b:Click() end")(ns, key)
+
+
+def _f_ml_e(label):
+    lua, ns = _ml_rt(label)
+    loot_frame(lua)
+    ml_loot(lua, [CAPE, SULFURAS, BINDINGS])
+    return lua, ns
+
+
+def _f_ml_e2(label):
+    lua, ns = _ml_rt(label)
+    loot_frame(lua)
+    ml_loot(lua, [BINDINGS, SULFURAS])
+    return lua, ns
+
+
+def _f_ml_e_pass(label):
+    lua, ns = _f_ml_e(label)
+    popup_click(lua, ns, "rollBtn")                    # Roll for the 3 at rank 1
+    deliver(lua, ns, "MLY:1", "Testaxe")
+    pid = lua.eval("function(ns) return ns.ml.openPrompt().id end")(ns)
+    deliver(lua, ns, "MLA:1:%s:P" % pid, "Testaxe")    # Testaxe passes from the addon
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testblade rolls 64 (1-100)")
+    lua.globals().E2E_ADVANCE(48)                      # 0:12 left; Testwin hasn't answered
+    return lua, ns
+
+
+def _f_ml_e_pass_done(label):
+    lua, ns = _f_ml_e(label)
+    popup_click(lua, ns, "rollBtn")
+    lua.globals().E2E_ADVANCE(61)                      # rank 1: nobody answers
+    lua.globals().E2E_ADVANCE(61)                      # rank 2: nobody answers
+    lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testknife-Testrealm")
+    lua.eval("function(ns) ns.ml.answer(ns.ml.myPrompt().id, 'pass') end")(ns)
+    lua.globals().E2E_ADVANCE(61)                      # rank 4: Testspark's time runs out
+    return lua, ns
+
+
+def _f_ml_e_pass_override(label):
+    lua, ns = _f_ml_e_pass(label)
+    popup_click(lua, ns, "override")
+    lua.eval("function(ns, t) local eb = ns.ui.popup.dc.w.ovReason eb:SetFocus() E2E_TYPE(eb, t) end")(
+        ns, "Testwin is away from keyboard and said in raid chat he doesn't need it.")
+    return lua, ns
+
+
+def _f_ml_e_raider(label):
+    lua, ns = _ml_rt(label, ml=False)
+    deliver(lua, ns, "MLD:1:%d:R:1:3" % CAPE)
+    deliver(lua, ns, "MLP:1:a1b2c3:R:%d:60:1:3:Testaxe,Testblade,Testwin" % CAPE)
+    deliver(lua, ns, "MLD:1:%d:C:0:0" % SULFURAS)
+    deliver(lua, ns, "MLD:1:%d:N:0:0" % BINDINGS)
+    lua.globals().E2E_ADVANCE(61)
+    deliver(lua, ns, "MLE:1:a1b2c3")
+    deliver(lua, ns, "MLP:1:d4e5f6:R:%d:60:4:3:Testchar,Testknife,Testspark" % CAPE)
+    lua.globals().E2E_ADVANCE(38)                      # 0:22 left
+    return lua, ns
+
+
+def _f_ml_d2_raider(label):
+    lua, ns = _ml_rt(label, ml=False)
+    deliver(lua, ns, "MLP:1:b0b0b0:B:%d:60:0:0:*" % BINDINGS)
+    lua.globals().E2E_ADVANCE(38)
+    return lua, ns
+
+
+def _f_ml_d2_raider_min(label):
+    lua, ns = _f_ml_d2_raider(label)
+    lua.eval("function(ns) ns.ml.answer('b0b0b0', 'ms') end")(ns)
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testchar rolls 88 (1-100)")
+    lua.eval("function(ns) ns.ml.minimize('b0b0b0', true) end")(ns)
+    lua.globals().E2E_ADVANCE(10)                      # 0:12 left
+    return lua, ns
+
+
+def _f_ml_d2(label):
+    lua, ns = _ml_track(label)
+    k = row_k(lua, ns, BINDINGS)
+    lua.eval("function(ns, k) ns.ml.msosStart(k) end")(ns, k)
+    for who, v, hi in (("Testtotem", 88, 100), ("Testmend", 41, 100), ("Testrime", 97, 99)):
+        lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "%s rolls %d (1-%d)" % (who, v, hi))
+    lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Teststorm-Testrealm")
+    lua.eval("function(ns) local p = ns.ml.myPrompt() ns.ml.minimize(p.id, true) end")(ns)  # the master looter's own MS / OS prompt
+    lua.globals().E2E_ADVANCE(48)
+    _show(lua, ns, "loot", tab="raid")
+    lua.eval("function(ns, k) ns.ui.editLoot(k) end")(ns, k)
+    return lua, ns
+
+
+def _f_ml_d2_override(label):
+    lua, ns = _ml_track(label)
+    _show(lua, ns, "loot", tab="raid")
+    k = row_k(lua, ns, 16796)                          # Arcanist Leggings: rank 2 roll, Testfrost
+    lua.eval("function(ns, k) ns.ui.overrideLoot(k) end")(ns, k)
+    lua.eval("""function(ns, t)
+      local st = ns.ui.state("loot")
+      st.override.wname, st.override.wclass = "Testcurse", "WARLOCK"
+      ns.ui.redraw()
+      local eb = ns.ui.lootPanel.c.w.ovReason eb:SetFocus() E2E_TYPE(eb, t)
+    end""")(ns, "Testfrost left the raid before the item was given. Testcurse was next in the roll (rank 2, rolled 40).")
+    return lua, ns
+
+
+def _f_ml_d3(label):
+    lua, ns = _ml_track(label)
+    _show(lua, ns, "loot", tab="review")
+    return lua, ns
+
+
+GUILD_ROSTER = r"""
+GetNumGuildMembers = function() return 4 end
+local m = { { "Testtide-Testrealm", "Officer", "SHAMAN", true }, { "Testfrost-Testrealm", "Member", "MAGE", true },
+  { "Testaxe-Testrealm", "Member", "WARRIOR", true }, { "Testabsent-Testrealm", "Member", "WARRIOR", false } }
+GetGuildRosterInfo = function(i) local x = m[i] if x then return x[1], x[2], 1, 60, x[3], "Zone", "", "", x[4], 0, x[3] end end
+"""
+
+
+def _f_ml_settings_loot(label):
+    lua, ns = _ml_rt(label)
+    lua.execute(GUILD_ROSTER)
+    _show(lua, ns, "set", tab="loot")
     return lua, ns
 
 

@@ -44,6 +44,20 @@ def foot(ns, key):
     return ns.ui.canvas.foot.w[key]
 
 
+def panel(ns, key):
+    """The loot decision panel and override dialog (right of the window, mockups d2 and d2-override)."""
+    p = ns.ui.lootPanel
+    return p.c.w[key] if p is not None else None
+
+
+def popw(ns, key):
+    return ns.ui.popup.c.w[key]
+
+
+def promptw(ns, key):
+    return ns.ui.rollPrompt.c.w[key]
+
+
 def rect(lua, o):
     return tuple(lua.globals().E2E_RECT(o))
 
@@ -76,7 +90,7 @@ def texts(d):
 SIZES = {"a": (940, 640), "a2": (940, 640), "b1": (940, 640), "b2": (940, 640), "b3": (940, 640), "b4": (940, 640), "b5": (940, 720),
          "c1": (940, 680), "c2": (940, 680), "c3": (980, 680), "d1": (1000, 660), "d2": (1000, 660), "d3": (1000, 660),
          "f1": (980, 620), "settings": (940, 640), "home-full": (940, 640), "b5-url": (940, 720), "f1-outbox": (980, 620),
-         "f1-log": (980, 620)}
+         "f1-log": (980, 620), "ml-d2": (1000, 660), "ml-d2-override": (1000, 660), "ml-d3": (1000, 660), "ml-settings-loot": (940, 640)}
 
 
 def t_fixtures(label):
@@ -570,9 +584,9 @@ def t_loot(label):
     check(text(body(ns, "rec").label) == "Recording", label, "recording chip")
     check(text(body(ns, "r1It" + "N")) == "[Band of Accuria]", label, "newest first", text(body(ns, "r1ItN")))
     stat = [text(body(ns, "r%dS" % i).label) for i in (1, 3, 5, 10)]
-    check(stat == ["Pending upload", "Needs winner", "Edited · pending", "Uploaded"], label, "status chips", stat)
+    check(stat == ["Pending upload", "Needs a decision", "Edited · pending", "Uploaded"], label, "status chips", stat)
     check(text(body(ns, "r1M")) == "MS roll 96", label, "method with roll")
-    check(text(body(ns, "r3WN")) == "- pick a winner", label, "needs winner cell")
+    check(text(body(ns, "r3WN")) == "None yet", label, "needs winner cell")
     check(shown(body(ns, "r1E")) and shown(head(ns, "addRow")), label, "ML edits")
     check(text(side(ns, "nav4Tag").label) == "12", label, "red loot badge", text(side(ns, "nav4Tag").label))
     check(text(head(ns, "pendingChip").label) == "12 pending upload", label, "pending chip")
@@ -591,7 +605,7 @@ def t_loot(label):
     check(head(ns2, "addRow") is None or not shown(head(ns2, "addRow")), label, "raider: no Add a row")
     check("read-only" in text(body(ns2, "ml")), label, "raider: read-only line")
     ev(lua2, "function(ns) ns.ui.editLoot('%016x') end" % (0xA000 + 11), ns2)
-    check(over(ns2, "edBox") is None or not shown(over(ns2, "edBox")), label, "raider: no edit panel")
+    check(panel(ns2, "edBox") is None or not shown(panel(ns2, "edBox")), label, "raider: no edit panel")
     ns2.ui.show("loot", lua2.table_from({"tab": "review"}))
     mr = foot(ns2, "markReady")
     check(not mr.IsEnabled(mr), label, "raider: can't send")
@@ -601,18 +615,22 @@ def t_review_send(label):
     lua, ns = F.build(label, "d3")
     mr = foot(ns, "markReady")
     check(shown(mr) and not mr.IsEnabled(mr), label, "Mark ready disabled while a row needs a winner")
-    check(text(body(ns, "st3N")) == "1" and text(body(ns, "st4N")) == "1", label, "counts", text(body(ns, "st3N")), text(body(ns, "st4N")))
-    check("has no winner" in text(body(ns, "ck1").label), label, "blocking check first")
+    check(text(body(ns, "st3N")) == "1" and text(body(ns, "st4N")) == "0", label, "counts", text(body(ns, "st3N")), text(body(ns, "st4N")))
+    check(text(body(ns, "nd1ItN")) == "[Crown of Destruction]" and text(body(ns, "nd1Why")).startswith("No wishlist data."), label, "the row that needs a decision first",
+          text(body(ns, "nd1Why")))
+    check(text(body(ns, "nd1A1").label) == "MS / OS roll" and text(body(ns, "nd1A2").label) == "Disenchant", label, "its fixes (no Bank: binding unknown)")
+    check(any("Testtotem isn't linked to the site." in (text(body(ns, "nl%d" % i).label) or "") for i in range(1, 8) if body(ns, "nl%d" % i) is not None),
+          label, "not linked warning")
     check(text(foot(ns, "text")).startswith("Sends as one signed loot list from Testchar"), label, "review footer")
     # Fix -> d2 with the best roll suggested -> Save
-    click(body(ns, "ck1Act"))
+    click(body(ns, "nd1A1"))
     st = ns.ui.pst.loot
     check(st.tab == "raid" and st.edit is not None and st.edit.wname == "Teststorm", label, "Fix opens the panel with the top roll", st.edit and st.edit.wname)
-    check(text(over(ns, "edWinner").label) == "Teststorm", label, "winner dropdown")
-    sel = over(ns, "edR1Sel")
+    check(text(panel(ns, "edWinner").label) == "Teststorm", label, "winner dropdown")
+    sel = panel(ns, "edR1Sel")
     check(shown(sel), label, "top roll selected")
-    check(over(ns, "edGive") is None or not shown(over(ns, "edGive")), label, "no Give while the loot window is closed")
-    click(over(ns, "edSave"))
+    check(panel(ns, "edGive") is None or not shown(panel(ns, "edGive")), label, "no Give while the loot window is closed")
+    click(panel(ns, "edSave"))
     check(st.edit is None, label, "Save closes", errors(ns))
     r = ev(lua, "function(ns) local s = ns.loot.current() for _, r in ipairs(s.rows) do if r.name == 'Crown of Destruction' then return r.wname, r.method, ns.loot.status(r, s) end end end", ns)
     check(tuple(r) == ("Teststorm", "MS", "pending"), label, "row edited", tuple(r))
@@ -621,7 +639,7 @@ def t_review_send(label):
     check(mr.IsEnabled(mr), label, "Mark ready enabled once every row has a winner")
     click(mr)
     e = ns.db().outbox["loot:s1"]
-    check(e is not None and e.state == "Pending" and e.s.startswith("!BF:loot:v1:"), label, "loot list in the outbox", e and e.state)
+    check(e is not None and e.state == "Pending" and e.s.startswith("!BF:loot:v2:"), label, "loot list in the outbox", e and e.state)
     check(shown(body(ns, "marked")), label, "ready banner")
 
 
@@ -632,18 +650,19 @@ def t_popup_toast(label):
     lf = lua.globals().LootFrame
     pr, lr = rect(lua, pop), rect(lua, lf)
     check(abs(pr[0] - (lr[0] + lr[2] + 16)) < 1 and abs(pr[1] - lr[1]) < 1, label, "docked right of the loot window", pr, lr)
-    check(abs(pr[2] - 396) < 1, label, "396 px wide", pr[2])
+    check(abs(pr[2] - 500) < 1, label, "500 px wide", pr[2])
     c = pop.c.w
-    check(text(c.i1N) == "[Bonereaver's Edge]" and shown(c.i1Roll) and shown(c.i1Bank) and shown(c.i1DE), label, "Roll / Bank / DE")
+    check(text(c.itN) == "[Bonereaver's Edge]" and shown(c.msos) and shown(c.bank) and shown(c.de), label, "MS / OS, Bank, Disenchant")
+    check(not c.bank.IsEnabled(c.bank) and c.msos.IsEnabled(c.msos), label, "Bank off while the binding is unknown; MS / OS open without wishlist data")
     toast = ns.ui.toast
     check(toast is not None and toast.IsVisible(toast) and text(toast.c.w.who) == "Testdagger", label, "ML toast on")
     lua.globals().E2E_ADVANCE(5)
     check(not toast.IsVisible(toast), label, "toast fades after 4 s")
     lua.execute("SendChatMessage = function(m, ch) E2E_CHAT = { m, ch } end")
-    click(c.i1Roll)
+    click(c.msos)
     chat = lua.globals().E2E_CHAT
-    check(chat is not None and "/roll 100" in chat[1], label, "Roll announces the convention")
-    check(shown(pop.c.w.i1Rolling), label, "rolling chip")
+    check(chat is not None and "MS /roll 100, OS /roll 99" in chat[1], label, "Start MS / OS announces the convention in raid chat")
+    check(shown(pop.c.w.promptChip) and text(pop.c.w.promptChip.label).startswith("Prompt open"), label, "prompt chip")
     click(pop.c.w.close)
     check(not pop.IsVisible(pop), label, "close")
     # not the master looter: no popup; raider toast off by default
@@ -654,8 +673,8 @@ def t_popup_toast(label):
     check(ev(lua2, "function(ns) return ns.loot.toastEnabled() end", ns2) is False, label, "raider toast off by default")
     lua2.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testdagger receives loot: |cffa335ee|Hitem:17066::::::::60:::::|h[Drillborer Disk]|h|r.")
     check(ns2.ui.toast is None or not ns2.ui.toast.IsVisible(ns2.ui.toast), label, "no raider toast")
-    # Settings turns it on
-    ns2.ui.show("set")
+    # Settings turns it on (Settings > Loot)
+    ns2.ui.show("set", lua2.table_from({"tab": "loot"}))
     click(body(ns2, "toastToggle"))
     check(ns2.db().settings.toast is True, label, "toast setting")
     lua2.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testblade receives loot: |cffa335ee|Hitem:17076::::::::60:::::|h[Bonereaver's Edge]|h|r.")
@@ -741,7 +760,8 @@ def t_settings(label):
     check(s.location is False, label, "location off")
     click(body(ns, "locToggle"))
     check(s.location is True, label, "location on")
-    # Q9: not the master looter, raid leader or an officer here, so the toast is off by default
+    # Q9: not the master looter, raid leader or an officer here, so the toast is off by default (Settings > Loot)
+    ns.ui.show("set", lua.table_from({"tab": "loot"}))
     check(ev(lua, "function(ns) return ns.loot.canSend() end", ns) is False and body(ns, "toastToggle").on is False, label, "toast off by default for raiders")
     lua.execute("E2E_LEADER = true")
     ns.ui.redraw()
@@ -807,7 +827,10 @@ end'''
 
 
 def text_problems(lua, ns):
-    roots = [r for r in (ns.ui.win, ns.ui.popup, ns.ui.toast) if r is not None]
+    roots = [r for r in (ns.ui.win, ns.ui.popup, ns.ui.toast, ns.ui.rollPrompt) if r is not None]
+    roots += [f for f in (list(ns.ui.notes.values()) if ns.ui.notes is not None else [])]
+    if not roots:
+        return []
     return list(lua.eval(TEXT_FITS)(lua.table_from(roots)).values())
 
 
@@ -881,7 +904,8 @@ def t_text_spots(label):
     check(abs(rect(lua, t.c.w.frame.bg)[2] - tw) < 1, label, "e toast box as wide as the toast")
     # settings: the help lines wrap; each row grows to hold them and keeps its control centred
     lua, ns = F.build(label, "settings")
-    for k in ("toast", "loc"):
+    for k in ("loc", "toast"):
+        ns.ui.show("set", lua.table_from({"tab": "loot" if k == "toast" else "general"}))
         h = body(ns, k + "H")
         hx2, hy2, hw2, hh2 = rect(lua, h)
         check(h.GetWordWrap(h) and hy2 + hh2 <= rect(lua, body(ns, k + "Line"))[1], label, "settings help inside its row", k)
@@ -951,9 +975,261 @@ def t_no_bottom_close(label):
             check(close is not None and shown(close), label, f, "header X remains")
 
 
+# ---------------------------------------------------------------- master loot (mockups addon-loot-v1; rules 8-11)
+def t_ml_popup(label):
+    """R-UI1 (e, e2): the master looter's popup: who sees it, where the lists come from, the rank line with left-out
+    raiders, Roll for the tied rank, MS / OS locked, Bank off for bind on pickup, the other items, only for the master
+    looter in Master loot."""
+    lua, ns = F.build(label, "ml-e")
+    pop = ns.ui.popup
+    check(shown(pop) and abs(rect(lua, pop)[2] - 500) < 1, label, "ml-e popup 500 px")
+    lf = lua.globals().LootFrame
+    pr, lr = rect(lua, pop), rect(lua, lf)
+    check(abs(pr[0] - (lr[0] + lr[2] + 16)) < 1, label, "ml-e docked right of the loot window")
+    check(text(popw(ns, "title")) == "Ragnaros · 3 items to decide", label, "ml-e title", text(popw(ns, "title")))
+    check(text(popw(ns, "mlChip").label) == "MASTER LOOTER ONLY", label, "ml-e master looter only")
+    check(text(popw(ns, "eye")).startswith("Only you see this window: you are the master looter and the loot method is Master loot."), label, "ml-e who sees it")
+    check(text(popw(ns, "src")).startswith("Wishlists from the site · Phase 1 · locked lists of raid members · signed data, synced "), label, "ml-e source", text(popw(ns, "src")))
+    check(text(popw(ns, "itN")) == "[Dragon's Blood Cape]" and text(popw(ns, "itBind")) == "Binds when picked up", label, "ml-e item")
+    check([text(popw(ns, "rk%dN" % i)) for i in (1, 2, 3)] == ["1", "2", "4"], label, "ml-e ranks with gaps")
+    check(text(popw(ns, "rk1C")) == "3 tied" and text(popw(ns, "rk3C")) == "3 raiders", label, "ml-e counts")
+    check([text(popw(ns, "rk1%dN" % j)) for j in (1, 2, 3)] == ["Testaxe", "Testblade", "Testwin"], label, "ml-e names at rank 1")
+    ys = [rect(lua, popw(ns, "rk%dBox" % i).bg)[1] for i in (1, 2, 3)]
+    check(ys == sorted(ys), label, "ml-e rank rows stacked")
+    help_ = text(popw(ns, "lineHelp"))
+    for part in ("Testabsent (rank 1) is not in the raid", "Testrime (rank 1) has no wishlist priority", "Teststab (rank 1) is not on this raid's group",
+                 "Testhymn struck it through", "Testlight already received it", "gaps are normal"):
+        check(part in help_, label, "ml-e left out", part)
+    check(text(popw(ns, "rollBtn").label) == "Roll for the 3 at rank 1" and text(popw(ns, "rollSub")) == "Prompts the 3 (Roll or Pass) · 60 s", label, "ml-e roll")
+    ms = popw(ns, "msos")
+    check(not ms.IsEnabled(ms) and text(popw(ns, "msosSub")).startswith("Locked: MS / OS opens only after every raider listed here has passed"), label, "ml-e MS / OS locked")
+    b = popw(ns, "bank")
+    check(not b.IsEnabled(b) and text(popw(ns, "bankW")) == "Testtide" and text(popw(ns, "deW")) == "Testfrost", label, "ml-e Bank off, banker and enchanter")
+    check(text(popw(ns, "bankSub")).startswith("Bank is off: only bind-on-equip items go to the bank. This one binds when picked up."), label, "ml-e bank rule")
+    check(text(popw(ns, "q1N")) == "[Sulfuras, Hand of Ragnaros]" and text(popw(ns, "q1Tag")) == "Council item", label, "ml-e council item queued")
+    check(text(popw(ns, "q2Tag")) == "Not on any list · BoE" and shown(popw(ns, "q2Open")), label, "ml-e BoE item queued")
+    check(text(popw(ns, "foot")) == "Only items that still need a decision are listed." and text(popw(ns, "tracker").label) == "Open loot tracker", label, "ml-e footer")
+    check(popw(ns, "close") is not None and shown(popw(ns, "close")), label, "ml-e popup has a close X")
+    # the council item: Open shows the council's choice of any raid member
+    click(popw(ns, "q1Open"))
+    check(text(popw(ns, "itN")) == "[Sulfuras, Hand of Ragnaros]" and shown(popw(ns, "councilDD")), label, "ml-e council: pick the council's choice")
+    rec = popw(ns, "councilRec")
+    check(not rec.IsEnabled(rec), label, "ml-e council: nothing to record before a pick")
+    click(popw(ns, "councilDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testtotem') end", ns))
+    click(popw(ns, "councilRec"))
+    r = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.decision, r.wname end end end" % F.SULFURAS, ns)
+    check(tuple(r) == ("council", "Testtotem"), label, "ml-e council recorded for a raider without priority", tuple(r))
+    check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide" and text(popw(ns, "d1Tag")) == "Decided", label, "ml-e decided item leaves the list to decide")
+    # e2: bind on equip, nobody listed
+    lua, ns = F.build(label, "ml-e2")
+    check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide" and text(popw(ns, "itBind")) == "Binds when equipped", label, "ml-e2 item")
+    check(text(popw(ns, "noLine").label).startswith(ns.ui.K.paint("ink", "No raid member here has this on a locked list.")), label, "ml-e2 nobody listed")
+    ms, b = popw(ns, "msos"), popw(ns, "bank")
+    check(ms.IsEnabled(ms) and b.IsEnabled(b) and text(popw(ns, "bankSub")).startswith("Bank is on: this item binds when equipped."), label, "ml-e2 MS / OS and Bank on")
+    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 60 s" and text(popw(ns, "msosHelp")) == "MS is /roll 100, OS is /roll 99. Any MS roll beats every OS roll.",
+          label, "ml-e2 MS / OS copy")
+    click(b)
+    r = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.decision, r.wname end end end" % F.BINDINGS, ns)
+    check(tuple(r) == ("bank", "Testtide") and len(F._py(lua.globals().E2E_GIVEN)) == 1, label, "ml-e2 Bank gives to the banker", tuple(r))
+    # never for raiders, never in group loot
+    lua2, ns2 = F._ml_rt(label, ml=False)
+    F.loot_frame(lua2)
+    F.ml_loot(lua2, [F.CAPE])
+    check(ns2.ui.popup is None or not shown(ns2.ui.popup), label, "no popup for a raider")
+    lua3, ns3 = F._ml_rt(label)
+    lua3.execute("E2E_LOOT_METHOD = 'group'")
+    F.ml_loot(lua3, [F.CAPE])
+    check(ns3.ui.popup is None or not shown(ns3.ui.popup), label, "no popup in group loot")
+    check(not errors(ns), label, "ml-e errors", errors(ns))
+
+
+def t_ml_rounds(label):
+    """R-UI2 (e-pass, e-pass-done, e-pass-override): the open round, everyone passed, and the override with its reason."""
+    lua, ns = F.build(label, "ml-e-pass")
+    check(text(popw(ns, "promptChip").label) == "Prompt open · 0:12", label, "e-pass prompt chip", text(popw(ns, "promptChip").label))
+    check(text(popw(ns, "secL")) == "LISTED RAIDERS HERE NOW · RANK 1" and text(popw(ns, "secLR")) == "1 of 3 passed", label, "e-pass head", text(popw(ns, "secLR")))
+    st = [(text(popw(ns, "pr%d1N" % i)), text(popw(ns, "pr%dS" % i).label)) for i in (1, 2, 3)]
+    check(st == [("Testaxe", "Passed"), ("Testblade", "Rolled 64"), ("Testwin", "Waiting")], label, "e-pass statuses", st)
+    check(text(popw(ns, "tlL")) == "0:12 left", label, "e-pass seconds left")
+    check(text(popw(ns, "msosSub")) == "Locked until Testwin passes" and shown(popw(ns, "override")), label, "e-pass locked, override", text(popw(ns, "msosSub")))
+    check(text(popw(ns, "override").label) == "Override and start…", label, "e-pass override link")
+    lua, ns = F.build(label, "ml-e-pass-done")
+    check(text(popw(ns, "promptChip").label) == "Prompt closed" and text(popw(ns, "secLR")) == "3 of 3 passed", label, "e-pass-done head")
+    st = [(text(popw(ns, "pr%d1N" % i)), text(popw(ns, "pr%dS" % i).label)) for i in (1, 2, 3)]
+    check(st == [("Testchar", "Passed"), ("Testknife", "Passed"), ("Testspark", "Passed (time ran out)")], label, "e-pass-done statuses", st)
+    ms = popw(ns, "msos")
+    check(ms.IsEnabled(ms) and text(popw(ns, "msosSub")) == "Everyone listed passed · every raider gets MS / OS / Pass", label, "e-pass-done MS / OS unlocked")
+    check(popw(ns, "override") is None or not shown(popw(ns, "override")), label, "e-pass-done no override needed")
+    click(ms)
+    k = F.row_k(lua, ns, F.CAPE)
+    check(ev(lua, "function(ns, k) local p = ns.ml.state(k).prompt return p and p.kind end", ns, k) == "B", label, "e-pass-done MS / OS for every raider")
+    # override: the reason gates Start
+    lua, ns = F.build(label, "ml-e-pass")
+    click(popw(ns, "override"))
+    d = ns.ui.popup.dc.w
+    check(shown(d.ovTitle) and text(d.ovTitle) == "Start the MS / OS roll anyway?", label, "e-pass-override dialog")
+    check(text(d.ovWarn.label).startswith(ns.ui.K.paint("ink", "Testwin has this on a list and hasn't passed.")), label, "e-pass-override who hasn't passed", text(d.ovWarn.label))
+    check(text(d.ovReasonL) == "Reason · required" and text(d.ovSub) == "Start is off until a reason is typed", label, "e-pass-override labels")
+    check("public loot record on the website" in text(d.ovHelp), label, "e-pass-override: reasons are public")
+    check(not d.ovStart.IsEnabled(d.ovStart), label, "e-pass-override Start off without a reason")
+    for t, ok in (("ab", False), ("   ", False), ("x" * 201, False), ("abc", True), ("y" * 200, True)):
+        ev(lua, "function(ns, t) local eb = ns.ui.popup.dc.w.ovReason eb:SetFocus() eb:SetText('') E2E_TYPE(eb, t) end", ns, t)
+        check(bool(d.ovStart.IsEnabled(d.ovStart)) == ok, label, "e-pass-override reason", len(t), ok)
+    lua, ns = F.build(label, "ml-e-pass-override")
+    d = ns.ui.popup.dc.w
+    check(d.ovStart.IsEnabled(d.ovStart), label, "e-pass-override Start on with a reason")
+    click(d.ovStart)
+    k = F.row_k(lua, ns, F.CAPE)
+    check(ev(lua, "function(ns, k) local p = ns.ml.state(k).prompt return p and p.kind end", ns, k) == "B", label, "e-pass-override MS / OS started")
+    check(ns.ui.popup.dc.w.ovTitle is None or not shown(ns.ui.popup.dc.w.ovTitle), label, "e-pass-override dialog closed")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Teststorm rolls 52 (1-100)")
+    lua.globals().E2E_ADVANCE(61)
+    r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.reason end", ns, k)
+    check(tuple(r) == ("ms-roll", "Teststorm", "Testwin is away from keyboard and said in raid chat he doesn't need it."), label, "e-pass-override reason recorded", tuple(r))
+
+
+def t_ml_prompt(label):
+    """R-UI3 (e-raider, d2-raider, d2-raider-min): the raider's prompt: countdown, Roll / Pass or MS / OS / Pass, minimize,
+    no close, vanishes at its time; notes for raiders who are not prompted."""
+    lua, ns = F.build(label, "ml-e-raider")
+    rp = ns.ui.rollPrompt
+    check(shown(rp) and abs(rect(lua, rp)[2] - 460) < 1, label, "e-raider prompt 460 px")
+    check(text(promptw(ns, "title")) == "Roll for loot" and text(promptw(ns, "tag").label) == "ONLY RAIDERS LISTED FOR THIS ITEM", label, "e-raider head")
+    check(promptw(ns, "close") is None and shown(promptw(ns, "minimize")), label, "e-raider minimize, no close")
+    body_ = text(promptw(ns, "body"))
+    check("Testchar, this is" in body_ and "rank 4" in body_ and "on your wishlist. You're tied with Testknife and Testspark." in body_, label, "e-raider text", body_)
+    check(text(promptw(ns, "tlL")) == "0:22 left", label, "e-raider countdown", text(promptw(ns, "tlL")))
+    check(text(promptw(ns, "roll").label) == "Roll (/roll)" and text(promptw(ns, "pass").label) == "Pass", label, "e-raider Roll / Pass")
+    check("You can minimize this window but not close it." in text(promptw(ns, "help")) and "No answer by the end counts as Pass." in text(promptw(ns, "help")), label, "e-raider help")
+    notes = [text(f.c.w.note) for f in ns.ui.notes.values() if shown(f)]
+    check(sorted(notes) == sorted(["Your rank: 4 · rank 1 (3 raiders) rolls first.", "Council item · the loot council decides.",
+                                   "Not on your wishlist. The master looter may ask for MS / OS rolls."]), label, "e-raider notes", notes)
+    tops = [rect(lua, f)[1] for f in ns.ui.notes.values() if shown(f)]
+    check(all(t >= rect(lua, rp)[1] + rect(lua, rp)[3] for t in tops), label, "e-raider notes below the prompt")
+    click(promptw(ns, "minimize"))
+    check(shown(promptw(ns, "restore")) and not shown(promptw(ns, "roll")) and abs(rect(lua, rp)[2] - 380) < 1, label, "e-raider minimized")
+    lua.globals().E2E_ADVANCE(23)
+    check(not shown(rp), label, "e-raider minimized prompt vanishes at its time")
+    lua, ns = F.build(label, "ml-d2-raider")
+    check(text(promptw(ns, "tag").label) == "EVERY RAIDER" and text(promptw(ns, "bind")) == "Binds when equipped", label, "d2-raider head")
+    check([text(promptw(ns, k).label) for k in ("ms", "os", "pass")] == ["MS (/roll 100)", "OS (/roll 99)", "Pass"], label, "d2-raider buttons")
+    check("Your roll is read from raid chat." in text(promptw(ns, "help")), label, "d2-raider help")
+    click(promptw(ns, "ms"))
+    check(F._py(lua.globals().E2E_ROLLS) == [{"lo": 1, "hi": 100}] and not promptw(ns, "os").IsEnabled(promptw(ns, "os")), label, "d2-raider MS rolls 1-100 once")
+    lua, ns = F.build(label, "ml-d2-raider-min")
+    check(text(promptw(ns, "mN")) == "[Arcanist Bindings]" and text(promptw(ns, "mS")) == " · MS / OS · you rolled MS 88" and text(promptw(ns, "mL")) == "0:12",
+          label, "d2-raider-min", text(promptw(ns, "mS")))
+    click(promptw(ns, "restore"))
+    check(shown(promptw(ns, "ms")) and text(promptw(ns, "answered")) == "You rolled MS 88.", label, "d2-raider-min restores")
+
+
+def t_ml_tracker(label):
+    """R-UI4 (d2, d2-override): decisions on This raid, the decision panel with the live MS / OS roll, and the override."""
+    lua, ns = F.build(label, "ml-d2")
+    win = rect(lua, ns.ui.win)
+    pnl = rect(lua, ns.ui.lootPanel)
+    check(shown(ns.ui.lootPanel) and pnl[0] >= win[0] + win[2] + 15 and pnl[0] + pnl[2] <= 1920, label, "d2 panel right of the window", pnl, win)
+    hd = [text(body(ns, "hd%d" % i)) for i in range(1, 7)]
+    check(hd == ["TIME", "BOSS", "ITEM", "DESTINATION", "DECISION", "STATUS"], label, "d2 columns", hd)
+    cells = {text(body(ns, "r%dItN" % i)): (text(body(ns, "r%dWN" % i)), text(body(ns, "r%dM" % i))) for i in range(1, 9) if body(ns, "r%dItN" % i) is not None}
+    check(cells["[Dragon's Blood Cape]"] == ("Testwin", "Override · was Testaxe"), label, "d2 override row", cells["[Dragon's Blood Cape]"])
+    check(cells["[Staff of Dominance]"][1] == "Rank 1 · only one" and cells["[Arcanist Leggings]"][1] == "Rank 2 roll · 61", label, "d2 rank rows")
+    check(cells["[Felheart Belt]"] == ("Guild bank", "Bank") and cells["[Cauterizing Band]"] == ("Disenchant", "Disenchant"), label, "d2 bank and disenchant rows")
+    check(cells["[Striker's Mark]"] == ("Testtotem", "MS roll · 77") and cells["[Arcanist Bindings]"][0] == "None yet", label, "d2 MS row, undecided row")
+    check(text(panel(ns, "edMsL")) == "MS / OS roll" and text(panel(ns, "edMsR")) == "Nobody here has it on a locked list", label, "d2 MS / OS head")
+    st_ = panel(ns, "edMsStart")
+    check(text(st_.label) == "Start MS / OS roll for everyone" and not st_.IsEnabled(st_) and text(panel(ns, "edMsSub")) == "Running · 60 s", label, "d2 running")
+    check(text(panel(ns, "edTlL")) == "0:12 left", label, "d2 countdown")
+    rolls = [(text(panel(ns, "edR%dN" % i)), text(panel(ns, "edR%dK" % i).label), text(panel(ns, "edR%dV" % i))) for i in range(1, 5)]
+    check(rolls == [("Testtotem", "MS", "88"), ("Testmend", "MS", "41"), ("Testrime", "OS", "97"), ("Teststorm", "Pass", "")], label, "d2 rolls heard", rolls)
+    check(text(panel(ns, "edRollsHelp")) == "Any MS roll beats every OS roll. Testtotem leads with MS 88.", label, "d2 leader")
+    opts = [text(panel(ns, "edO%dL" % i)) for i in range(1, 7)]
+    check(opts == ["Wishlist rank", "MS roll", "OS roll", "Council", "Bank", "Disenchant"], label, "d2 decisions", opts)
+    check(text(panel(ns, "edO1D")) == "Off: no list here has it." and text(panel(ns, "edO5D")) == "Bind-on-equip only. To the banker, Testtide.", label, "d2 rules")
+    check(text(panel(ns, "edWinner").label) == "Testtotem" and text(panel(ns, "edGive").label) == "Give to Testtotem", label, "d2 destination, Give")
+    check(text(panel(ns, "edSave").label) == "Save only" and shown(panel(ns, "edRemove")), label, "d2 Save only, Remove")
+    # Bank isn't offered for bind on pickup: the cape's panel
+    k = F.row_k(lua, ns, F.CAPE)
+    ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k)
+    check(shown(panel(ns, "edOverride")), label, "d2 Override… on a decided row")
+    lua, ns = F.build(label, "ml-d2-override")
+    check(text(panel(ns, "ovTitle")) == "Override the outcome" and text(panel(ns, "ovItem")) == "[Arcanist Leggings]", label, "d2-override head")
+    check("The roll gave" in text(panel(ns, "ovInfo").label) and "Testfrost" in text(panel(ns, "ovInfo").label) and "(rank 2 roll · 61)" in text(panel(ns, "ovInfo").label),
+          label, "d2-override what it changes", text(panel(ns, "ovInfo").label))
+    check(text(panel(ns, "ovDest").label) == "Testcurse" and text(panel(ns, "ovReasonR")) == "Shown in the public loot record on the website", label, "d2-override destination, public reason")
+    sv = panel(ns, "ovSave")
+    check(sv.IsEnabled(sv) and text(panel(ns, "ovSub")) == "Save is off until a reason is typed", label, "d2-override Save on with a reason")
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.ovReason eb:SetFocus() eb:SetText('') E2E_TYPE(eb, 'no') end", ns)
+    check(not sv.IsEnabled(sv), label, "d2-override Save off with 2 characters")
+    ev(lua, "function(ns, t) local eb = ns.ui.lootPanel.c.w.ovReason eb:SetText('') E2E_TYPE(eb, t) end", ns, "Testfrost left the raid before the item was given.")
+    click(sv)
+    k = F.row_k(lua, ns, 16796)
+    r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason end", ns, k)
+    check(tuple(r) == ("override", "Testcurse", "Testfrost", "Testfrost left the raid before the item was given."), label, "d2-override saved", tuple(r))
+    cells = {text(body(ns, "r%dItN" % i)): text(body(ns, "r%dM" % i)) for i in range(1, 9) if body(ns, "r%dItN" % i) is not None}
+    check(cells["[Arcanist Leggings]"] == "Override · was Testfrost", label, "d2-override shows on This raid", cells["[Arcanist Leggings]"])
+    check(not shown(ns.ui.lootPanel), label, "d2-override closed")
+    # a destination without wishlist priority: recorded as MS / OS
+    ev(lua, "function(ns, k) ns.ui.overrideLoot(k) local st = ns.ui.state('loot') st.override.wname, st.override.wclass = 'Teststorm', 'SHAMAN' ns.ui.redraw() end", ns, k)
+    check(shown(panel(ns, "ovKindL")) and text(panel(ns, "ovKindL")).startswith("Teststorm has no wishlist priority"), label, "d2-override no priority: MS / OS only")
+
+
+def t_ml_review(label):
+    """R-UI5 (d3): only the items that still need a decision, each with its fixes; every override with its reason."""
+    lua, ns = F.build(label, "ml-d3")
+    tiles = [(text(body(ns, "st%dN" % i)), text(body(ns, "st%dL" % i))) for i in range(1, 5)]
+    check(tiles == [("8", "items recorded"), ("6", "decided"), ("2", "need a decision"), ("1", "overridden, with a reason")], label, "d3 tiles", tiles)
+    check(text(body(ns, "needSec")) == "NEEDS A DECISION" and text(body(ns, "needSecR")) == "Sending unlocks when this list is empty", label, "d3 section")
+    rows_ = [(text(body(ns, "nd%dItN" % i)), text(body(ns, "nd%dWhy" % i))) for i in (1, 2)]
+    check(rows_ == [("[Sulfuras, Hand of Ragnaros]", "Council item. Pick the destination the officers chose."),
+                    ("[Arcanist Bindings]", "Not on any list here. Bind on equip.")], label, "d3 only undecided", rows_)
+    check(body(ns, "nd3ItN") is None or not shown(body(ns, "nd3ItN")), label, "d3 nothing decided listed")
+    check(text(body(ns, "nd1A1").label) == "Pick destination", label, "d3 council fix")
+    check([text(body(ns, "nd2A%d" % j).label) for j in (1, 2, 3)] == ["MS / OS roll", "Bank", "Disenchant"], label, "d3 BoE fixes")
+    check(text(body(ns, "ovSec")) == "OVERRIDES", label, "d3 overrides section")
+    check(text(body(ns, "ov1ItN")) == "[Dragon's Blood Cape]" and text(body(ns, "ov1R")).startswith("Reason: Testaxe left the raid before the item was given."),
+          label, "d3 override reason", text(body(ns, "ov1R")))
+    check(text(body(ns, "ov1From")) == "Testaxe" and text(body(ns, "ov1To")) == "Testwin", label, "d3 override from and to")
+    check(any("Testtotem isn't linked to the site." in (text(body(ns, "nl%d" % i).label) or "") for i in range(1, 8) if body(ns, "nl%d" % i) is not None),
+          label, "d3 not linked warning")
+    check("Bank and Disenchant strike nothing." in text(body(ns, "strike")), label, "d3 strike rule")
+    mr = foot(ns, "markReady")
+    check(not mr.IsEnabled(mr), label, "d3 sending locked while items need a decision")
+    click(body(ns, "nd2A2"))                    # Bank the bindings
+    check(text(body(ns, "st3N")) == "1" and text(body(ns, "nd1ItN")) == "[Sulfuras, Hand of Ragnaros]" and
+          (body(ns, "nd2ItN") is None or not shown(body(ns, "nd2ItN"))), label, "d3 the banked item leaves the list")
+    click(body(ns, "nd1A1"))                    # Pick destination: the panel with Council chosen
+    check(ns.ui.pst.loot.tab == "raid" and ns.ui.pst.loot.edit.decision == "council", label, "d3 Pick destination opens Council")
+
+
+def t_ml_settings(label):
+    """R-UI6 (settings-loot): Banker and Enchanter picked from guild members, kept for the account; no roll window."""
+    lua, ns = F.build(label, "ml-settings-loot")
+    tabs = [text(head(ns, "tab%d" % i)) if head(ns, "tab%d" % i) is not None else None for i in (1, 2, 3)]
+    check(text(body(ns, "mlSec")) == "MASTER LOOTER", label, "settings-loot section")
+    check(text(body(ns, "bankerDD").label) == "Testtide" and text(body(ns, "bankerDD").extra) == "Guild member · in raid", label, "settings-loot banker",
+          text(body(ns, "bankerDD").extra))
+    check(text(body(ns, "enchanterDD").label) == "Testfrost" and text(body(ns, "bankerR")) == "Pick from guild members", label, "settings-loot enchanter")
+    check(text(body(ns, "bankerH")) == "Bank gives the item straight to this character. Bank is offered only for bind-on-equip items.", label, "settings-loot banker help")
+    check("you give the item by hand" in text(body(ns, "mlInfo").label), label, "settings-loot by hand")
+    d = F.dump_json(lua)
+    check(not any("Roll window" in t or "30 s" in t for t in texts(d)), label, "settings-loot has no roll window")
+    click(body(ns, "enchanterDD"))
+    names = [it.text for it in ev(lua, "function(ns) return ns.ui.K.menu() end", ns)["items"].values() if it.text]
+    check(names[:1] == ["Nobody"] and "Testaxe" in names and "Testabsent  (offline)" in names, label, "settings-loot guild members", names)
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testaxe') end", ns))
+    check(ns.db().settings.enchanter == "Testaxe" and text(body(ns, "enchanterDD").label) == "Testaxe", label, "settings-loot enchanter saved")
+    click(body(ns, "bankerDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Nobody') end", ns))
+    check(ns.db().settings.banker is None, label, "settings-loot banker cleared")
+    check(not errors(ns), label, "settings-loot errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
-         t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close]
+         t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
+         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_review, t_ml_settings]
 
 
 def main():
