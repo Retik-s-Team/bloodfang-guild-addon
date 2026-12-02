@@ -1,5 +1,5 @@
 -- The main window (mockup frame a's chrome): sidebar (brand, nav with badges, sync footer), header (title, subtitle,
--- right slot, close), tabs, body, window footer ("Sync now (reloads UI)" and Close). Pages register in their own files.
+-- right slot, close X), tabs, body, window footer ("Sync now (reloads UI)"). Pages register in their own files.
 -- Movable by the title, resized by the grip in its bottom-right corner, Esc closes (UISpecialFrames; an open dialog
 -- first), remembers its position (settings.pos) and scale (windowScale, account-wide).
 local ADDON, ns = ...
@@ -350,7 +350,6 @@ local function drawFoot(p, st, W)
   if not f then
     f = { text = (ns.cmd or "/" .. ADDON:lower()) .. " to open · drag the title to move", buttons = {
       { "Sync now (reloads UI)", "ghost", function() UI.syncNow() end, combat, "sync" },
-      { "Close", "default", function() UI.hide() end, false, "close" },
     } }
   end
   local x = fw - 14

@@ -266,7 +266,7 @@ end
 
 -- ---------------------------------------------------------------- the link page's address (Open link page)
 -- A small dialog with <site>/settings/link selected in a read-only box, so Ctrl+C copies it. A build without the site
--- address (ns.siteUrl "") shows the path alone. X, Close or Esc closes it.
+-- address (ns.siteUrl "") shows the path alone. X or Esc closes it.
 local LINK_PATH = "/settings/link"
 function UI.linkPageUrl()
   local site = type(ns.siteUrl) == "string" and ns.siteUrl or ""
@@ -301,11 +301,8 @@ local function drawUrl(o, st, ow, oh)
   y = y + 30 + 8
   local help = o:text("urlHelp", "Selected: press " .. K.paint("ink", "Ctrl+C") .. " to copy it. Get a code there and paste it in step 2.",
     ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
-  y = y + math.ceil(help:GetHeight()) + 14
-  o:hline("urlFL", x0, y, w)
-  y = y + 12
-  o:button("urlDone", x0 + w - 18, y, "Close", { right = true, onClick = close })
-  local h = y + 26 + 14 - y0
+  y = y + math.ceil(help:GetHeight()) + 16
+  local h = y - y0
   o:box("urlFrame", x0, y0, w, h, "bg", "edge", { sub = -6 })
   o:hit("veilHit", 0, 0, ow, oh, function() end)
   o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())

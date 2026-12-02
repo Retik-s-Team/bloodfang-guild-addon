@@ -1,6 +1,7 @@
 -- Home (mockup frames a and a2): three action tiles, the next three raid nights, your characters (all of this WoW
 -- account's, scrolling when they don't fit); on a first run (character not linked, or no site data yet) the welcome page:
--- Link this character as the main action, then an overview (linked characters, next raid night, sync).
+-- Link this character as the main action, then (when the build has a site address) Get the uploader, then an overview
+-- (linked characters, next raid night, sync).
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -211,8 +212,45 @@ local function drawOverview(c, y, bw)
   return y
 end
 
+-- Copy-the-site-address dialog for "Get the uploader": ns.siteUrl only, selected for Ctrl+C, X or Esc closes it.
+local function drawSiteUrl(o, st, ow, oh)
+  local url = type(ns.siteUrl) == "string" and ns.siteUrl or ""
+  local function close() st.sitePopup = nil UI.redraw() end
+  UI.dialog(function() st.sitePopup = nil UI.redraw() end)
+  o:rect("veil", 0, 0, ow, oh, "veil", .66, "BACKGROUND", -8)
+  local w = 460
+  local x0, y0 = math.floor((ow - w) / 2), 90
+  local ix, iw = x0 + 18, w - 36
+  o:text("getTitle", "Get the uploader", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
+  local x = o:button("getClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
+    tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
+  x.label:SetFontObject(K.font(14, true))
+  x.label:SetTextColor(K.col("ink3"))
+  o:hline("getTL", x0, y0 + 48, w)
+  local cap = o:text("getCap", "Copy this address into your browser:",
+    ix, y0 + 62, { size = 12, color = "ink2", w = iw, wrap = true, spacing = 2 })
+  local y = y0 + 62 + math.ceil(cap:GetHeight()) + 8
+  local eb = o:edit("getBox", ix, y, iw, 30, { narrow = true, size = 13, focusLook = true,
+    onChange = function(text, user)
+      local box = o.w.getBox
+      if user and box and text ~= url then box:SetText(url) box:HighlightText() end
+    end })
+  if eb:GetText() ~= url then eb:SetText(url) end
+  eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() close() end)
+  eb:HighlightText()
+  eb:SetFocus()
+  y = y + 30 + 8
+  local help = o:text("getHelp", "Selected: press " .. K.paint("ink", "Ctrl+C") .. " to copy it. The guild site has the uploader.",
+    ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
+  y = y + math.ceil(help:GetHeight()) + 16
+  o:box("getFrame", x0, y0, w, y - y0, "bg", "edge", { sub = -6 })
+  o:hit("veilHit", 0, 0, ow, oh, function() end)
+  o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
+end
+
 -- a2: first run. The welcome card holds the main action, Link this character, with what linking does beside it.
-local function drawWelcome(c, bw, notLinked, noFeed)
+-- Get the uploader is a secondary control, only when the build has a site address.
+local function drawWelcome(c, st, bw, notLinked, noFeed)
   local y = 0
   local me = K.me()
   if notLinked then
@@ -239,12 +277,24 @@ local function drawWelcome(c, bw, notLinked, noFeed)
     end
     y = y + h + 12
   end
+  local site = type(ns.siteUrl) == "string" and ns.siteUrl or ""
+  if site ~= "" then
+    c:button("getUp", 0, y, "Get the uploader", { variant = "ghost", onClick = function() st.sitePopup = true UI.redraw() end })
+    y = y + 26 + 12
+  else
+    st.sitePopup = nil
+  end
   drawOverview(c, y + 6, bw)
 end
 
-function page.render(c, st, bw, bh)
+function page.render(c, st, bw, bh, o, ow, oh)
   local notLinked, noFeed = firstRun()
-  if notLinked or noFeed then return drawWelcome(c, bw, notLinked, noFeed) end
+  if notLinked or noFeed then
+    drawWelcome(c, st, bw, notLinked, noFeed)
+    if st.sitePopup and o then drawSiteUrl(o, st, ow, oh) end
+    return
+  end
+  st.sitePopup = nil
   local th = drawTiles(c, bw)
   local y = drawRaids(c, th + 20, bw)
   drawChars(c, st, y + 20, bw, bh)
