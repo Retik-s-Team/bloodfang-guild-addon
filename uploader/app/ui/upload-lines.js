@@ -81,7 +81,13 @@
   }
 
   function refusalMessage(refused) {
-    const message = refused.map((row) => withSignInSaved(refusalSentence(row.ty, row.error))).join(" ");
+    /* Two accounts on one PC can send the same refusal twice: show each sentence once, then the suffix once. */
+    const sentences = [];
+    for (const row of refused) {
+      const sentence = refusalSentence(row.ty, row.error);
+      if (!sentences.includes(sentence)) sentences.push(sentence);
+    }
+    const message = withSignInSaved(sentences.join(" "));
     const title = refused.some((row) => row.ty === "gbank")
       ? "Couldn't send guild bank"
       : refused.every((row) => row.ty === "ranks")
