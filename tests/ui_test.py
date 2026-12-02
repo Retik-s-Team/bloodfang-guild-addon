@@ -320,6 +320,27 @@ def t_first_run(label):
     ns2.commands.show("")
     check("newer addon build" in text(ns2.ui.canvas.body.w.dataBan.label), label, "pubkey '' state")
     check(not errors(ns2), label, "no errors without a key", errors(ns2))
+    # R4: "Get the uploader" on a2 when the site address is set; hidden when it is not
+    lua, ns = F.build(label, "a2")
+    check(body(ns, "getUp") is None or not shown(body(ns, "getUp")), label, "Get the uploader hidden without a site address")
+    ns.siteUrl = "https://guild.example"
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    get = body(ns, "getUp")
+    check(get is not None and shown(get) and text(get.label) == "Get the uploader", label, "Get the uploader shown when the site address is set")
+    check(get is None or getattr(get, "variant", None) != "pri", label, "Get the uploader is not the primary action")
+    if get is None or not shown(get):
+        return
+    click(get)
+    box = over(ns, "getBox")
+    check(box is not None and shown(box) and text(box) == "https://guild.example", label, "copyable site address", text(box) if box else None)
+    check(over(ns, "getDone") is None or not shown(over(ns, "getDone")), label, "Get the uploader dialog has no bottom Close")
+    check(shown(over(ns, "getClose")) and shown(over(ns, "veil")), label, "Get the uploader X and veil")
+    lua.globals().CloseSpecialWindows()
+    check((over(ns, "getBox") is None or not shown(over(ns, "getBox"))) and ns.ui.win.IsShown(ns.ui.win), label, "Esc closes the Get the uploader dialog, not the window")
+    click(body(ns, "getUp"))
+    click(over(ns, "getClose"))
+    check(over(ns, "getBox") is None or not shown(over(ns, "getBox")), label, "X closes the Get the uploader dialog")
+    check(not errors(ns), label, "Get the uploader errors", errors(ns))
 
 
 def t_home_full(label):
@@ -420,6 +441,7 @@ def t_link_url(label):
     lua.globals().E2E_TYPE(box, "https://elsewhere.example")
     check(text(over(ns, "urlBox")) == url, label, "the URL can't be changed")
     check(shown(over(ns, "urlClose")) and shown(over(ns, "veil")), label, "close X and veil")
+    check(over(ns, "urlDone") is None or not shown(over(ns, "urlDone")), label, "link page popup has no bottom Close")
     lua.globals().CloseSpecialWindows()
     check(not ns.ui.pst.chars.urlPopup and ns.ui.win.IsShown(ns.ui.win), label, "Esc closes the popup, not the window")
     check(over(ns, "urlBox") is None or not shown(over(ns, "urlBox")), label, "popup hidden")
@@ -918,9 +940,20 @@ def t_no_leftovers(label):
                 check("Make link string" not in src, label, "old button label left in", f)
 
 
+
+def t_no_bottom_close(label):
+    """R4: no page, window or dialog has a bottom Close button; the header or dialog X remains."""
+    for f in F.FRAMES:
+        lua, ns = F.build(label, f)
+        if ns.ui.win and ns.ui.win.IsShown(ns.ui.win) and ns.ui.canvas and ns.ui.canvas.foot:
+            check(foot(ns, "close") is None or not shown(foot(ns, "close")), label, f, "footer has no Close")
+            close = head(ns, "close")
+            check(close is not None and shown(close), label, f, "header X remains")
+
+
 TESTS = [t_fixtures, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
-         t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers]
+         t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close]
 
 
 def main():
