@@ -48,6 +48,11 @@ Each task is one PR with **goal, read, deliver, acceptance**. Every task follows
 |---|---|---|
 | A14 | **Addon sync** (site P6.3 built first; owner 2026-11-30). Read: `contract/SPEC.md` 3.3.9-3.7, the addon UI mockups v1 and the owner's answers Q1-Q10 (all option A). Deliver: the site's addon sync contract moved into SPEC and its golden files copied; Lua SHA-512 / Ed25519 (A9); `signup` v2 and `loot` v1 producers and outbox states; link v2 into the outbox; Feed.lua reader with the 3.7.3 rules and a cache; guild relay (3.7.6); the window and frames a-f1 plus Settings; the uploader extracts the new types, reads the new result fields, fetches the feed and writes Feed.lua; harness renders for review (`tools/render/`). Acceptance: `tests/sync_test.py`, `crypto_test.py`, `ui_test.py` (through `run.py`), the cargo tests and `node --test` green; golden add-only. *Built 2026-12-01 on `feat/addon-sync`; nothing verified in game or natively.* | L |
 
+## Master loot
+| ID | Task | Size |
+|---|---|---|
+| A15 | **Master loot by the loot rules** (rules sections 6 and 8-11; mockups addon-loot-v1; owner 2026-12-02). Read: `contract/SPEC.md` 3.6-3.8, the rules draft, the mockups and their notes. Deliver: `addon/MasterLoot.lua` (rank line of present raid members with priority, Roll / Pass rounds with tie rerolls, pass and timeout, MS / OS with the override and its required reason, council, Bank / Disenchant to the Settings > Loot characters, the priority rule, the outcome override); raid addon messages and the raid-chat fallback; the raider prompt (countdown, minimize, no close) and notes; the popup (e, e2, e-pass*), tracker (d2, d2-override), Review & send (d3) and Settings > Loot; `loot` v2 producer, SPEC 3.8, golden `loot.v2` and `wishlists.v1`; uploader and relay take `loot` v2. Acceptance: `tests/ml_test.py` R1-R16 and `ui_test.py` R-UI1-6 (through `run.py`) fail on `main` and pass after, existing golden files unchanged, cargo tests for `VERSIONS`. *Built 2026-12-02 on `feat/master-loot-rolls`; not verified in game; the site must build 3.8.4 before an addon release (Q14).* | L |
+
 ## Order
 ```
 A0.2 → A1.1 → A1.2
@@ -55,6 +60,7 @@ A1.1 → A2 → (A2.1 ∥ A5 ∥ site P5.1)
 A1.1 → A3 → A4
 A1.1 → A6;  A1.1 → A7;  A8 any time;  A9 when the owner says;  A10, A11, A12, A13 any time
 site P6.3 → A14 (includes A9)
+A14 → A15 → site 3.8.4 (loot v2, wishlists section) → addon release with master loot
 ```
 Before Tuesday 13:00 (Claude Code only): A0.2, A1.1, A1.2, A2 are realistic.
 

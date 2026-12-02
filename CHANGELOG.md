@@ -6,6 +6,21 @@ source carries it. Pushing the tag publishes the release.
 ## Unreleased
 - Release builds get the site's public key from the `ADDON_SITE_PUBKEY` repo variable, so they can check site data and
   pasted site strings (Q9). Without the variable set, a release still builds without the key, as before.
+- Master loot by the guild's loot rules (`contract/SPEC.md` §3.8; not verified in game). Only the master looter, and only
+  while the loot method is Master loot, sees the loot popup. It shows who is in line for each item from the site's locked
+  wishlists: present raid members with wishlist priority, best rank first, and who is left out and why. One raider at the
+  best rank gets the item without a roll. Tied raiders get a Roll / Pass prompt with a countdown; ties at the top roll
+  again; Pass or no answer drops a raider and the next rank is prompted. MS / OS (/roll 100 beats every /roll 99) opens
+  when nobody listed is left, or earlier with a required reason. Council items go to the council's choice of any raider
+  present. Bank (bind on equip only) and Disenchant give to the Banker and Enchanter picked in Settings > Loot. A
+  character without wishlist priority gets an ordinary item only as MS / OS. Outcome overrides need a reason (3-200
+  characters), shown in the tracker, Review & send and the site's public loot record.
+- Raiders get the roll prompt (minimizable, not closable; it closes when the time is up) or a one-line note. Raiders
+  without the addon are named in one raid-chat line per round and may type `pass`; the result is one line in raid chat.
+  The roll window is the game's own Need/Greed roll time (60 s until the client reports one).
+- Loot lists go to the site as `loot` v2 (the decision, its reason and the rank or roll). **The site must accept `loot` v2
+  before this ships.** The uploader and relays take v1 and v2.
+- Review & send lists only the items that still need a decision, each with its fixes, then every override with its reason.
 - A window (`<cmd>` with no argument): Home, Characters, Raids & Signups, Loot, Sync and Settings, built from the approved
   mockups (flat dark, gold edges, crimson buttons, the client's own fonts). Drag the grip in its bottom-right corner to
   scale it (60% to 140%, kept for the whole WoW account).
