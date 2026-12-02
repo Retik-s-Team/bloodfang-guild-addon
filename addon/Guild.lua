@@ -74,6 +74,23 @@ function ns.captureRanks()
   end
 end
 
+-- Guild members for the Banker and Enchanter pickers (Settings > Loot): { name, class, rank, online }, by name. Read from
+-- the roster the client already has (GetGuildRosterInfo); empty outside a guild or before the roster loads.
+function ns.guildMembers()
+  local out = {}
+  if not (IsInGuild and IsInGuild()) or not (GetNumGuildMembers and GetGuildRosterInfo) then return out end
+  local ok, n = pcall(GetNumGuildMembers)
+  if not ok or type(n) ~= "number" then return out end
+  for i = 1, math.min(n, 1000) do
+    local ok2, name, rank, _, _, _, _, _, _, online, _, class = pcall(GetGuildRosterInfo, i)
+    if ok2 and type(name) == "string" and name ~= "" then
+      out[#out + 1] = { name = name:match("^([^%-]+)") or name, rank = rank, online = online and true or false, class = class }
+    end
+  end
+  table.sort(out, function(a, b) return a.name < b.name end)
+  return out
+end
+
 -- Ask the server for the roster once guild data can load; GUILD_ROSTER_UPDATE then carries the rank list.
 local function request()
   if not (IsInGuild and IsInGuild()) then return end

@@ -1,0 +1,125 @@
+{
+  "addon": "0.1.0",
+  "char": {
+    "guid": "Player-4395-0ABCDEF1",
+    "name": "Testchar",
+    "realm": "Testrealm"
+  },
+  "id": "1ccb2276aca88c53973b159adc9c9208",
+  "p": {
+    "event": "cgoldenevent0000000000000",
+    "group": 2,
+    "items": [
+      {
+        "at": 1764543600,
+        "boss": "Ragnaros",
+        "copy": 1,
+        "decision": "rank-roll",
+        "ed": 1764543600,
+        "enc": 672,
+        "item": 17107,
+        "k": "00000000000000a1",
+        "method": "MS",
+        "name": "Dragon's Blood Cape",
+        "rank": 1,
+        "roll": 94,
+        "tied": 3,
+        "winner": "Player-4395-0ABCDEF2",
+        "wname": "Testwin"
+      },
+      {
+        "at": 1764543600,
+        "boss": "Ragnaros",
+        "decision": "council",
+        "ed": 1764543660,
+        "enc": 672,
+        "item": 17182,
+        "k": "00000000000000a2",
+        "method": "COUNCIL",
+        "name": "Sulfuras, Hand of Ragnaros",
+        "winner": "Player-4395-0ABCDEF3",
+        "wname": "Testtotem"
+      },
+      {
+        "at": 1764543600,
+        "boss": "Ragnaros",
+        "decision": "ms-roll",
+        "ed": 1764543720,
+        "enc": 672,
+        "item": 16799,
+        "k": "00000000000000a3",
+        "method": "MS",
+        "name": "Arcanist Bindings",
+        "reason": "Testwin is away and said in raid chat he doesn't need it.",
+        "roll": 88,
+        "winner": "Player-4395-0ABCDEF4",
+        "wname": "Teststorm"
+      },
+      {
+        "at": 1764541800,
+        "boss": "Golemagg the Incinerator",
+        "decision": "override",
+        "ed": 1764542100,
+        "enc": 670,
+        "item": 18842,
+        "k": "00000000000000a4",
+        "method": "MS",
+        "name": "Staff of Dominance",
+        "reason": "Testspark left the raid before the item was given.",
+        "roll": 61,
+        "winner": "Player-4395-0ABCDEF5",
+        "wname": "Testaxe"
+      },
+      {
+        "at": 1764541800,
+        "boss": "Golemagg the Incinerator",
+        "decision": "disenchant",
+        "ed": 1764541900,
+        "enc": 670,
+        "item": 18815,
+        "k": "00000000000000a5",
+        "method": "DE",
+        "name": "Cauterizing Band"
+      },
+      {
+        "at": 1764540600,
+        "boss": "Sulfuron Harbinger",
+        "decision": "bank",
+        "ed": 1764540600,
+        "enc": 669,
+        "item": 16800,
+        "k": "00000000000000a6",
+        "method": "BANK",
+        "name": "Arcanist Boots",
+        "winner": "Player-4395-0ABCDEF6",
+        "wname": "Testtide"
+      },
+      {
+        "at": 1764540600,
+        "boss": "Sulfuron Harbinger",
+        "decision": "os-roll",
+        "ed": 1764540600,
+        "enc": 669,
+        "item": 18872,
+        "k": "00000000000000a7",
+        "method": "OS",
+        "name": "Manastorm Leggings",
+        "roll": 71,
+        "winner": "Player-4395-0ABCDEF7",
+        "wname": "Testrime"
+      },
+      {
+        "at": 1764540000,
+        "boss": "Trash",
+        "ed": 1764540000,
+        "item": 16922,
+        "k": "00000000000000a8",
+        "method": "TIER",
+        "name": "Leggings of Transcendence",
+        "winner": "Player-4395-0ABCDEF1"
+      }
+    ]
+  },
+  "sig": "35a6ef9a6cd123a57c4cbad293d1c4517ce54a4724d81d74456aedd62a3aa72e",
+  "t": 1793836800
+}

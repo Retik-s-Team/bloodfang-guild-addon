@@ -22,7 +22,7 @@ local PEER_TTL = 10 * 60
 local BEACON_EVERY = 5 * 60
 local RELAY_KEEP = 7 * 86400
 local RELAY_MAX = 200
-local TYPES = { signup = 2, loot = 1 } -- relayable types and their versions
+local TYPES = { signup = { [2] = true }, loot = { [1] = true, [2] = true } } -- relayable types and their versions (SPEC 3.7.6)
 
 local peers = {}            -- sender -> { name, rev, t, seen }
 local inbound = {}          -- sender .. xid -> { parts, n, last, kind }
@@ -321,7 +321,7 @@ local function keep(sender, strings)
   for _, s in ipairs(strings) do
     if type(s) == "string" and #s < 65536 then
       local ty, v, j = ns.decodeString(s)
-      if ty and TYPES[ty] == v and type(j) == "table" and type(j.id) == "string" and type(j.sig) == "string" then
+      if ty and TYPES[ty] and TYPES[ty][v] and type(j) == "table" and type(j.id) == "string" and type(j.sig) == "string" then
         if not seen[s] then
           -- the signer's GUID and this (holding) WoW account ride along, like the outbox entries
           d.relay[#d.relay + 1] = { s = s, type = ty, id = j.id, from = short(sender), t = now(),
@@ -340,6 +340,7 @@ local function keep(sender, strings)
   if #ids > 0 then send("OK " .. table.concat(ids, ","), "WHISPER", sender) end
   changed()
 end
+relay.keep = keep -- tests: what a relay keeps from a member's strings
 
 -- ---------- receiving ----------
 local function received(sender, kind, data)

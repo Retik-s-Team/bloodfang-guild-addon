@@ -20,6 +20,7 @@ Outbox.lua
 Sync.lua
 Signup.lua
 Loot.lua
+MasterLoot.lua
 Relay.lua
 UI\Kit.lua
 UI\Window.lua
