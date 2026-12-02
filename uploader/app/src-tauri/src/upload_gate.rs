@@ -335,6 +335,23 @@ mod tests {
     }
 
     #[test]
+    fn r3_skipped_results_make_no_line_no_count_and_no_card() {
+        let skip = core::Outcome { ty: Some("ranks".into()), ok: true, skipped: Some("not_officer".into()), ..Default::default() };
+        let only = saved_from_report(core::Report { found: 1, sent: 1, results: vec![("a".into(), skip.clone())], ranks: None, ranks_count: None });
+        assert!(!only.requested);
+        assert_eq!((only.status.as_str(), only.sent), ("nothing new", 0));
+        assert!(only.lines.is_empty() && only.counts.is_empty());
+        let ok = core::Outcome { ty: Some("gbank".into()), ok: true, ..Default::default() };
+        let mixed = saved_from_report(core::Report { found: 2, sent: 2, results: vec![("a".into(), skip), ("b".into(), ok)], ranks: None, ranks_count: None });
+        assert!(mixed.requested);
+        assert_eq!((mixed.status.as_str(), mixed.lines.clone()), ("sent 1", vec!["gbank accepted".to_string()]));
+        let ranks = saved_from_report(core::Report { found: 0, sent: 0, results: vec![], ranks: Some(core::RanksOutcome::Skipped("not_officer".into())), ranks_count: None });
+        assert!(!ranks.requested);
+        assert_eq!(ranks.status, "nothing new");
+        assert!(ranks.lines.is_empty() && ranks.counts.is_empty());
+    }
+
+    #[test]
     fn two_account_files_send_rank_names_through_the_app_path() {
         let dir = tempfile_dir("gu-ranks");
         for acct in ["300769113#1", "300769113#2"] {

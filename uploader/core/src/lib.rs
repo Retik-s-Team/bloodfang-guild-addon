@@ -249,8 +249,38 @@ mod tests {
     }
     #[test]
     fn duplicate_counts_as_done() {
-        assert!(done(&Outcome { ty: None, ok: false, error: Some("duplicate".into()) }));
-        assert!(!done(&Outcome { ty: None, ok: false, error: Some("bad_sig".into()) }));
+        assert!(done(&Outcome { ty: None, ok: false, error: Some("duplicate".into()), ..Default::default() }));
+        assert!(!done(&Outcome { ty: None, ok: false, error: Some("bad_sig".into()), ..Default::default() }));
+    }
+    #[test]
+    fn r1_a_skipped_ingest_result_is_done_silent_and_not_sent() {
+        let body = r#"{"results":[{"type":"ranks","ok":true,"skipped":"not_officer"},{"type":"gbank","ok":true},{"type":"recipes","ok":false,"error":"bad_sig"}]}"#;
+        let out = interpret_ingest(200, body).unwrap();
+        assert_eq!(out[0].skipped.as_deref(), Some("not_officer"));
+        assert!(done(&out[0]) && skipped(&out[0]), "skipped is done: never resent");
+        // Old answers are unchanged: no `skipped` means accepted or refused as before.
+        assert!(done(&out[1]) && !skipped(&out[1]) && out[1].skipped.is_none());
+        assert!(!done(&out[2]) && !skipped(&out[2]));
+        assert_eq!(outcome_log(&out[0]), "ranks skipped (not_officer)");
+        assert_eq!(outcome_log(&out[1]), "gbank ok");
+        // Only short [a-z_] codes are kept; anything else is still a skip, with neutral text.
+        let odd = interpret_ingest(200, r#"{"results":[{"type":"ranks","ok":true,"skipped":"upl_secret Not Officer"}]}"#).unwrap();
+        assert_eq!(odd[0].skipped.as_deref(), Some("other"));
+        let null = interpret_ingest(200, r#"{"results":[{"type":"ranks","ok":true,"skipped":null}]}"#).unwrap();
+        assert!(null[0].skipped.is_none());
+        // Serializing an old-shape result adds no field.
+        assert_eq!(serde_json::to_value(&out[1]).unwrap(), serde_json::json!({ "type": "gbank", "ok": true, "error": null }));
+    }
+    #[test]
+    fn r1_a_pass_of_only_skipped_results_requested_nothing() {
+        let skip = Outcome { ty: Some("ranks".into()), ok: true, skipped: Some("not_officer".into()), ..Default::default() };
+        let only = Report { found: 1, sent: 1, results: vec![("a".into(), skip.clone())], ranks: None, ranks_count: None };
+        assert!(!only.requested());
+        let ok = Outcome { ty: Some("gbank".into()), ok: true, ..Default::default() };
+        let mixed = Report { found: 2, sent: 2, results: vec![("a".into(), skip), ("b".into(), ok)], ranks: None, ranks_count: None };
+        assert!(mixed.requested());
+        let ranks = Report { found: 0, sent: 0, results: vec![], ranks: Some(RanksOutcome::Skipped("not_officer".into())), ranks_count: None };
+        assert!(!ranks.requested());
     }
     #[test]
     fn bad_token_401_drops_the_saved_token() {
@@ -372,6 +402,22 @@ mod tests {
         assert!(!run_all(&files, &site, "upl_test", &state, src()).unwrap().ranks.unwrap().is_final());
         assert!(run_all(&files, &site, "upl_test", &state, src()).unwrap().ranks.unwrap().is_final());
         assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn r2_a_skipped_ranks_answer_is_final_silent_and_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = two_account_shape(dir.path(), 1794100000, 1794100500);
+        let state = dir.path().join("state.json");
+        let (site, seen) = serve(vec![(200, r#"{"stored":false,"skipped":"not_officer"}"#)]);
+        let src = || Some(RanksSource { addon: "Example", guild: "Example" });
+        let r = run_all(&files, &site, "upl_test", &state, src()).unwrap();
+        assert_eq!(r.ranks, Some(RanksOutcome::Skipped("not_officer".into())));
+        assert_eq!(r.ranks_count, None);
+        assert!(!r.requested(), "a skipped block is not an upload");
+        // Final for this block: the next pass sends nothing.
+        assert!(run_all(&files, &site, "upl_test", &state, src()).unwrap().ranks.is_none());
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]

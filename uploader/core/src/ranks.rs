@@ -575,4 +575,23 @@ pub(crate) mod tests {
         assert!(!interpret_ranks(500, "").is_final());
         assert_eq!(RanksOutcome::Stored("x".into()).line(), "ranks accepted");
     }
+
+    #[test]
+    fn r2_a_skipped_answer_is_final_and_silent_and_403_is_still_refused() {
+        let s = interpret_ranks(200, r#"{"stored":false,"skipped":"not_officer"}"#);
+        assert_eq!(s, RanksOutcome::Skipped("not_officer".into()));
+        assert!(s.is_final() && s.is_skipped());
+        assert_eq!(s.line(), "ranks skipped (not_officer)");
+        assert_eq!(interpret_ranks(200, r#"{"stored":false,"skipped":"Not Officer upl_x"}"#), RanksOutcome::Skipped("other".into()));
+        // Old answers behave as before.
+        assert_eq!(interpret_ranks(200, r#"{"stored":false,"skipped":null}"#), RanksOutcome::Stored("unchanged".into()));
+        assert_eq!(interpret_ranks(200, r#"{"stored":true}"#), RanksOutcome::Stored("stored".into()));
+        assert!(!RanksOutcome::Stored("stored".into()).is_skipped());
+        // An officer-role user with no officer character still gets the real refusal.
+        for e in ["not_officer", "not_on_roster"] {
+            let r = interpret_ranks(403, &format!(r#"{{"error":"{e}"}}"#));
+            assert_eq!(r, RanksOutcome::Refused(NEEDS_OFFICER.into()));
+            assert!(!r.is_skipped());
+        }
+    }
 }
