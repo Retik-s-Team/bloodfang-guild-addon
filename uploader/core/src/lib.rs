@@ -109,6 +109,10 @@ pub struct Outcome {
     pub applied: Option<u64>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub entries: Option<Vec<EntryError>>,
+    /// The site chose not to use this string and does not want it again (`"not_officer"`: rank names from a
+    /// member with no officer character). Done, silent, and not counted as sent (contract/SPEC.md 4.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 /// A refused entry of a `loot` list: its `k` (null when the entry had no usable one) and the error code.
@@ -135,13 +139,17 @@ where
 pub const FINAL_ERRORS: &[&str] = &["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited"];
 
 impl Outcome {
-    /// The site took the string (or already had it).
-    pub fn accepted(&self) -> bool { self.ok || self.error.as_deref() == Some("duplicate") }
+    /// The site took the string (or already had it). A string the site skipped on purpose was not taken.
+    pub fn accepted(&self) -> bool { self.skipped.is_none() && (self.ok || self.error.as_deref() == Some("duplicate")) }
 
     /// One short line for the window and the log, `<type> <result>`: `signup accepted`,
-    /// `loot accepted 2 (1 entry refused)`, `signup refused level`, `link taken`, `gbank bad_sig`.
+    /// `loot accepted 2 (1 entry refused)`, `signup refused level`, `link taken`, `gbank bad_sig`,
+    /// `ranks skipped (not_officer)`.
     pub fn line(&self) -> String {
         let ty = self.ty.as_deref().unwrap_or("?");
+        if let Some(code) = &self.skipped {
+            return format!("{ty} skipped ({code})");
+        }
         if self.ok {
             let mut out = format!("{ty} accepted");
             if let Some(n) = self.applied { out.push_str(&format!(" {n}")) }
@@ -161,6 +169,9 @@ impl Outcome {
 
 /// A site code such as `level` or `not_allowed`: short, lower case letters and `_`.
 fn is_code(s: &str) -> bool { !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') }
+
+/// A site reason code we are willing to keep and log (`is_code`).
+pub(crate) fn reason_code(s: &str) -> Option<String> { is_code(s).then(|| s.to_string()) }
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -186,11 +197,16 @@ impl std::fmt::Display for UploadError {
     }
 }
 
-/// A string is finished when the site accepted it, already had it, or gave a final answer
-/// (`FINAL_ERRORS`: refused, superseded, no_event, taken, rate_limited). Any other per-string refusal
-/// (including guild-bank permission) stays unfinished, is resent on the next pass, and does not discard
-/// the saved token.
-pub fn done(o: &Outcome) -> bool { o.ok || o.error.as_deref().map(|e| FINAL_ERRORS.contains(&e)).unwrap_or(false) }
+/// A string is finished when the site accepted it, already had it, gave a final answer
+/// (`FINAL_ERRORS`: refused, superseded, no_event, taken, rate_limited), or skipped it on purpose.
+/// Any other per-string refusal (including guild-bank permission) stays unfinished, is resent on the
+/// next pass, and does not discard the saved token.
+pub fn done(o: &Outcome) -> bool {
+    o.ok || o.skipped.is_some() || o.error.as_deref().map(|e| FINAL_ERRORS.contains(&e)).unwrap_or(false)
+}
+
+/// The site skipped this string on purpose: done, but neither sent nor refused, and never shown.
+pub fn skipped(o: &Outcome) -> bool { o.skipped.is_some() }
 
 /// Only a no-longer-member `401 {"error":"bad_token"}` drops the saved token.
 pub fn drops_saved_token(err: &UploadError) -> bool {
@@ -230,6 +246,10 @@ fn redact_outcome(mut o: Outcome) -> Outcome {
         for e in entries.iter_mut() {
             e.error = redact_uploader_token(&e.error);
         }
+    }
+    // A `skipped` that isn't a plain reason code still means "skipped"; only the text is replaced.
+    if let Some(code) = o.skipped.take() {
+        o.skipped = Some(reason_code(&code).unwrap_or_else(|| "other".into()));
     }
     o
 }
@@ -282,8 +302,12 @@ pub struct Report {
 }
 
 impl Report {
-    /// Whether this pass sent anything to the site.
-    pub fn requested(&self) -> bool { self.sent > 0 || self.ranks.is_some() }
+    /// Whether this pass sent anything the site used or refused. Strings and rank names the site skipped
+    /// on purpose (`skipped`) don't count: a pass of only those is "nothing new".
+    pub fn requested(&self) -> bool {
+        let quiet = self.results.iter().filter(|(_, o)| skipped(o)).count();
+        self.sent > quiet || self.ranks.as_ref().is_some_and(|r| !r.is_skipped())
+    }
 }
 
 /// Where to look for the guild rank-name block: the addon folder name and the configured guild
@@ -478,6 +502,37 @@ mod tests {
         assert_eq!(third.sent, 0, "duplicate is done too");
     }
     #[test]
+    fn r1_a_skipped_ingest_result_is_done_silent_and_not_sent() {
+        let body = r#"{"results":[{"type":"ranks","ok":true,"skipped":"not_officer"},{"type":"gbank","ok":true},{"type":"recipes","ok":false,"error":"bad_sig"}]}"#;
+        let out = interpret_ingest(200, body).unwrap();
+        assert_eq!(out[0].skipped.as_deref(), Some("not_officer"));
+        assert!(done(&out[0]) && skipped(&out[0]), "skipped is done: never resent");
+        // Old answers are unchanged: no `skipped` means accepted or refused as before.
+        assert!(done(&out[1]) && !skipped(&out[1]) && out[1].skipped.is_none());
+        assert!(!done(&out[2]) && !skipped(&out[2]));
+        assert_eq!(out[0].line(), "ranks skipped (not_officer)");
+        assert_eq!(out[1].line(), "gbank accepted");
+        assert!(!out[0].accepted() && out[1].accepted(), "a skipped string is not counted as sent");
+        // Only short [a-z_] codes are kept; anything else is still a skip, with neutral text.
+        let odd = interpret_ingest(200, r#"{"results":[{"type":"ranks","ok":true,"skipped":"upl_secret Not Officer"}]}"#).unwrap();
+        assert_eq!(odd[0].skipped.as_deref(), Some("other"));
+        let null = interpret_ingest(200, r#"{"results":[{"type":"ranks","ok":true,"skipped":null}]}"#).unwrap();
+        assert!(null[0].skipped.is_none());
+        // Serializing an old-shape result adds no field.
+        assert_eq!(serde_json::to_value(&out[1]).unwrap(), serde_json::json!({ "type": "gbank", "ok": true, "error": null }));
+    }
+    #[test]
+    fn r1_a_pass_of_only_skipped_results_requested_nothing() {
+        let skip = Outcome { ty: Some("ranks".into()), ok: true, skipped: Some("not_officer".into()), ..Default::default() };
+        let only = Report { found: 1, sent: 1, results: vec![("a".into(), skip.clone())], ranks: None, ranks_count: None };
+        assert!(!only.requested());
+        let ok = Outcome { ty: Some("gbank".into()), ok: true, ..Default::default() };
+        let mixed = Report { found: 2, sent: 2, results: vec![("a".into(), skip), ("b".into(), ok)], ranks: None, ranks_count: None };
+        assert!(mixed.requested());
+        let ranks = Report { found: 0, sent: 0, results: vec![], ranks: Some(RanksOutcome::Skipped("not_officer".into())), ranks_count: None };
+        assert!(!ranks.requested());
+    }
+    #[test]
     fn bad_token_401_drops_the_saved_token() {
         let err = interpret_ingest(401, r#"{"error":"bad_token"}"#).unwrap_err();
         assert!(drops_saved_token(&err));
@@ -597,6 +652,22 @@ mod tests {
         assert!(!run_all(&files, &site, "upl_test", &state, src()).unwrap().ranks.unwrap().is_final());
         assert!(run_all(&files, &site, "upl_test", &state, src()).unwrap().ranks.unwrap().is_final());
         assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn r2_a_skipped_ranks_answer_is_final_silent_and_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = two_account_shape(dir.path(), 1794100000, 1794100500);
+        let state = dir.path().join("state.json");
+        let (site, seen) = serve(vec![(200, r#"{"stored":false,"skipped":"not_officer"}"#)]);
+        let src = || Some(RanksSource { addon: "Example", guild: "Example" });
+        let r = run_all(&files, &site, "upl_test", &state, src()).unwrap();
+        assert_eq!(r.ranks, Some(RanksOutcome::Skipped("not_officer".into())));
+        assert_eq!(r.ranks_count, None);
+        assert!(!r.requested(), "a skipped block is not an upload");
+        // Final for this block: the next pass sends nothing.
+        assert!(run_all(&files, &site, "upl_test", &state, src()).unwrap().ranks.is_none());
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]

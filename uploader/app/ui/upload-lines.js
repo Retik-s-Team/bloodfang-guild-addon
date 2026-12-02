@@ -45,9 +45,14 @@
     save: "The site couldn't save the sign-up. Try again later.",
   };
 
+  /* "<type> skipped" or "<type> skipped (<code>)": the site chose not to use it (contract/SPEC.md 4.2).
+     Neither sent nor refused, so it never makes "Couldn't send" or a card. */
+  const SKIPPED = /^skipped( \([a-z_]+\))?$/;
+
   function partitionUploadLines(lines) {
     const accepted = [];
     const refused = [];
+    const skipped = [];
     for (const line of lines || []) {
       const text = String(line);
       const sp = text.indexOf(" ");
@@ -57,11 +62,15 @@
         accepted.push(text);
         continue;
       }
+      if (SKIPPED.test(rest)) {
+        skipped.push(text);
+        continue;
+      }
       const r = REFUSED_RE.exec(rest);
       if (r && r[1]) refused.push({ ty, error: "refused", reason: r[1] });
       else if (rest) refused.push({ ty, error: rest });
     }
-    return { accepted, refused };
+    return { accepted, refused, skipped };
   }
 
   function typeOfLine(line) {

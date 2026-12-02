@@ -70,14 +70,18 @@ pub fn upload_saved_variables(
     Ok(saved_from_report(core::run_all(&files, site, token, state_path, Some(ranks))?))
 }
 
+/// Results the site skipped on purpose (`skipped`) make no line, no count and no card: a pass of only
+/// those is "nothing new" (`Report::requested`).
 pub fn saved_from_report(report: core::Report) -> SavedUpload {
     let requested = report.requested();
     // `signup refused level`, `loot accepted 2 (1 entry refused)`, `link taken`, `gbank accepted`.
-    let mut lines: Vec<String> = report.results.iter().map(|(_, outcome)| outcome.line()).collect();
+    // A skipped result makes no line.
+    let mut lines: Vec<String> =
+        report.results.iter().filter(|(_, outcome)| !core::skipped(outcome)).map(|(_, outcome)| outcome.line()).collect();
     // Only strings the site took count as sent; a final refusal (refused, superseded, taken, ...) is
-    // handled and not resent, but it was not sent.
+    // handled and not resent, but it was not sent. Nor was a skipped one (`Outcome::accepted`).
     let mut accepted = report.results.iter().filter(|(_, outcome)| outcome.accepted()).count();
-    if let Some(ranks) = &report.ranks {
+    if let Some(ranks) = report.ranks.as_ref().filter(|r| !r.is_skipped()) {
         lines.push(ranks.line());
         if matches!(ranks, core::RanksOutcome::Stored(_)) {
             accepted += 1;
@@ -352,6 +356,23 @@ mod tests {
         assert_eq!(up.status, "sent 2", "refused, taken and superseded strings are handled, not sent");
         assert_eq!(up.sent, 2);
         assert_eq!(up.counts, vec![crate::config::SentCount { ty: "loot".into(), n: 2 }]);
+    }
+
+    #[test]
+    fn r3_skipped_results_make_no_line_no_count_and_no_card() {
+        let skip = core::Outcome { ty: Some("ranks".into()), ok: true, skipped: Some("not_officer".into()), ..Default::default() };
+        let only = saved_from_report(core::Report { found: 1, sent: 1, results: vec![("a".into(), skip.clone())], ranks: None, ranks_count: None });
+        assert!(!only.requested);
+        assert_eq!((only.status.as_str(), only.sent), ("nothing new", 0));
+        assert!(only.lines.is_empty() && only.counts.is_empty());
+        let ok = core::Outcome { ty: Some("gbank".into()), ok: true, ..Default::default() };
+        let mixed = saved_from_report(core::Report { found: 2, sent: 2, results: vec![("a".into(), skip), ("b".into(), ok)], ranks: None, ranks_count: None });
+        assert!(mixed.requested);
+        assert_eq!((mixed.status.as_str(), mixed.lines.clone()), ("sent 1", vec!["gbank accepted".to_string()]));
+        let ranks = saved_from_report(core::Report { found: 0, sent: 0, results: vec![], ranks: Some(core::RanksOutcome::Skipped("not_officer".into())), ranks_count: None });
+        assert!(!ranks.requested);
+        assert_eq!(ranks.status, "nothing new");
+        assert!(ranks.lines.is_empty() && ranks.counts.is_empty());
     }
 
     #[test]
