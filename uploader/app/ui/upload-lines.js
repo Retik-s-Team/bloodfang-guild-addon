@@ -23,18 +23,24 @@
 
   const SENT_ORDER = ["ranks", "gbank", "recipes"];
 
+  /* "<type> skipped" or "<type> skipped (<code>)": the site chose not to use it (contract/SPEC.md 4.2).
+     Neither sent nor refused, so it never makes "Couldn't send" or a card. */
+  const SKIPPED = /^skipped( \([a-z_]+\))?$/;
+
   function partitionUploadLines(lines) {
     const accepted = [];
     const refused = [];
+    const skipped = [];
     for (const line of lines || []) {
       const text = String(line);
       const sp = text.indexOf(" ");
       const ty = (sp === -1 ? text : text.slice(0, sp)).toLowerCase();
       const rest = sp === -1 ? "" : text.slice(sp + 1);
       if (rest === "accepted" || rest === "duplicate" || /^(accepted|duplicate) \d+$/.test(rest)) accepted.push(text);
+      else if (SKIPPED.test(rest)) skipped.push(text);
       else if (rest) refused.push({ ty, error: rest });
     }
-    return { accepted, refused };
+    return { accepted, refused, skipped };
   }
 
   function typeOfLine(line) {

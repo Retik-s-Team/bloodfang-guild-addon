@@ -29,10 +29,10 @@ fn requests() -> Vec<(String, String)> {
     let log = LogReport { error_code: "upload".into(), message: "couldn't reach the site".into(), app_version: "0.1.4".into(), os: "windows x86_64".into(), addon_version: Some("0.2.1".into()), log: "2026-11-13T12:00:00Z INFO upload start\n".into() };
     let log_v = serde_json::to_value(&log).unwrap();
     let mut out = vec![];
-    for case in ["ok-mixed-results", "bad-token", "rate-limited", "too-large", "bad-request"] {
+    for case in ["ok-mixed-results", "ok-skipped", "bad-token", "rate-limited", "too-large", "bad-request"] {
         out.push((format!("ingest/{case}.request.json"), ingest.clone()));
     }
-    for case in ["stored", "older", "not-officer", "bad-ranks", "bad-token", "rate-limited"] {
+    for case in ["stored", "older", "not-officer", "skipped-not-officer", "bad-ranks", "bad-token", "rate-limited"] {
         out.push((format!("ranks/{case}.request.json"), ranks.clone()));
     }
     for (case, auth) in [("stored-token", true), ("stored-anonymous", false), ("bad-error-code", true), ("rate-limited", true)] {
@@ -77,6 +77,12 @@ fn golden_ingest_responses_read_as_the_spec_says() {
     let got: Vec<_> = r.iter().map(|o| (o.ty.clone().unwrap_or_default(), o.ok, o.error.clone())).collect();
     assert_eq!(got, vec![("gbank".into(), true, None), ("recipes".into(), false, Some("bad_sig".into())), ("ranks".into(), false, Some("duplicate".into()))]);
     assert!(crate::done(&r[2]), "duplicate counts as done");
+    assert!(r.iter().all(|o| o.skipped.is_none()), "old answers carry no skip");
+    let (s, b) = response("ingest/ok-skipped.response.json");
+    let r = interpret_ingest(s, &b).unwrap();
+    let got: Vec<_> = r.iter().map(|o| (o.ty.clone().unwrap_or_default(), o.ok, o.skipped.clone())).collect();
+    assert_eq!(got, vec![("gbank".into(), true, None), ("recipes".into(), true, None), ("ranks".into(), true, Some("not_officer".into()))]);
+    assert!(crate::done(&r[2]) && crate::skipped(&r[2]), "a skipped string is done and silent");
     let (s, b) = response("ingest/bad-token.response.json");
     assert!(matches!(interpret_ingest(s, &b), Err(UploadError::BadToken)));
     let (s, b) = response("ingest/rate-limited.response.json");
@@ -94,6 +100,7 @@ fn golden_ranks_responses_read_as_the_spec_says() {
     // SPEC 4.2: {stored:false} means the block is older than the stored one; today the uploader calls it "unchanged".
     assert_eq!(read("older"), RanksOutcome::Stored("unchanged".into()));
     assert_eq!(read("not-officer"), RanksOutcome::Refused(NEEDS_OFFICER.into()));
+    assert_eq!(read("skipped-not-officer"), RanksOutcome::Skipped("not_officer".into()));
     assert_eq!(read("bad-ranks"), RanksOutcome::Refused("the site couldn't use these rank names (bad_ranks)".into()));
     assert_eq!(read("bad-token"), RanksOutcome::BadToken);
     assert!(matches!(read("rate-limited"), RanksOutcome::Retry(_)));

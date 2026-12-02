@@ -22,7 +22,12 @@ fn main() {
         Ok(r) => {
             println!("Found {} strings, sent {}.", r.found, r.sent);
             for (s, o) in &r.results {
-                println!("  {} {}", o.ty.as_deref().unwrap_or("?"), if o.ok { "accepted".into() } else { o.error.clone().unwrap_or_default() });
+                let what = match &o.skipped {
+                    Some(code) => format!("skipped ({code})"),
+                    None if o.ok => "accepted".into(),
+                    None => o.error.clone().unwrap_or_default(),
+                };
+                println!("  {} {what}", o.ty.as_deref().unwrap_or("?"));
                 let _ = s;
             }
             if let Some(r) = &r.ranks { println!("  {}", r.line()); }

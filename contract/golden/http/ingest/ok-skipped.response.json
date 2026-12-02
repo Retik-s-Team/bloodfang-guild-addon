@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "results": [
+      {
+        "type": "gbank",
+        "ok": true
+      },
+      {
+        "type": "recipes",
+        "ok": true
+      },
+      {
+        "type": "ranks",
+        "ok": true,
+        "skipped": "not_officer"
+      }
+    ]
+  }
+}

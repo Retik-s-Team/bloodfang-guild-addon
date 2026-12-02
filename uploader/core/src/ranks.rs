@@ -377,6 +377,9 @@ pub enum RanksOutcome {
     Retry(String),
     /// `401 bad_token`: the saved token is dead.
     BadToken,
+    /// HTTP 200 with `skipped` (a reason code such as `not_officer`): the site doesn't want rank names from
+    /// this member. Final for this block, silent in the window, and not counted as sent.
+    Skipped(String),
 }
 
 pub const NEEDS_OFFICER: &str = "Rank names need a Guild Master or officer character linked";
@@ -387,20 +390,28 @@ impl RanksOutcome {
             RanksOutcome::Stored(_) => "ranks accepted".into(),
             RanksOutcome::Refused(m) | RanksOutcome::Retry(m) => format!("ranks {m}"),
             RanksOutcome::BadToken => "ranks the site rejected the uploader token".into(),
+            RanksOutcome::Skipped(code) => format!("ranks skipped ({code})"),
         }
     }
     /// Whether the site gave a final answer for this block.
-    pub fn is_final(&self) -> bool { matches!(self, RanksOutcome::Stored(_) | RanksOutcome::Refused(_)) }
+    pub fn is_final(&self) -> bool { matches!(self, RanksOutcome::Stored(_) | RanksOutcome::Refused(_) | RanksOutcome::Skipped(_)) }
+    /// The site skipped this block on purpose: log it, but show nothing and count nothing.
+    pub fn is_skipped(&self) -> bool { matches!(self, RanksOutcome::Skipped(_)) }
 }
 
-/// Map a `/api/uploader/ranks` answer. Contract: 200 `{stored}`, 401, 403, 400.
+/// Map a `/api/uploader/ranks` answer. Contract: 200 `{stored, skipped?}`, 401, 403, 400.
 pub fn interpret_ranks(status: u16, body: &str) -> RanksOutcome {
     #[derive(Deserialize)]
     struct Err { error: Option<String> }
     let err = || serde_json::from_str::<Err>(body).ok().and_then(|e| e.error).filter(|e| e.len() <= 60 && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     match status {
         200 => {
-            let stored = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| v.get("stored").cloned());
+            let v = serde_json::from_str::<serde_json::Value>(body).ok();
+            match v.as_ref().and_then(|v| v.get("skipped")) {
+                None | Some(serde_json::Value::Null) => {}
+                Some(s) => return RanksOutcome::Skipped(s.as_str().and_then(crate::reason_code).unwrap_or_else(|| "other".into())),
+            }
+            let stored = v.and_then(|v| v.get("stored").cloned());
             RanksOutcome::Stored(match stored {
                 Some(serde_json::Value::String(s)) => s,
                 Some(serde_json::Value::Bool(true)) => "stored".into(),
@@ -574,5 +585,24 @@ pub(crate) mod tests {
         assert!(!interpret_ranks(404, "").is_final());
         assert!(!interpret_ranks(500, "").is_final());
         assert_eq!(RanksOutcome::Stored("x".into()).line(), "ranks accepted");
+    }
+
+    #[test]
+    fn r2_a_skipped_answer_is_final_and_silent_and_403_is_still_refused() {
+        let s = interpret_ranks(200, r#"{"stored":false,"skipped":"not_officer"}"#);
+        assert_eq!(s, RanksOutcome::Skipped("not_officer".into()));
+        assert!(s.is_final() && s.is_skipped());
+        assert_eq!(s.line(), "ranks skipped (not_officer)");
+        assert_eq!(interpret_ranks(200, r#"{"stored":false,"skipped":"Not Officer upl_x"}"#), RanksOutcome::Skipped("other".into()));
+        // Old answers behave as before.
+        assert_eq!(interpret_ranks(200, r#"{"stored":false,"skipped":null}"#), RanksOutcome::Stored("unchanged".into()));
+        assert_eq!(interpret_ranks(200, r#"{"stored":true}"#), RanksOutcome::Stored("stored".into()));
+        assert!(!RanksOutcome::Stored("stored".into()).is_skipped());
+        // An officer-role user with no officer character still gets the real refusal.
+        for e in ["not_officer", "not_on_roster"] {
+            let r = interpret_ranks(403, &format!(r#"{{"error":"{e}"}}"#));
+            assert_eq!(r, RanksOutcome::Refused(NEEDS_OFFICER.into()));
+            assert!(!r.is_skipped());
+        }
     }
 }

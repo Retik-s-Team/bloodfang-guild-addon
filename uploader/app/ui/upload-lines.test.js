@@ -129,3 +129,35 @@ console.log("upload-lines.test.js ok");
   assert.strictEqual(sentHeading({ sending: true }), "Last sent");
   assert.strictEqual(sentHeading({ failed: true }), null);
 }
+
+{
+  /* R3: a row the site skipped on purpose ("ranks skipped (not_officer)") is neither sent nor refused. */
+  const only = partitionUploadLines(["ranks skipped (not_officer)", "ranks skipped"]);
+  assert.deepStrictEqual(only.accepted, []);
+  assert.deepStrictEqual(only.refused, []);
+  assert.deepStrictEqual(only.skipped, ["ranks skipped (not_officer)", "ranks skipped"]);
+  assert.strictEqual(
+    formatStatus({ acceptedCount: only.accepted.length, refusedCount: only.refused.length }),
+    "Nothing new to send",
+  );
+  assert.deepStrictEqual(sentList(["ranks skipped (not_officer)"], []), []);
+  assert.strictEqual(humanizeUploadLines(["ranks skipped (not_officer)"]), "");
+
+  const mixedSkip = partitionUploadLines(["gbank accepted", "ranks skipped (not_officer)"]);
+  assert.deepStrictEqual(mixedSkip.accepted, ["gbank accepted"]);
+  assert.deepStrictEqual(mixedSkip.refused, []);
+  assert.strictEqual(
+    formatStatus({ acceptedCount: mixedSkip.accepted.length, refusedCount: mixedSkip.refused.length }),
+    "Sent",
+  );
+
+  /* Old lines are unchanged: a real officer refusal still makes the card. */
+  const refusedRanks = partitionUploadLines(["ranks Rank names need a Guild Master or officer character linked"]);
+  assert.deepStrictEqual(refusedRanks.skipped, []);
+  assert.strictEqual(refusedRanks.refused.length, 1);
+  assert.strictEqual(refusalMessage(refusedRanks.refused).title, "Rank names not sent");
+  assert.strictEqual(
+    formatStatus({ acceptedCount: 0, refusedCount: refusedRanks.refused.length }),
+    "Couldn't send",
+  );
+}

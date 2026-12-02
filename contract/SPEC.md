@@ -383,8 +383,8 @@ Constants: `client_id=guild-uploader`, `scope=ingest`, transaction 5 min, code 6
 | `/api/uploader/oauth/consent` | POST form | session + `upl_txn` cookie + csrf; same origin | `txn, csrfToken, decision` | 302 to loopback; 400 HTML `invalid`; 400 HTML `expired`; 403 HTML `forbidden`; 429 HTML `invalid` (20/h per user) (`consent/route.ts:12-34`) | browser only; uploader waits for the callback |
 | `/api/uploader/oauth/switch` | POST form | session + cookie + csrf; same origin | `txn, csrfToken, decision=switch` | sign-out then redirect to sign-in; 400 HTML `invalid`/`expired`; 429 (`switch/route.ts:15-33`) | browser only |
 | `/api/uploader/oauth/token` | POST JSON | none (no cookies) | 4.1 step 9 | 200 `{token, token_type:"Bearer"}`; 400 `{error:"invalid_grant"}`; 403 `{error:"forbidden"}`; 429 `{error:"rate_limited"}` (60/h per IP) (`token/route.ts:16-24`) | 400 `InvalidGrant`, 403 `Forbidden`, 404 `NotDeployed`, other (incl. 429) `BadResponse` (`browser_auth.rs:436-443`); token must start `upl_`, <= 512 chars (`:452-457`) |
-| `/api/uploader/ingest` | POST JSON | Bearer token | `{strings: string[1..20]}` | 200 `{results:[{type, ok, error?}]}` in input order; 401 `{error:"bad_token"}`; 429 `{error:"rate_limited"}` (120/h per token); 413 `{error:"too_large"}`; 400 `{error:"bad_request"}` (`ingest/route.ts:15-29`) | 200 parsed; 401 `bad_token` drops the saved token; other 401 shown; 429 `RateLimited`; other codes shown redacted (`uploader/core/src/lib.rs:112-129`). Network and 429 retried up to 3 times, 200-1000 ms pause (`uploader/app/src-tauri/src/upload_gate.rs:167-173`) |
-| `/api/uploader/ranks` | POST JSON | Bearer token | `{guild, t, ranks[]}` | 200 `{stored:true}` (stored or unchanged); 200 `{stored:false}` (older); 400 `{error}` = `bad_request`, `other_guild`, `bad_time`, `bad_ranks`, `invalid`; 401 `bad_token`; 403 `not_on_roster`/`not_officer`; 413 `too_large` (16 KiB); 429 `rate_limited` (60/h) (`site:src/app/api/uploader/ranks/route.ts:12-17`, `site:src/lib/rank-sync.ts:19-31`, `site:src/lib/rank-names.ts:117-126`) | 200 final; 401 `bad_token` stops the pass; 403/400 final refusal, not resent for that block; 404/429/other retry next pass (`uploader/core/src/ranks.rs:397-422`, `lib.rs:203-213`) |
+| `/api/uploader/ingest` | POST JSON | Bearer token | `{strings: string[1..20]}` | 200 `{results:[{type, ok, error?, skipped?}]}` in input order (`skipped`: see 4.3); 401 `{error:"bad_token"}`; 429 `{error:"rate_limited"}` (120/h per token); 413 `{error:"too_large"}`; 400 `{error:"bad_request"}` (`ingest/route.ts:15-29`) | 200 parsed (a result with `skipped` is done, silent and not counted as sent: 4.3); 401 `bad_token` drops the saved token; other 401 shown; 429 `RateLimited`; other codes shown redacted (`uploader/core/src/lib.rs:112-129`). Network and 429 retried up to 3 times, 200-1000 ms pause (`uploader/app/src-tauri/src/upload_gate.rs:167-173`) |
+| `/api/uploader/ranks` | POST JSON | Bearer token | `{guild, t, ranks[]}` | 200 `{stored:true}` (stored or unchanged); 200 `{stored:false}` (older); 200 `{stored:false, skipped:"not_officer"}` (non-officer uploader, 4.3); 400 `{error}` = `bad_request`, `other_guild`, `bad_time`, `bad_ranks`, `invalid`; 401 `bad_token`; 403 `not_on_roster`/`not_officer` (only a user with the site officer role); 413 `too_large` (16 KiB); 429 `rate_limited` (60/h) (`site:src/app/api/uploader/ranks/route.ts:12-17`, `site:src/lib/rank-sync.ts:19-31`, `site:src/lib/rank-names.ts:117-126`) | 200 final; 200 with `skipped` final and silent (`RanksOutcome::Skipped`: no line, no card, not counted as sent; logged as `ranks skipped (not_officer)`); 401 `bad_token` stops the pass; 403/400 final refusal, not resent for that block; 404/429/other retry next pass (`uploader/core/src/ranks.rs:397-422`, `lib.rs:203-213`) |
 | `/api/uploader/logs` | POST JSON | Bearer optional | `{errorCode, message, appVersion, os, addonVersion?, log}` (log <= 64 KiB, body <= 80 KiB) | 201 `{ok, id}`; 400 `bad_request`, `bad_error_code`, `bad_app_version`, `bad_os`, `bad_addon_version`, `bad_log`; 413 `too_large`/`log_too_large`; 429 `rate_limited` (20/h token; 3/h per IP and 60/h total anonymous) (`site:src/lib/uploader-logs.ts:14-35`, `site:src/lib/uploader-log-rules.ts:5-50`) | any status is final, never retried; one report per code per hour (`uploader/core/src/report.rs:77-107`). Codes: `addon_check`, `addon_install`, `upload`, `app_update_check`, `app_update_install` (`report.rs:15-21`) |
 | `/api/addon/latest` | GET | none | - | 200 `{version, tag, publishedAt, assets:[{name, sizeBytes, sha256, url}]}`, cached 300 s; 404 `{error:"No release published yet"}` (`site:src/app/api/addon/latest/route.ts:8-9`) | needs a `<Addon>-*.zip` asset with 64-hex sha256 and https URL, else falls back to GitHub `addon-v*` + `SHA256SUMS` (`uploader/core/src/update.rs:65-127`) |
 | `/api/uploader/latest` | GET | none | - | same shape for `uploader-app-v*`; 404 until published (`site:src/app/api/uploader/latest/route.ts:8-9`) | not called. App updates read GitHub `uploader-app-v*` directly (`uploader/core/src/update.rs:487-494`, `uploader/app/src-tauri/src/app_update.rs:164`) |
@@ -393,17 +393,33 @@ Constants: `client_id=guild-uploader`, `scope=ingest`, transaction 5 min, code 6
 
 `results[].error` values, from `site:src/lib/ingest.ts:8-21` and `site:src/lib/uploader.ts:34`:
 
-| Code | Cause | Uploader treats as done? | UI sentence (`uploader/app/ui/upload-lines.js:63-75`) |
+| Code | Cause | Uploader treats as done? | UI sentence (`uploader/app/ui/upload-lines.js:69-81`) |
 |---|---|---|---|
 | (ok) | accepted | yes | "accepted" |
-| `duplicate` | envelope id seen | yes (`uploader/core/src/lib.rs:102`) | counted as accepted (`upload-lines.js:34`) |
+| `duplicate` | envelope id seen | yes (`uploader/core/src/lib.rs:102`) | counted as accepted (`upload-lines.js:39`) |
 | `forbidden` | role check failed (`uploader.ts:38,55,78,83`) | no, resent next pass | "The site didn't accept the guild bank scan." / "...this." |
 | `bad_envelope` | missing fields, or payload parse failed | no | "The site couldn't use this scan." |
 | `unknown_type` | type not in ingest map (`ingest/route.ts:25-27`) | no | "The site doesn't take this kind of scan yet." |
 | `bad_prefix`, `unsupported_version`, `decode_failed`, `too_large`, `not_linked`, `bad_sig`, `stale`, `not_allowed` | `site:src/lib/ingest.ts:28-43` | no | generic "The site didn't accept this." |
-| `site_refused` | never sent by the site | - | mapped anyway (`upload-lines.js:69`) |
+| `site_refused` | never sent by the site | - | mapped anyway (`upload-lines.js:75`) |
+| (`ok:true, skipped:"not_officer"`) | `ranks` string from a non-officer uploader (below) | yes (`uploader/core/src/lib.rs` `done`, `skipped`) | nothing: no line, no card, not counted as sent |
 
-A refusal card shows each distinct refusal sentence once, in first-seen order, and ends with "This sign-in is still saved." once for the whole message (`upload-lines.js:77-97`). Only `rejected the uploader token` text drops the token (`upload-lines.js:99-101`, `uploader/core/src/lib.rs:89`). Sign-in error sentences come from Rust `AuthError` (`uploader/core/src/browser_auth.rs:79-88`).
+**Skipped results.** A *non-officer uploader* is a signed-in uploader user with no character at in-game rank 0 or 1 on
+the synced guild roster (the site's officer-character check answers `not_officer` or `not_on_roster`) and without the
+site's own officer role. The site does not refuse rank names from such a user; it skips them:
+
+- `POST /api/uploader/ranks` answers 200 `{"stored":false,"skipped":"not_officer"}`.
+- A `ranks` string in `POST /api/uploader/ingest` gets the result `{"type":"ranks","ok":true,"skipped":"not_officer"}`.
+- A `guild` block riding on a `gbank` or `recipes` string is ignored; that string's own result is unchanged.
+
+None of these writes an audit row or a warning. A user *with* the site officer role but no rank 0/1 character still
+gets the genuine refusal (403 `not_officer`/`not_on_roster` on `/ranks`, `forbidden` on ingest), so they learn to link
+an officer character. `skipped` is a short `[a-z_]` reason code; the uploader keeps only such codes (anything else is
+read as `other`) and treats every skipped answer as done (never resent), silent in the window, and not counted as sent.
+A pass where only skipped answers came back shows "Nothing new to send". Older uploaders read `{stored:false}` as
+"unchanged" and `ok:true` as done, so they are silent too.
+
+A refusal card shows each distinct refusal sentence once, in first-seen order, and ends with "This sign-in is still saved." once for the whole message (`upload-lines.js:83-103`). Only `rejected the uploader token` text drops the token (`upload-lines.js:105-107`, `uploader/core/src/lib.rs:89`). Sign-in error sentences come from Rust `AuthError` (`uploader/core/src/browser_auth.rs:79-88`).
 
 The uploader remembers handled strings by SHA-256 of the full string (`uploader/core/src/lib.rs:51,223,228`). The site dedupes by envelope `id` (`site:src/lib/ingest.ts:43`).
 
@@ -445,7 +461,7 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
 8. **Rank-name limits disagree.** Addon: 160 bytes (`addon/Guild.lua:23`). Uploader: 160 bytes, guild 96 bytes (`uploader/core/src/ranks.rs:20-21`). Site envelope path: 40 chars, guild 64 (`site:src/lib/rank-names.ts:10,44`). `/ranks` endpoint: 32 chars (`site:src/lib/rank-names.ts:114`). A 33-40 char name is accepted in a `ranks` string but refused by `/ranks`.
 9. **Two paths for rank names, one unsigned.** `/api/uploader/ranks` takes a block the uploader reads from SavedVariables, with no HMAC (`uploader/core/src/lib.rs:198-216`). The signed `ranks` string goes through ingest. Both end in `storeRankNames` (`site:src/lib/rank-sync.ts:26`, `site:src/lib/uploader.ts:81`).
 10. **`/ranks` response shape drift.** Site sends `{stored: boolean}` (`site:src/lib/rank-sync.ts:27-28`); uploader tests use `{"stored":"stored"}` (`uploader/core/src/lib.rs:337`). The parser accepts both (`uploader/core/src/ranks.rs:403-408`).
-11. **UI error map drift.** UI maps `site_refused` which the site never sends (`uploader/app/ui/upload-lines.js:69`). `bad_sig`, `not_linked`, `stale`, `unsupported_version` all show one generic line (`upload-lines.js:74`); the site's helpful `INGEST_ERR` text (`site:src/lib/ingest.ts:9-21`) never reaches the uploader.
+11. **UI error map drift.** UI maps `site_refused` which the site never sends (`uploader/app/ui/upload-lines.js:75`). `bad_sig`, `not_linked`, `stale`, `unsupported_version` all show one generic line (`upload-lines.js:80`); the site's helpful `INGEST_ERR` text (`site:src/lib/ingest.ts:9-21`) never reaches the uploader.
 12. **Canonical JSON edge cases.** DEL (0x7F) is escaped by Lua (`addon/Codec.lua:14`) but not by `JSON.stringify` (`site:src/lib/addon-codec.ts:72`), so a tab name containing it fails with `bad_sig`. Invalid UTF-8 and `-0` also break. The Lua decoder has no surrogate pairs (`addon/Codec.lua:63-67`).
 13. **`link` identity field mismatch.** The addon sends `char.realm` (`addon/Core.lua:20-23`); the site wants `char.surname` and falls back to `realm` (`site:src/app/settings/link/actions.ts:56`). A bad class gives the "too old or too new" message (`:61`).
 14. **Fields sent but unused or unvalidated.** `recipes.skill` is ignored (`site:src/lib/crafting.ts:15-20`). Bad recipe ids are dropped, not refused (`:18`). `char.name`/`realm` in signed exports are never read. `envelope.addon` is optional in the TS type (`site:src/lib/ingest.ts:7`).
@@ -488,8 +504,8 @@ HTTP pairs (`contract/golden/http/<endpoint>/<case>.request.json` and `.response
 - `oauth-consent/`: `approve`, `deny`, `expired`, `invalid`, `forbidden`
 - `oauth-switch/`: `switch`, `invalid`
 - `oauth-token/`: `ok`, `invalid-grant`, `forbidden`, `rate-limited`
-- `ingest/`: `ok-mixed-results`, `duplicate`, `forbidden-gbank`, `unknown-type`, `bad-token`, `rate-limited`, `too-large`, `bad-request`
-- `ranks/`: `stored`, `older`, `other-guild`, `bad-ranks`, `bad-time`, `not-officer`, `not-on-roster`, `bad-token`, `rate-limited`
+- `ingest/`: `ok-mixed-results`, `ok-skipped`, `duplicate`, `forbidden-gbank`, `unknown-type`, `bad-token`, `rate-limited`, `too-large`, `bad-request`
+- `ranks/`: `stored`, `older`, `skipped-not-officer`, `other-guild`, `bad-ranks`, `bad-time`, `not-officer`, `not-on-roster`, `bad-token`, `rate-limited`
 - `logs/`: `stored-token`, `stored-anonymous`, `bad-error-code`, `log-too-large`, `rate-limited`
 - `addon-latest/`: `ok`, `not-published`
 - `uploader-latest/`: `ok`, `not-published`
