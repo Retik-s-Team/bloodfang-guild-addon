@@ -37,6 +37,30 @@ assert.doesNotMatch(own.message, /site_refused/);
 assert.doesNotMatch(own.message, /Officer/);
 assert.strictEqual(own.dropsToken, false);
 
+// Two accounts on one PC: the same refusal shows once, and the suffix once.
+const twoRanks = refusalMessage(partitionUploadLines(["ranks forbidden", "ranks forbidden"]).refused);
+assert.strictEqual(twoRanks.title, "Rank names not sent");
+assert.strictEqual(twoRanks.message, "The site didn't accept this. This sign-in is still saved.");
+
+const twoKinds = refusalMessage([
+  { ty: "gbank", error: "forbidden" },
+  { ty: "recipes", error: "bad_envelope" },
+]);
+assert.strictEqual(twoKinds.title, "Couldn't send guild bank");
+assert.strictEqual(
+  twoKinds.message,
+  "The site didn't accept the guild bank scan. The site couldn't use this scan. This sign-in is still saved.",
+);
+
+const repeatedText = refusalMessage([
+  { ty: "ranks", error: "Rank names need a Guild Master or officer character linked" },
+  { ty: "ranks", error: "Rank names need a Guild Master or officer character linked" },
+]);
+assert.strictEqual(
+  repeatedText.message,
+  "Rank names need a Guild Master or officer character linked. This sign-in is still saved.",
+);
+
 assert.deepStrictEqual(partitionUploadLines(["gbank duplicate"]).refused, []);
 assert.strictEqual(uploadFailureDropsToken("the site rejected the uploader token; make a new one"), true);
 assert.strictEqual(uploadFailureDropsToken("The site didn't accept the guild bank scan. This sign-in is still saved."), false);
@@ -185,7 +209,7 @@ console.log("upload-lines.test.js ok");
   assert.strictEqual(one("recipes taken").title, "Some strings were not accepted");
   const mixedSync = api.refusalMessage(api.partitionUploadLines(["signup superseded", "link taken"]).refused);
   assert.strictEqual(mixedSync.title, "Some strings were not accepted");
-  assert.strictEqual(mixedSync.message, "The site already has a newer change. This sign-in is still saved. That character is already linked to another account. This sign-in is still saved.");
+  assert.strictEqual(mixedSync.message, "The site already has a newer change. That character is already linked to another account. This sign-in is still saved.");
   assert.strictEqual(api.refusalMessage(api.partitionUploadLines(["gbank forbidden", "loot no_event"]).refused).title, "Couldn't send guild bank");
 }
 console.log("upload-lines.test.js addon sync ok");

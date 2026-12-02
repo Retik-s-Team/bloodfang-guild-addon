@@ -705,7 +705,7 @@ Constants: `client_id=guild-uploader`, `scope=ingest`, transaction 5 min, code 6
 | ok with `applied`, `entries` | a `loot` list read; `entries` lists refused entries `{k, error}` | yes | "accepted N (M entries refused)" |
 | `site_refused` | never sent by the site | - | mapped anyway (`upload-lines.js:69`) |
 
-Every refusal adds "This sign-in is still saved." (`upload-lines.js:77-81`). Only `rejected the uploader token` text drops the token (`upload-lines.js:93-95`, `uploader/core/src/lib.rs:89`). Sign-in error sentences come from Rust `AuthError` (`uploader/core/src/browser_auth.rs:79-88`).
+A refusal card shows each distinct refusal sentence once, in first-seen order, and ends with "This sign-in is still saved." once for the whole message (`upload-lines.js:77-97`). Only `rejected the uploader token` text drops the token (`upload-lines.js:99-101`, `uploader/core/src/lib.rs:89`). Sign-in error sentences come from Rust `AuthError` (`uploader/core/src/browser_auth.rs:79-88`).
 
 The uploader remembers handled strings by SHA-256 of the full string (`uploader/core/src/lib.rs:51,223,228`). The site dedupes by envelope `id` (`site:src/lib/ingest.ts:43`).
 
