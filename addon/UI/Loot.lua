@@ -1,5 +1,8 @@
--- Loot (mockup frames d1-d3): the live list of who got what this raid, the edit-winner panel, and Review & send. Everyone
--- sees their raid's list read-only; the master looter, the raid leader and officers edit and send (Q7/Q8).
+-- Loot (mockups addon-loot-v1 d2, d2-override, d3; d1 from the first round): where each item went this raid, the
+-- decision panel (Wishlist rank, MS roll, OS roll, Council, Bank, Disenchant; rolls heard; destination; Give / Save only),
+-- the outcome override with its required reason, and Review & send (only what still needs a decision, then every
+-- override with its reason). Everyone sees their raid's list read-only; the master looter, the raid leader and officers
+-- edit and send (Q7/Q8). The rules themselves live in MasterLoot.lua.
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -7,15 +10,32 @@ local api = K.api
 
 local page = { id = "loot", label = "Loot" }
 local TABS = { { label = "This raid", id = "raid" }, { label = "Review & send", id = "review" }, { label = "History", id = "history" } }
-local METHODS = { { "MS", nil, "MS" }, { "OS", nil, "OS" }, { "Council", nil, "COUNCIL" }, { "Bank", nil, "BANK" }, { "DE", nil, "DE" }, { "Tier", nil, "TIER" } }
 local METHOD_TEXT = { MS = "MS", OS = "OS", COUNCIL = "Council", BANK = "Bank", DE = "Disenchant", TIER = "Tier" }
 local QUALITY_NAME = { [2] = "Uncommon", [3] = "Rare", [4] = "Epic", [5] = "Legendary" }
-local STATUS = { pending = { "warn", "Pending upload" }, needs = { "bad", "Needs winner" }, edited = { "warn", "Edited · pending" },
+local STATUS = { pending = { "warn", "Pending upload" }, needs = { "warn", "Needs a decision" }, edited = { "warn", "Edited · pending" },
   uploaded = { "ok", "Uploaded", true }, refused = { "bad", "Refused" } }
+-- The decision options of the d2 panel, with their one-line rule.
+local OPTIONS = {
+  { "rank-roll", "Wishlist rank", "Best open rank on locked lists rolls." },
+  { "ms-roll", "MS roll", "Everyone may roll. Highest MS roll gets it." },
+  { "os-roll", "OS roll", "Only if nobody rolled MS. Highest OS roll." },
+  { "council", "Council", "Officers pick. Always for council items." },
+  { "bank", "Bank", "Bind-on-equip only. To the banker." },
+  { "disenchant", "Disenchant", "To the enchanter." },
+}
+local FROM_METHOD = { MS = "ms-roll", OS = "os-roll", COUNCIL = "council", BANK = "bank", DE = "disenchant" }
+local ERR = { reason = "Changing a recorded decision is an override: use Override… and type a reason.",
+  ["no-priority"] = "No wishlist priority: an ordinary item goes to this character only as an MS or OS roll.",
+  council = "Council is for council items only, and a council item takes only the council's choice.",
+  absent = "The council's choice must be in the raid.", boe = "Bank takes only items that bind when equipped.",
+  ["not-listed"] = "This character has no open copy of the item on a wishlist rank.", decision = "Pick a decision first." }
 
 function page.tabs() return TABS end
 function page.size() return 1000, 660 end
-function page.head() return "Loot", "Who got what this raid. Fix it here, then send it to the site." end
+function page.head(st)
+  if st and st.tab == "review" then return "Loot", "Check before sending. Then send it to the site." end
+  return "Loot", "Where each item went this raid. Check it here, then send it to the site."
+end
 
 local function session() return api("loot", "current") or (api("loot", "sessions") or {})[1] end
 local function canSend() return api("loot", "canSend") and true or false end
@@ -41,7 +61,7 @@ function page.right(c, x, y, st)
   if st.tab ~= "raid" and st.tab ~= nil then return end
   local s = session()
   if canSend() then
-    local _, w = c:button("addRow", x, y, "+ Add a row", { sm = true, right = true, mid = 26, onClick = function() st.edit = { k = false, method = "MS", note = "" } UI.redraw() end })
+    local _, w = c:button("addRow", x, y, "+ Add a row", { sm = true, right = true, mid = 26, onClick = function() st.edit = { k = false, note = "" } st.override = nil UI.redraw() end })
     x = x - w - 8
   end
   local n = s and waiting(s) or 0
@@ -49,8 +69,9 @@ function page.right(c, x, y, st)
 end
 function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
 
--- Who a winner is: name, class (raid roster, then feed), or the bank / disenchant rows.
+-- Who an item went to: name, class (raid roster, then feed), or the bank / disenchant rows.
 local function winnerOf(r)
+  if r.decision == "bank" or r.decision == "disenchant" then return nil end
   if r.winner or r.wname then
     local name = r.wname or K.charName(r.winner)
     local _, class = api("loot", "member", name)
@@ -59,17 +80,33 @@ local function winnerOf(r)
 end
 local function drawWinner(c, key, x, y, w, r, h)
   local name, class = winnerOf(r)
-  if name then
+  local bank = r.decision == "bank" or (not r.decision and r.method == "BANK" and not name)
+  local de = r.decision == "disenchant" or (not r.decision and r.method == "DE" and not name)
+  if bank or de then
+    c:icon(key .. "I", x, y, 16, bank and K.TEX.coin or K.TEX.disenchant, { mid = h })
+    c:text(key .. "N", bank and "Guild bank" or "Disenchant", x + 23, y, { size = 13, color = "ink2", mid = h, w = w - 23 })
+  elseif name then
     c:classIcon(key .. "I", x, y, 16, class, { mid = h })
     c:text(key .. "N", name, x + 23, y, { size = 13, color = K.classHex(class), mid = h, w = w - 23 })
-  elseif r.method == "BANK" or r.method == "DE" then
-    c:icon(key .. "I", x, y, 16, r.method == "BANK" and K.TEX.coin or K.TEX.disenchant, { mid = h })
-    c:text(key .. "N", r.method == "BANK" and "Guild bank" or "Disenchanted", x + 23, y, { size = 13, color = "ink2", mid = h, w = w - 23 })
   else
-    c:text(key .. "N", "- pick a winner", x, y, { size = 12, color = "bad", mid = h })
+    c:text(key .. "N", "None yet", x, y, { size = 12, color = "warn", mid = h })
   end
 end
-local function methodText(r)
+-- The decision cell (d2): "Rank 1 · only one", "Rank 2 roll · 61", "MS roll · 77", "Council", "Bank", "Disenchant",
+-- "Override · was X". Rows recorded before the master-loot rules keep their method text ("MS roll 96").
+local function decisionText(r)
+  if r.overFrom then return "Override · was " .. r.overFrom, true end
+  local d = r.decision
+  if d == "rank-roll" then
+    if r.roll and (r.tied or 0) > 1 then return ("Rank %d roll · %d"):format(r.rank or 0, r.roll) end
+    return ("Rank %d · only one"):format(r.rank or 0)
+  elseif d == "ms-roll" or d == "os-roll" then
+    return (d == "ms-roll" and "MS roll" or "OS roll") .. (r.roll and (" · " .. r.roll) or "") .. (r.reason and " · early" or "")
+  elseif d == "council" then return "Council"
+  elseif d == "bank" then return "Bank"
+  elseif d == "disenchant" then return "Disenchant"
+  elseif d == "override" then return "Override", true end
+  if not r.method and not r.winner then return "—" end
   local m = METHOD_TEXT[r.method or ""] or (r.method or "")
   if (r.method == "MS" or r.method == "OS") then
     local roll = r.roll
@@ -81,13 +118,14 @@ local function methodText(r)
   end
   return m
 end
+UI.lootDecisionText = decisionText
 local function itemCell(c, key, x, y, w, r, h)
   local q = K.qualityHex(r.quality)
-  local ic = c:icon(key .. "I", x, y, 22, r.icon or K.TEX.question, { mid = h })
+  c:icon(key .. "I", x, y, 22, r.icon or K.TEX.question, { mid = h })
   c:text(key .. "N", "[" .. (r.name or ("Item " .. tostring(r.item))) .. "]", x + 30, y, { size = 13, color = q, mid = h, w = w - 30 })
 end
 
--- ---------------------------------------------------------------- d1
+-- ---------------------------------------------------------------- This raid
 local function mlLine(s)
   local parts = {}
   local ml
@@ -121,7 +159,6 @@ local function drawRaid(c, st, bw, bh)
     if statusOf(r, s) == "needs" then nNeeds = nNeeds + 1 end
     if r.winner == me or r.wname == myName then nMine = nMine + 1 end
   end
-  -- head row
   local x = 0
   local _, cw
   if s.recording then _, cw = c:chip("rec", 0, 0, "red", "Recording", { mid = 24 }) else _, cw = c:chip("rec", 0, 0, "mute", "Stopped", { mid = 24 }) end
@@ -134,13 +171,12 @@ local function drawRaid(c, st, bw, bh)
   nb = math.max(nb, tonumber(s.bosses) or 0)
   c:text("raidSub", ("%s · started %s · %s"):format(K.day(s.startedAt), K.time(s.startedAt), K.plural(nb, "boss", "bosses")), x, 0, { size = 12, narrow = true, color = "ink3", mid = 24 })
   st.filter = st.filter or "all"
-  c:seg("filter", bw, 0, { { "All", #all, "all" }, { "Needs winner", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
+  c:seg("filter", bw, 0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
     { right = true, onPick = function(v) st.filter, st.scroll = v, 0 UI.redraw() end })
-  -- table
   local y = 36
-  local xs, ws = K.cols(bw, { 38, 84, "fr", 118, 84, 112, 22 })
+  local xs, ws = K.cols(bw, { 38, 66, "fr", 92, 138, 100, 22 })
   c:hline("tTop", 0, y, bw)
-  local hd = { "Time", "Boss", "Item", "Winner", "Method", "Status" }
+  local hd = { "Time", "Boss", "Item", "Destination", "Decision", "Status" }
   for i, t in ipairs(hd) do c:text("hd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
   c:hline("hdLine", 0, y + 27, bw)
   y = y + 28
@@ -154,19 +190,27 @@ local function drawRaid(c, st, bw, bh)
   local first = math.min(st.scroll or 0, math.max(0, #list - fit))
   st.scroll = first
   local edit = canSend()
-  local selK = st.edit and st.edit.k
+  local selK = (st.edit and st.edit.k) or (st.override and st.override.k)
   for i = 1, math.min(fit, #list - first) do
     local r = list[first + i]
     local key = "r" .. i
     local ry = y + (i - 1) * 34
-    if r.k == selK then
-      c:box(key .. "Sel", 0, ry, bw, 33, "bg3", "edge2", { sub = -7 })
-    end
+    if r.k == selK then c:box(key .. "Sel", 0, ry, bw, 33, "bg3", "edge2", { sub = -7 }) end
     c:text(key .. "T", K.hm(r.at), xs[1], ry, { size = 12, narrow = true, color = "ink3", mid = 33 })
     c:text(key .. "B", r.boss or "", xs[2], ry, { size = 12, color = "ink3", mid = 33, w = ws[2] })
     itemCell(c, key .. "It", xs[3], ry, ws[3], r, 33)
     drawWinner(c, key .. "W", xs[4], ry, ws[4], r, 33)
-    c:text(key .. "M", methodText(r), xs[5], ry, { size = 12, narrow = true, color = "ink3", mid = 33, w = ws[5] })
+    local dt, gold = decisionText(r)
+    local mx = xs[5]
+    if gold then
+      c:icon(key .. "MI", mx, ry, 12, K.TEX.note, { mid = 33, noBorder = true })
+      mx = mx + 16
+    end
+    c:text(key .. "M", dt, mx, ry, { size = 12, narrow = true, color = gold and "gold" or "ink3", mid = 33, w = ws[5] - (mx - xs[5]) })
+    if r.reason then
+      local reason = r.reason
+      c:hit(key .. "MTip", xs[5], ry, ws[5], 33, nil, function(tip) tip:AddLine("Reason", 1, .82, 0) tip:AddLine(reason, 1, 1, 1, true) end)
+    end
     local stt = STATUS[statusOf(r, s)] or STATUS.pending
     c:chip(key .. "S", xs[6], ry, stt[1], stt[2], { check = stt[3], mid = 33 })
     if edit then
@@ -187,33 +231,58 @@ local function drawRaid(c, st, bw, bh)
   end
 end
 
--- ---------------------------------------------------------------- d2: edit winner
-function UI.editLoot(k)
-  local st = UI.state("loot")
+-- ---------------------------------------------------------------- d2: the decision panel
+local function findRow(k)
   local r = api("loot", "row", k)
-  if not r then
-    for _, x in ipairs(rows(session())) do if x.k == k then r = x end end
-  end
+  if r then return r end
+  for _, x in ipairs(rows(session())) do if x.k == k then return x end end
+end
+
+function UI.editLoot(k, decision)
+  local st = UI.state("loot")
+  local r = findRow(k)
   if not r then return end
   local name, class = winnerOf(r)
-  st.edit = { k = k, winner = r.winner, wname = name, wclass = class, method = r.method or "MS", note = r.note or "" }
-  -- No winner yet: the best roll heard is the suggestion (d2).
+  st.override = nil
+  st.edit = { k = k, winner = r.winner, wname = name, wclass = class, decision = decision or r.decision or FROM_METHOD[r.method or ""], note = r.note or "" }
+  -- Nothing decided yet: the best roll heard is the suggestion.
   local top = not name and (api("loot", "rollsFor", k) or {})[1]
-  if top and top.name then
+  if top and top.name and top.kind ~= "Pass" then
     local g, cl = api("loot", "member", top.name)
     st.edit.wname, st.edit.winner, st.edit.wclass = top.name, top.guid or g, cl
-    if top.kind == "MS" or top.kind == "OS" then st.edit.method = top.kind end
+    if not decision then
+      if top.kind == "MS" then st.edit.decision = "ms-roll" elseif top.kind == "OS" then st.edit.decision = "os-roll" end
+    end
   end
   st.tab = "raid"
   UI.show("loot")
 end
+function UI.overrideLoot(k)
+  local st = UI.state("loot")
+  local r = findRow(k)
+  if not r then return end
+  st.edit = nil
+  st.override = { k = k, reason = "" }
+  st.tab = "raid"
+  UI.show("loot")
+end
 
-local function candidates(r)
+-- Characters to pick from: the item's line for Wishlist rank, else the rolls heard and the raid.
+local function candidates(r, decision)
   local out, seen = {}, {}
   local function add(name, class, guid)
     if name and not seen[name] then seen[name] = true out[#out + 1] = { name = name, class = class, guid = guid } end
   end
-  for _, x in ipairs(api("loot", "rollsFor", r.k) or r.rolls or {}) do local g, cl = api("loot", "member", x.name) add(x.name, cl, x.guid or g) end
+  if decision == "rank-roll" and r and r.item then
+    local line = api("ml", "line", r.item)
+    for _, rk in ipairs((line and line.ranks) or {}) do
+      for _, x in ipairs(rk.raiders) do add(x.name, x.class, x.guid) end
+    end
+    return out
+  end
+  for _, x in ipairs((r and (api("loot", "rollsFor", r.k) or r.rolls)) or {}) do
+    if x.kind ~= "Pass" then local g, cl = api("loot", "member", x.name) add(x.name, cl, x.guid or g) end
+  end
   if GetNumGroupMembers and GetRaidRosterInfo then
     for i = 1, (GetNumGroupMembers() or 0) do
       local name, _, _, _, _, class = GetRaidRosterInfo(i)
@@ -223,95 +292,203 @@ local function candidates(r)
   return out
 end
 
-local function drawEdit(o, st, ow, oh)
+-- The decision panel and the override dialog sit in their own frame right of the window, where the mockup puts them
+-- (16 px from its right edge, level with its top). UI.lootPanel; its canvas is UI.lootPanel.c.
+local PW = 420
+local function panelFrame()
+  local f = UI.lootPanel
+  if not f then
+    f = CreateFrame("Frame", nil, UI.win)
+    f:SetFrameLevel(UI.win:GetFrameLevel() + 45)
+    f:EnableMouse(true)
+    f.c = K.canvas(f)
+    UI.lootPanel = f
+    UI.sidePanels = UI.sidePanels or {}
+    UI.sidePanels[#UI.sidePanels + 1] = f
+  end
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", UI.win, "TOPRIGHT", 16, 0)
+  f:SetWidth(PW)
+  return f
+end
+local function panelBox(o, x0, y0, w, h)
+  o:box("edBox", x0, y0, w, h, "bg", "edge", { sub = -6 })
+  o:box("edOuter", x0 - 1, y0 - 1, w + 2, h + 2, nil, "black", { sub = -7 })
+  o.frame:SetHeight(h)
+end
+local function panelPos() return 0, 0 end
+
+local function slotOf(k)
+  local ps = api("loot", "popupState")
+  if not ps then return nil end
+  for _, it in ipairs(ps.items or { ps }) do if it.k == k then return it.slot end end
+end
+
+local function drawEdit(o, st)
   local e = st.edit
   local s = session()
   local r
   if e.k then for _, x in ipairs(rows(s)) do if x.k == e.k then r = x end end end
   if e.k and not r then st.edit = nil return end
-  local w = 330
-  local x0, y0 = ow - 24 - w, 4
-  local ix, iw = x0 + 18, w - 36
-  local y
+  local x0, y0 = panelPos()
+  local w = PW
+  local ix, iw = x0 + 16, w - 32
+  local mst = r and api("ml", "state", r.k)
   if r then
     o:icon("edIcon", ix, y0 + 14, 22, r.icon or K.TEX.question)
-    o:text("edItem", "[" .. (r.name or "?") .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = iw - 30 - 30 })
+    o:text("edItem", "[" .. (r.name or "?") .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = iw - 30 - 150 })
   else
     o:text("edItem", "Add a row", ix, y0 + 14, { size = 16, color = "gold", mid = 22 })
   end
-  o:button("edClose", x0 + w - 18, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, onClick = function() st.edit = nil UI.redraw() end })
+  o:button("edClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, onClick = function() st.edit = nil UI.redraw() end })
+  if api("loot", "isML") then o:chip("edML", x0 + w - 16 - 22 - 8, y0 + 14, "gold", "MASTER LOOTER", { right = true, mid = 22 }) end
   o:hline("edTL", x0, y0 + 48, w)
-  y = y0 + 49 + 14
+  local y = y0 + 49 + 12
   if not r then
-    -- a new row: item (link or id) and boss
     o:text("edItemL", "Item " .. K.paint("ink3", "· shift-click an item or type its ID"), ix, y, { size = 12, color = "ink2" })
     o:edit("edItemBox", ix, y + 21, iw, 28, { onChange = function(t, user) if user then e.itemText = t end end })
-    y = y + 21 + 28 + 12
+    y = y + 21 + 28 + 10
     o:text("edBossL", "Boss", ix, y, { size = 12, color = "ink2" })
     o:edit("edBossBox", ix, y + 21, iw, 28, { onChange = function(t, user) if user then e.boss = t end end })
     y = y + 21 + 28 + 12
   else
-    local rolls = api("loot", "rollsFor", r.k) or r.rolls or {}
-    local first, last
-    for _, x in ipairs(rolls) do
-      if x.at then first = math.min(first or x.at, x.at) last = math.max(last or x.at, x.at) end
-    end
-    o:text("edRollsL", "Rolls heard", ix, y, { size = 12, color = "ink2" })
-    if first then o:text("edRollsT", K.hm(first) .. "-" .. K.time(last), ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true }) end
-    y = y + 21
-    o:hline("edRollsTop", ix, y, iw)
-    if #rolls == 0 then
-      o:text("edNoRolls", "No rolls heard for this item.", ix + 6, y + 1, { size = 12, color = "ink3", mid = 27 })
-      y = y + 28
-    end
-    for i, x in ipairs(rolls) do
-      if i > 5 then break end
-      local sel = e.wname == x.name
-      local ry = y + 1 + (i - 1) * 28
-      if sel then o:box("edR" .. i .. "Sel", ix, ry, iw, 27, "bg3", "edge2", { sub = -5 }) end
-      local _, cl = api("loot", "member", x.name)
-      o:classIcon("edR" .. i .. "I", ix + 6, ry, 16, cl, { mid = 27 })
-      o:text("edR" .. i .. "N", x.name or "?", ix + 29, ry, { size = 13, color = K.classHex(cl), mid = 27 })
-      o:text("edR" .. i .. "V", tostring(x.roll or ""), ix + iw - 6 - 30 - 12, ry, { size = 12, narrow = true, color = sel and "gold" or "ink", right = true, mid = 27 })
-      o:text("edR" .. i .. "K", x.kind or "", ix + iw - 6, ry, { size = 12, color = "ink3", right = true, mid = 27 })
-      local name, guid = x.name, x.guid
-      o:hit("edR" .. i .. "H", ix, ry, iw, 27, function()
-        e.wname, e.winner, e.wclass = name, guid or api("loot", "member", name), cl
-        if x.kind == "MS" or x.kind == "OS" then e.method = x.kind end
+    -- MS / OS roll for everyone (not for council items or decided rows)
+    local p = mst and mst.prompt
+    if mst and not mst.council and (not r.decision or p) then
+      local right = (mst.top and not mst.allPassed) and "Listed raiders first" or (mst.allPassed and "Everyone listed passed" or "Nobody here has it on a locked list")
+      o:text("edMsL", "MS / OS roll", ix, y, { size = 12.5, color = "ink" })
+      o:text("edMsR", right, ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+      y = y + 22
+      if p then y = y + UI.timeline(o, "edTl", ix, y, iw, p.endsAt, p.secs) + 6 end
+      local locked = mst.msosLocked or p ~= nil
+      local running = p and p.kind ~= "R"
+      local _, bw2 = o:button("edMsStart", ix, y, "Start MS / OS roll for everyone", { variant = "pri", disabled = locked or not slotOf(r.k), onClick = function()
+        api("ml", "msosStart", r.k)
         UI.redraw()
-      end)
-      o:hline("edR" .. i .. "L", ix, ry + 27, iw)
+      end })
+      local sub = running and ("Running · %d s"):format(p.secs) or (locked and "Listed raiders first" or
+        (slotOf(r.k) and ("%d s window"):format(mst.rollTime) or "Loot window closed"))
+      o:text("edMsSub", sub, ix + bw2 + 10, y, { size = 12, narrow = true, color = "ink3", mid = 26, w = iw - bw2 - 10 })
+      y = y + 30
+      local hf = o:text("edMsHelp", "Every raider gets MS / OS / Pass, for the game's own roll time. Raiders without the addon get one line in raid chat.",
+        ix, y, { size = 11.5, narrow = true, color = "ink3", w = iw, wrap = true })
+      y = y + math.ceil(hf:GetHeight()) + 8
     end
-    y = y + 1 + math.min(#rolls, 5) * 28 + 12
+    -- rolls heard, tagged MS / OS / Pass (Roll for rank rolls)
+    local rolls = api("loot", "rollsFor", r.k) or r.rolls or {}
+    if #rolls > 0 then
+      o:text("edRollsL", "Rolls heard", ix, y, { size = 12.5, color = "ink" })
+      if p then o:text("edRollsT", "live", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true }) end
+      y = y + 20
+      for i, x in ipairs(rolls) do
+        if i > 4 then break end
+        local sel = e.wname == x.name
+        local ry = y + (i - 1) * 26
+        if sel or i == 1 then o:box("edR" .. i .. "Sel", ix, ry, iw, 25, sel and "bg3" or nil, sel and "edge2" or "line", { sub = -5 }) end
+        local _, cl = api("loot", "member", x.name)
+        o:classIcon("edR" .. i .. "I", ix + 6, ry, 16, cl, { mid = 25 })
+        o:text("edR" .. i .. "N", x.name or "?", ix + 29, ry, { size = 13, color = K.classHex(cl), mid = 25 })
+        o:chip("edR" .. i .. "K", ix + iw - 50, ry, x.kind == "MS" and "gold" or "mute", x.kind or "", { right = true, mid = 25 })
+        o:text("edR" .. i .. "V", x.roll and tostring(x.roll) or "", ix + iw - 6, ry, { size = 15, narrow = true, color = sel and "gold" or "ink", right = true, mid = 25 })
+        local name, guid, kind = x.name, x.guid, x.kind
+        o:hit("edR" .. i .. "H", ix, ry, iw, 25, function()
+          if kind == "Pass" then return end
+          e.wname, e.winner, e.wclass = name, guid or api("loot", "member", name), cl
+          if kind == "MS" then e.decision = "ms-roll" elseif kind == "OS" then e.decision = "os-roll" end
+          UI.redraw()
+        end)
+      end
+      y = y + math.min(#rolls, 4) * 26 + 2
+      local lead = rolls[1]
+      if lead and lead.kind ~= "Pass" and lead.roll then
+        o:text("edRollsHelp", ("Any MS roll beats every OS roll. %s leads with %s %d."):format(lead.name, lead.kind == "Roll" and "a roll of" or lead.kind, lead.roll),
+          ix, y, { size = 11.5, narrow = true, color = "ink3", w = iw })
+        y = y + 18
+      end
+      y = y + 6
+    end
   end
-  -- winner
-  o:text("edWinL", "Winner", ix, y, { size = 12, color = "ink2" })
-  local list = r and candidates(r) or candidates({ k = false, rolls = {} })
-  o:dropdown("edWinner", ix, y + 21, iw, 28, { class = e.wclass, text = e.wname or "Pick a winner", color = e.wname and K.classHex(e.wclass) or "ink3",
+  -- decision options
+  o:text("edDecL", "Decision", ix, y, { size = 12.5, color = "ink" })
+  y = y + 20
+  local council = mst and mst.council
+  for i, opt in ipairs(OPTIONS) do
+    local id = opt[1]
+    local why = opt[3]
+    local off = false
+    if id == "rank-roll" then
+      off = not (mst and mst.data and mst.line and #mst.line.ranks > 0) or council == true
+      if off then why = "Off: no list here has it." end
+    elseif id == "council" then off = council ~= true
+    elseif id == "bank" then
+      off = not (mst and mst.boe == true) or council == true
+      why = ("Bind-on-equip only. To the banker%s."):format(mst and mst.banker and (", " .. mst.banker) or "")
+    elseif id == "disenchant" then why = ("To the enchanter%s."):format(mst and mst.enchanter and (", " .. mst.enchanter) or "")
+    elseif council == true then off = true end
+    if not r then off = (id == "rank-roll" or id == "council") end
+    local on = e.decision == id
+    local ry = y + (i - 1) * 27
+    o:box("edO" .. i, ix, ry, iw, 25, on and "bg3" or "bg", on and "edge" or "line", { sub = -5 })
+    o:rect("edO" .. i .. "Dot", ix + 8, ry + 8, 9, 9, on and "gold" or "edge2", off and .4 or 1, "ARTWORK", 1)
+    o:text("edO" .. i .. "L", opt[2], ix + 24, ry, { size = 12.5, color = on and "gold" or (off and "ink3" or "ink"), mid = 25 })
+    o:text("edO" .. i .. "D", why, ix + 112, ry, { size = 11.5, narrow = true, color = "ink3", mid = 25, w = iw - 118 })
+    o:hit("edO" .. i .. "H", ix, ry, iw, 25, (not off) and function()
+      e.decision = id
+      if id == "bank" then e.wname = mst and mst.banker elseif id == "disenchant" then e.wname = mst and mst.enchanter end
+      if id == "bank" or id == "disenchant" then local g, cl = api("loot", "member", e.wname) e.winner, e.wclass = g, cl end
+      e.err = nil
+      UI.redraw()
+    end or nil)
+  end
+  y = y + #OPTIONS * 27 + 8
+  -- destination
+  o:text("edWinL", "Destination", ix, y, { size = 12.5, color = "ink" })
+  local fixed = e.decision == "bank" or e.decision == "disenchant"
+  local list = candidates(r, e.decision)
+  local destText = e.wname or (fixed and "Not set: you give it by hand" or "Pick the destination")
+  o:dropdown("edWinner", ix, y + 20, iw, 28, { class = e.wname and e.wclass, text = destText, color = e.wname and K.classHex(e.wclass) or "ink3", disabled = fixed,
     onClick = function(self)
       local items = {}
       for _, cnd in ipairs(list) do items[#items + 1] = { text = cnd.name, value = cnd.name, on = cnd.name == e.wname, cnd = cnd } end
       if #items == 0 then items[1] = { text = "Nobody in your raid", disabled = true } end
       K.openMenu(self, items, function(_, it) e.wname, e.winner, e.wclass = it.cnd.name, it.cnd.guid, it.cnd.class UI.redraw() end)
     end })
-  y = y + 21 + 28 + 12
-  o:text("edMethL", "Method", ix, y, { size = 12, color = "ink2" })
-  o:seg("edMethod", ix, y + 21, METHODS, e.method, { fill = true, w = iw, h = 26, onPick = function(v) e.method = v UI.redraw() end })
-  y = y + 21 + 26 + 12
-  o:text("edNoteL", "Note " .. K.paint("ink3", "· optional"), ix, y, { size = 12, color = "ink2" })
-  local eb = o:edit("edNote", ix, y + 21, iw, 28, { placeholder = "e.g. traded after the raid", maxLetters = 140,
+  y = y + 20 + 28 + 10
+  o:text("edNoteL", "Note " .. K.paint("ink3", "· optional, officers only"), ix, y, { size = 12, color = "ink2" })
+  local eb = o:edit("edNote", ix, y + 20, iw, 26, { placeholder = "e.g. traded after the raid", maxLetters = 140,
     onChange = function(t, user) if user then e.note = t end end })
   if eb:GetText() ~= (e.note or "") then eb:SetText(e.note or "") end
-  y = y + 21 + 28 + 14
-  if e.err then o:text("edErr", e.err, ix, y - 6, { size = 11.5, color = "bad", w = iw }) y = y + 14 end
-  o:hline("edFL", x0, y, w)
-  local fy = y + 12
-  local _, w1 = o:button("edSave", ix, fy, "Save", { variant = "pri", onClick = function()
+  y = y + 20 + 26 + 10
+  if e.err then
+    local fs = o:text("edErr", e.err, ix, y, { size = 11.5, color = "bad", w = iw, wrap = true })
+    y = y + math.ceil(fs:GetHeight()) + 6
+  end
+  local fy = y + 4
+  local bx = ix
+  local slot = r and slotOf(r.k)
+  local giveTo = e.wname
+  if r and slot and giveTo and api("ml", "inRaid", giveTo) then
+    local _, gw = o:button("edGive", bx, fy, "Give to " .. giveTo, { variant = "pri", onClick = function()
+      local ok, err = true, nil
+      if e.decision then ok, err = api("ml", "record", r.k, { decision = e.decision, name = e.wname }) end
+      if not ok then e.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") UI.redraw() return end
+      api("loot", "give", slot, giveTo)
+      st.edit = nil
+      UI.redraw()
+    end })
+    bx = bx + gw + 8
+  end
+  local _, sw = o:button("edSave", bx, fy, r and "Save only" or "Add row", { variant = (r and slot and giveTo) and "ghost" or "pri", onClick = function()
     if r then
-      local f = { method = e.method, note = e.note }
-      if e.wname then f.winner, f.wname = e.winner, e.wname end
-      local ok, err = api("loot", "edit", r.k, f)
-      if ok then st.edit = nil else e.err = "Not saved (" .. tostring(err) .. ")." end
+      local ok, err = true, nil
+      if e.decision then
+        if e.decision == r.decision and e.wname == r.wname then ok = true
+        else ok, err = api("ml", "record", r.k, { decision = e.decision, name = e.wname }) end
+      elseif e.wname then
+        ok, err = api("loot", "edit", r.k, { winner = e.winner, wname = e.wname })
+      end
+      if ok and (e.note or "") ~= (r.note or "") then api("loot", "edit", r.k, { note = e.note }) end
+      if ok then st.edit = nil else e.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") end
     else
       local text = e.itemText or ""
       local id = tonumber(text:match("item:(%d+)") or text:match("^%s*(%d+)%s*$"))
@@ -319,36 +496,108 @@ local function drawEdit(o, st, ow, oh)
       local name, q, icon = text:match("%[(.-)%]"), 4, nil
       if GetItemInfo then local n2, _, q2, _, _, _, _, _, _, ic = GetItemInfo(id) name, q, icon = n2 or name, q2 or q, ic end
       local row = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, boss = (e.boss and e.boss ~= "") and e.boss or nil,
-        winner = e.winner, wname = e.wname, method = e.method, note = (e.note ~= "" and e.note) or nil })
-      if row then st.edit = nil else e.err = "The row wasn't added." end
+        winner = e.winner, wname = e.wname, method = e.decision and ns.ml and ns.ml.METHOD[e.decision] or "MS", note = (e.note ~= "" and e.note) or nil })
+      if row and e.decision then
+        local ok, err = api("ml", "record", row.k, { decision = e.decision, name = e.wname })
+        if not ok then e.err = ERR[err or ""] or ("Saved without the decision (" .. tostring(err) .. ").") end
+      end
+      if row and not e.err then st.edit = nil elseif not row then e.err = "The row wasn't added." end
     end
     UI.redraw()
   end })
-  -- Give: master looter only, while this item is in the open loot window.
-  local ps = api("loot", "popupState")
-  if r and ps and e.wname then
-    local slot
-    for _, it in ipairs(ps.items or { ps }) do if it.k == r.k then slot = it.slot end end
-    if slot then
-      o:button("edGive", ix + w1 + 8, fy, "Give to " .. e.wname, { onClick = function() api("loot", "give", slot, e.wname) st.edit = nil UI.redraw() end })
-    end
+  bx = bx + sw + 8
+  if r and (r.decision or r.winner) then
+    local k = r.k
+    o:button("edOverride", bx, fy, "Override…", { variant = "ghost", onClick = function() UI.overrideLoot(k) end })
   end
   if r then
-    o:button("edRemove", ix + iw, fy + 2, "Remove row", { variant = "danger", sm = true, right = true, onClick = function()
+    o:button("edRemove", ix + iw, fy, "Remove", { variant = "danger", right = true, onClick = function()
       api("loot", "remove", r.k) st.edit = nil UI.redraw()
     end })
   end
-  local h = fy + 26 + 12 - y0
-  o:box("edBox", x0, y0, w, h, "bg", "edge", { sub = -6 })
-  o:hit("edSwallow", x0, y0, w, h, function() end)
-  o.w.edSwallow:SetFrameLevel(o.frame:GetFrameLevel())
+  local h = fy + 26 + 14 - y0
+  panelBox(o, x0, y0, w, h)
+end
+
+-- d2-override: a different destination after a rank or roll decision; the reason is required (3-200 characters).
+local function drawOverride(o, st)
+  local v = st.override
+  local r = findRow(v.k)
+  if not r then st.override = nil return end
+  local x0, y0 = panelPos()
+  local w = PW
+  local ix, iw = x0 + 16, w - 32
+  o:text("ovTitle", "Override the outcome", ix, y0 + 14, { size = 14, color = "gold", mid = 22 })
+  o:button("ovClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, onClick = function() st.override = nil UI.redraw() end })
+  o:hline("ovTL", x0, y0 + 48, w)
+  local y = y0 + 60
+  o:icon("ovIcon", ix, y, 22, r.icon or K.TEX.question)
+  o:text("ovItem", "[" .. (r.name or "?") .. "]", ix + 30, y, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = iw - 30 })
+  y = y + 32
+  local was = r.wname or (r.decision == "bank" and "the bank") or (r.decision == "disenchant" and "the enchanter") or "nobody"
+  local how = decisionText(r)
+  local verb = (r.decision == "rank-roll" and r.roll) and "The roll gave" or "The decision gave"
+  local _, bh = o:banner("ovInfo", ix, y, iw, "info", nil, ("%s %s (%s). You are changing it."):format(verb, K.paint("ink", was), how:lower()))
+  y = y + bh + 12
+  o:text("ovDestL", "New destination", ix, y, { size = 12.5, color = "ink" })
+  local dest = v.wname or v.dest
+  local destLabel = (v.dest == "bank" and "Guild bank (the banker)") or (v.dest == "disenchant" and "Disenchant (the enchanter)") or v.wname or "Pick the new destination"
+  o:dropdown("ovDest", ix, y + 20, iw, 28, { class = v.wname and v.wclass, text = destLabel, color = dest and (v.wname and K.classHex(v.wclass) or "ink") or "ink3",
+    onClick = function(self)
+      local items = {}
+      for _, cnd in ipairs(candidates(r, "ms-roll")) do if cnd.name ~= r.wname then items[#items + 1] = { text = cnd.name, value = cnd.name, on = cnd.name == v.wname, cnd = cnd } end end
+      items[#items + 1] = { sep = true }
+      if api("ml", "isBoe", r.item) == true and r.decision ~= "bank" then items[#items + 1] = { text = "Guild bank (the banker)", value = "bank" } end
+      if r.decision ~= "disenchant" then items[#items + 1] = { text = "Disenchant (the enchanter)", value = "disenchant" } end
+      K.openMenu(self, items, function(val, it)
+        if it and it.cnd then v.wname, v.winner, v.wclass, v.dest = it.cnd.name, it.cnd.guid, it.cnd.class, nil
+        else v.dest, v.wname = val, nil end
+        UI.redraw()
+      end)
+    end })
+  y = y + 20 + 28 + 8
+  -- a destination without wishlist priority gets an ordinary item only as MS / OS
+  if v.wname and api("ml", "isCouncil", r.item) ~= true and not api("ml", "hasPriority", v.wname) then
+    o:text("ovKindL", v.wname .. " has no wishlist priority: recorded as", ix, y, { size = 12, narrow = true, color = "warn", mid = 24 })
+    o:seg("ovKind", ix + iw, y, { { "MS roll", nil, "ms" }, { "OS roll", nil, "os" } }, v.kind or "ms", { right = true, onPick = function(val) v.kind = val UI.redraw() end })
+    y = y + 32
+  end
+  o:text("ovReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
+  o:text("ovReasonR", "Shown in the public loot record on the website", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+  local valid = api("ml", "reason", v.reason or "") ~= nil and dest ~= nil
+  local eb = o:edit("ovReason", ix, y + 20, iw, 30, { maxLetters = 400, placeholder = "Why the outcome changes", focusLook = true,
+    onChange = function(t, user)
+      if not user then return end
+      v.reason = t
+      local ok = api("ml", "reason", t) ~= nil and (v.wname or v.dest) ~= nil
+      o.w.ovSave:SetEnabled(ok)
+      o.w.ovSave:SetAlpha(ok and 1 or .45)
+    end })
+  if eb:GetText() ~= (v.reason or "") then eb:SetText(v.reason or "") end
+  y = y + 20 + 30 + 10
+  if v.err then
+    local fs = o:text("ovErr", v.err, ix, y, { size = 11.5, color = "bad", w = iw, wrap = true })
+    y = y + math.ceil(fs:GetHeight()) + 6
+  end
+  local _, w1 = o:button("ovSave", ix, y, "Save override", { variant = "pri", disabled = not valid, onClick = function()
+    local ok, err = api("ml", "override", r.k, v.dest or v.wname, v.reason, v.kind)
+    if ok then st.override = nil else v.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") end
+    UI.redraw()
+  end })
+  local _, w2 = o:button("ovCancel", ix + w1 + 8, y, "Cancel", { variant = "ghost", onClick = function() st.override = nil UI.redraw() end })
+  o:text("ovSub", "Save is off until a reason is typed", ix + w1 + w2 + 22, y, { size = 12, narrow = true, color = "ink3", mid = 26 })
+  y = y + 26 + 12
+  local fs = o:text("ovHelp", "3 to 200 characters. The reason is kept with the row, shown in the tracker and Review & send, sent to the site with the upload and shown in the public loot record on the website. The site strikes through the entry of whoever the item is recorded for.",
+    ix, y, { size = 11.5, narrow = true, color = "ink3", w = iw, wrap = true, spacing = 2 })
+  y = y + math.ceil(fs:GetHeight()) + 14
+  panelBox(o, x0, y0, w, y - y0)
 end
 
 -- ---------------------------------------------------------------- d3: review & send
 local MARK_ERR = { perm = "Only the master looter, the raid leader or an officer can send this list.",
   ["no-raid"] = "No raid on the site matches this night, so the site can't take this list.",
-  ["needs-winner"] = "Every row needs a winner first.", empty = "There is nothing to send yet." }
-local function review(s) return api("loot", "review", s) or { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, checks = {}, byBoss = {} } end
+  ["needs-winner"] = "Every item needs a decision first.", empty = "There is nothing to send yet." }
+local function review(s) return api("loot", "review", s) or { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, checks = {}, byBoss = {}, needs = {}, overrides = {} } end
 local function sendBlocked(s, rv)
   if not s then return true end
   if not canSend() then return true end
@@ -357,6 +606,28 @@ local function sendBlocked(s, rv)
   return (rv.total or 0) == 0
 end
 UI.lootSendBlocked = function() local s = session() return sendBlocked(s, review(s)) end
+
+-- What is missing for a row and the fixes that apply (d3).
+local function missing(r)
+  local st = api("ml", "state", r.k)
+  if st and st.council then return "Council item. Pick the destination the officers chose.", { { "Pick destination", "pri", "council" } } end
+  local bind = st and (st.boe == true and " Bind on equip." or (st.boe == false and " Binds when picked up." or "")) or ""
+  local fixes = {}
+  if st and st.top and not st.allPassed then
+    local names = {}
+    for _, x in ipairs(st.top.raiders) do names[#names + 1] = x.name end
+    fixes[#fixes + 1] = { "Wishlist rank", "pri", "rank-roll" }
+    fixes[#fixes + 1] = { "MS / OS roll", "default", "ms-roll" }
+    if st.boe == true then fixes[#fixes + 1] = { "Bank", "ghost", "bank" } end
+    fixes[#fixes + 1] = { "Disenchant", "ghost", "disenchant" }
+    return ("Rank %d: %s.%s"):format(st.top.rank, table.concat(names, ", "), bind), fixes
+  end
+  fixes[#fixes + 1] = { "MS / OS roll", "default", "ms-roll" }
+  if st and st.boe == true then fixes[#fixes + 1] = { "Bank", "ghost", "bank" } end
+  fixes[#fixes + 1] = { "Disenchant", "ghost", "disenchant" }
+  local why = (st and st.data == false) and "No wishlist data." or (st and st.allPassed and "Everyone listed passed." or "Not on any list here.")
+  return why .. bind, fixes
+end
 
 local function drawReview(c, st, bw, bh)
   local s = session()
@@ -369,9 +640,16 @@ local function drawReview(c, st, bw, bh)
     local _, h = c:banner("marked", 0, 0, bw, "ok", "Ready to send.", "The list is in the outbox; Sync now reloads so the uploader can post it.")
     y = h + 10
   end
+  for i, ch in ipairs(rv.checks or {}) do
+    if ch.code == "perm" or ch.code == "no-raid" then
+      local _, h = c:banner("err" .. i, 0, y, bw, "bad", ch.text, nil)
+      y = y + h + 8
+    end
+  end
   local tw = math.floor((bw - 30) / 4)
-  local stats = { { rv.total or 0, "items recorded", "ink" }, { rv.withWinner or 0, "with a winner", "ink" },
-    { rv.needsWinner or 0, (rv.needsWinner == 1) and "needs a winner" or "need a winner", "bad" }, { rv.notLinked or 0, "winner not linked", "warn" } }
+  local nOver = #(rv.overrides or {})
+  local stats = { { rv.total or 0, "items recorded", "ink" }, { rv.withWinner or 0, "decided", "ink" },
+    { rv.needsWinner or 0, (rv.needsWinner == 1) and "needs a decision" or "need a decision", "warn" }, { nOver, "overridden, with a reason", "gold" } }
   for i, t in ipairs(stats) do
     local x = (i - 1) * (tw + 10)
     c:box("st" .. i, x, y, tw, 62, "bg2", "line")
@@ -379,43 +657,94 @@ local function drawReview(c, st, bw, bh)
     c:text("st" .. i .. "L", t[2], x + 12, y + 38, { size = 12, color = "ink3" })
   end
   y = y + 62
-  y = c:sec("checkSec", 0, y + 16, bw, "Check before sending")
-  local checks = rv.checks or {}
-  if #checks == 0 then
-    local _, h = c:banner("ck0", 0, y, bw, "ok", "Nothing blocks sending.", nil)
+  y = c:sec("needSec", 0, y + 14, bw, "Needs a decision", "Sending unlocks when this list is empty")
+  local needs = rv.needs or {}
+  local xs, ws = K.cols(bw, { "fr", 100, 380 })
+  if #needs == 0 then
+    local _, h = c:banner("need0", 0, y, bw, "ok", "Every item has a decision.", nil)
     y = y + h + 6
-  end
-  for i, ch in ipairs(checks) do
-    if i > 4 then break end
-    local tone = ch.level == "error" and "bad" or ch.level == "warn" and "warn" or "info"
-    local rest
-    if ch.code == "needs-winner" then rest = "Pick one or remove the row."
-    elseif ch.code == "not-linked" then rest = "The site holds this row until an officer matches the name."
+  else
+    c:hline("needTop", 0, y, bw)
+    for i, t in ipairs({ "Item", "Boss", "What's missing" }) do c:text("nhd" .. i, t:upper(), xs[i] + 6, y + 1, { size = 10.5, color = "ink3", mid = 24 }) end
+    c:hline("needHd", 0, y + 25, bw)
+    y = y + 26
+    for i, r in ipairs(needs) do
+      if i > 3 then
+        c:text("needMore", ("%s more on This raid."):format(#needs - 3), 6, y + 4, { size = 12, narrow = true, color = "ink3" })
+        y = y + 20
+        break
+      end
+      local key = "nd" .. i
+      local why, fixes = missing(r)
+      itemCell(c, key .. "It", xs[1] + 6, y, ws[1] - 12, r, 52)
+      c:text(key .. "B", r.boss or "", xs[2], y, { size = 12.5, color = "ink3", mid = 52, w = ws[2] })
+      c:text(key .. "Why", why, xs[3], y + 6, { size = 12.5, narrow = true, color = "ink2", w = ws[3] })
+      local bx = xs[3]
+      local k = r.k
+      for j, f in ipairs(fixes) do
+        local action = f[3]
+        local _, fw = c:button(key .. "A" .. j, bx, y + 24, f[1], { sm = true, variant = f[2], onClick = function()
+          if not canSend() then return end
+          if (action == "bank" or action == "disenchant") then
+            local ok, err = api("ml", action, k)
+            if not ok then st.markErr = ERR[err or ""] or tostring(err) end
+            UI.redraw()
+          elseif action == "ms-roll" and slotOf(k) then
+            local ok = api("ml", "msosStart", k)
+            if not ok then UI.editLoot(k, "ms-roll") else UI.redraw() end
+          else
+            UI.editLoot(k, action)
+          end
+        end })
+        bx = bx + fw + 6
+      end
+      c:hline(key .. "L", 0, y + 52, bw)
+      y = y + 53
     end
-    local k = ch.k
-    local bold, text = ch.text, rest
-    if tone == "info" then bold, text = nil, ch.text end
-    local _, h = c:banner("ck" .. i, 0, y, bw, tone, bold, text,
-      (ch.code == "needs-winner" and k and canSend()) and { action = "Fix", onAction = function() UI.editLoot(k) end } or nil)
-    y = y + h + 6
   end
-  local sub = s and ((s.instance or "Raid") .. (s.raid and s.raid ~= s.instance and (" · " .. s.raid) or "") .. " · " .. K.day(s.startedAt)) or nil
-  y = c:sec("bossSec", 0, y + 10, bw, "By boss", sub)
-  c:hline("bossTop", 0, y, bw)
-  local xs, ws = K.cols(bw, { 240, 80, "fr" })
-  local fit = math.max(0, math.floor((bh - y - 1) / 35))
-  for i, b in ipairs(rv.byBoss or {}) do
-    if i > fit then break end
-    local ry = y + 1 + (i - 1) * 35
-    c:text("bb" .. i, b.boss or "?", xs[1], ry, { size = 13, mid = 34, w = ws[1] })
-    c:text("bb" .. i .. "N", K.plural(b.count or 0, "item"), xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 34 })
-    local wn = b.winners or {}
-    local shown = {}
-    for j = 1, math.min(4, #wn) do shown[j] = wn[j] end
-    local txt = table.concat(shown, ", ") .. (#wn > 4 and (" and " .. (#wn - 4) .. " more") or "")
-    c:text("bb" .. i .. "W", txt, xs[3], ry, { size = 12, color = "ink3", mid = 34, w = ws[3] })
-    c:hline("bb" .. i .. "L", 0, ry + 34, bw)
+  y = c:sec("ovSec", 0, y + 14, bw, "Overrides", "Your reason is sent with the upload and shown in the public loot record")
+  if nOver == 0 then
+    c:text("ov0", "No overrides.", 0, y, { size = 12.5, narrow = true, color = "ink3" })
+    y = y + 22
+  else
+    c:hline("ovTop", 0, y, bw)
+    for i, r in ipairs(rv.overrides) do
+      if i > 2 then
+        c:text("ovMore", ("%s more on This raid."):format(nOver - 2), 6, y + 4, { size = 12, narrow = true, color = "ink3" })
+        y = y + 20
+        break
+      end
+      local key = "ov" .. i
+      itemCell(c, key .. "It", 6, y + 2, bw - 220, r, 24)
+      local to = r.wname or (r.decision == "bank" and "Guild bank") or (r.decision == "disenchant" and "Disenchant") or "?"
+      local _, cl = api("loot", "member", r.wname)
+      local from = r.overFrom
+      local tx = bw - 6
+      local tn = c:text(key .. "To", to, tx, y + 2, { size = 13, color = r.wname and K.classHex(cl) or "ink2", right = true, mid = 24 })
+      tx = tx - math.ceil(tn:GetStringWidth()) - 6
+      if from then
+        local ar = c:text(key .. "Arrow", "→", tx, y + 2, { size = 12, narrow = true, color = "ink3", right = true, mid = 24 })
+        tx = tx - math.ceil(ar:GetStringWidth()) - 6
+        local _, fcl = api("loot", "member", from)
+        c:text(key .. "From", from, tx, y + 2, { size = 13, color = K.classHex(fcl), right = true, mid = 24 })
+      else
+        c:text(key .. "From", decisionText(r), tx, y + 2, { size = 12, narrow = true, color = "ink3", right = true, mid = 24 })
+      end
+      local fs = c:text(key .. "R", "Reason: " .. r.reason, 6, y + 28, { size = 12.5, narrow = true, color = "ink2", w = bw - 12, wrap = true })
+      local h = 28 + math.ceil(fs:GetHeight()) + 8
+      c:hline(key .. "L", 0, y + h, bw)
+      y = y + h + 1
+    end
   end
+  for i, ch in ipairs(rv.checks or {}) do
+    if ch.code == "not-linked" and y < bh - 70 then
+      local _, h = c:banner("nl" .. i, 0, y + 10, bw, "warn", ch.text, "The site holds that row until an officer matches the name.")
+      y = y + h + 10
+    end
+  end
+  local decided = (rv.withWinner or 0)
+  c:text("strike", ("The %s on This raid. After upload the site strikes each received item through on its destination's wishlist. Bank and Disenchant strike nothing."):format(
+    decided == 1 and "decided item is" or (decided .. " decided items are")), 0, y + 10, { size = 12, narrow = true, color = "ink3", w = bw, wrap = true })
 end
 
 function page.foot(st)
@@ -474,7 +803,16 @@ function page.render(c, st, bw, bh, o, ow, oh)
   elseif st.tab == "history" then drawHistory(c, st, bw, bh)
   else
     drawRaid(c, st, bw, bh)
-    if st.edit and canSend() then drawEdit(o, st, ow, oh) else st.edit = nil end
+    if (st.override or st.edit) and canSend() then
+      local f = panelFrame()
+      local pc = f.c
+      pc:begin()
+      if st.override then st.edit = nil drawOverride(pc, st) else drawEdit(pc, st) end
+      pc:finish()
+      if st.override or st.edit then f:Show() else f:Hide() end
+    else
+      st.edit, st.override = nil, nil
+    end
   end
 end
 
