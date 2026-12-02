@@ -4,6 +4,8 @@ The release version comes from the `addon-v<version>` tag (see `.github/workflow
 source carries it. Pushing the tag publishes the release.
 
 ## Unreleased
+- Release builds get the site's public key from the `ADDON_SITE_PUBKEY` repo variable, so they can check site data and
+  pasted site strings (Q9). Without the variable set, a release still builds without the key, as before.
 - A window (`<cmd>` with no argument): Home, Characters, Raids & Signups, Loot, Sync and Settings, built from the approved
   mockups (flat dark, gold edges, crimson buttons, the client's own fonts). Drag the grip in its bottom-right corner to
   scale it (60% to 140%, kept for the whole WoW account).
