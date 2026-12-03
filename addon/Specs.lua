@@ -2,8 +2,20 @@
 -- logged-in character, and the role groups the sign-up panel lists. The feed's `specs` section wins when present.
 local _, ns = ...
 
+-- A spec's own role (four-way: what the spec plays). Only about the spec; a raid seat uses the raid roles below.
 ns.ROLE_ORDER = { "TANK", "HEALER", "MELEE", "RANGED" }
 ns.ROLE_LABEL = { TANK = "Tank", HEALER = "Healer", MELEE = "Melee", RANGED = "Ranged" }
+
+-- The raid roles (the site's src/lib/raid-roles.ts): exactly Tank, Healer, DPS. A sign-up's role and a roster seat use these.
+ns.RAID_ROLES = { "TANK", "HEALER", "DPS" }
+ns.RAID_ROLE_LABEL = { TANK = "Tank", HEALER = "Healer", DPS = "DPS" }
+local RAID_ROLE = { TANK = "TANK", HEALER = "HEALER", DPS = "DPS", MELEE = "DPS", RANGED = "DPS" }
+-- The raid role of a feed value (a sign-up's, a roster member's or a spec's role): MELEE and RANGED read as DPS; case and
+-- surrounding spaces don't matter; nil, empty or unknown is nil (the site's toRaidRole).
+function ns.raidRole(v)
+  if type(v) ~= "string" then return nil end
+  return RAID_ROLE[(v:gsub("^%s+", ""):gsub("%s+$", "")):upper()]
+end
 
 -- Fallback copy of the site's CLASS_SPECS (label = what the site stores, role = the raid role it fills).
 ns.CLASS_SPECS = {
