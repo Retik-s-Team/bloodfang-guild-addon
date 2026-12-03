@@ -1,4 +1,5 @@
--- Characters (mockup frames b1-b5): every character this WoW account played with the addon and its state on the site, and
+-- Characters (mockup frames b1-b5): every character this WoW account played with the addon and its state on the site (plus
+-- the site account's characters on another WoW account, from the feed's me.chars: Linked, no action), and
 -- the link flow for the logged-in character: paste the site code (b2), copy the link string (b3), linked (b4), errors (b5),
 -- and the link page's address to copy (Open link page: <site>/settings/link, the site address from the build config).
 local ADDON, ns = ...
@@ -49,7 +50,10 @@ local EXPLAIN = {
   relink = "%s was linked again on another computer, so uploads signed here are refused. Log in to %s and link it again.",
   ["not-linked"] = "Log in to %s and link it from this window.",
   ["not-in-guild"] = "%s wasn't in the guild when it last logged in.",
+  other = "%s is linked to your site account from another WoW account. Log in to it there to link it again.",
 }
+-- A feed-only character (K.accountChars other = true): linked on the site, its link secret lives on the other WoW account.
+local function rowState(t) if t.other then return t.main and "linked-main" or "linked" end return K.linkState(t.guid) end
 local function drawList(c, st, bw, bh)
   local me = K.me()
   local _, h = c:banner("info", 0, 0, bw, "info", nil, ("You're playing %s. A character can only be linked while you're logged in to it, so the other rows tell you where to go.")
@@ -62,7 +66,7 @@ local function drawList(c, st, bw, bh)
   c:hline("hdLine", 0, y + 27, bw)
   y = y + 28
   local last = api("feed", "lastUpdate")
-  local rows = K.toons()
+  local rows = K.accountChars()
   local fit = math.max(1, math.floor((bh - y) / 39))
   for i, t in ipairs(rows) do
     if i > fit then break end
@@ -72,18 +76,23 @@ local function drawList(c, st, bw, bh)
     local nm = c:text(key .. "Name", t.name or "?", xs[1] + 23, ry, { size = 13, color = K.classHex(t.class), mid = 38 })
     if t.guid == me.guid then c:text(key .. "You", "(you)", xs[1] + 28 + math.ceil(nm:GetStringWidth()), ry, { size = 12, color = "ink3", mid = 38 }) end
     c:text(key .. "Level", tostring(t.level or ""), xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 38 })
-    local state = K.linkState(t.guid)
+    local state = rowState(t)
     local s = K.STATE[state] or K.STATE["not-linked"]
     local chip, cw = c:chip(key .. "State", xs[3], ry, s[1], s[2], { check = s[3], mid = 38 })
     local name = t.name or "this character"
     c:hit(key .. "Tip", xs[3], ry + 9, cw, 20, nil, function(tt)
       tt:SetText(s[2], 1, 1, 1)
-      tt:AddLine((EXPLAIN[state] or "%s"):format(name, name), K.col("ink2"))
+      tt:AddLine((EXPLAIN[t.other and "other" or state] or "%s"):format(name, name), K.col("ink2"))
       if last then tt:AddLine("From the site feed, " .. K.when(last), K.col("ink3")) end
     end)
-    c:text(key .. "Last", lastUpload(t.guid), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 38, w = ws[4] })
+    if t.other then
+      c:text(key .. "Last", "Other WoW account", xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 38, w = ws[4] })
+    else
+      c:text(key .. "Last", lastUpload(t.guid), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 38, w = ws[4] })
+    end
     local ax = xs[5] + ws[5]
-    if t.guid == me.guid then
+    if t.other then -- no action: linking needs that character logged in, on its own WoW account
+    elseif t.guid == me.guid then
       if K.isLinked(state) then
         c:button(key .. "Act", ax, ry, "Relink...", { variant = "ghost", sm = true, right = true, mid = 38,
           onClick = function() st.relink, st.made, st.tab = true, nil, "link" UI.redraw() end })

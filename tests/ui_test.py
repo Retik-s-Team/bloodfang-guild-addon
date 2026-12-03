@@ -399,6 +399,122 @@ def t_characters(label):
     check(len(set(round(x) for x in xs)) == 1, label, "level column aligned")
 
 
+# ---------------------------------------------------------------- Characters: the site account's other WoW account
+OTHER = [  # me.chars entries of characters on another WoW account (not in this account's toons or chars)
+    {"guid": F.guid(0x20), "name": "Testother", "class": "MAGE", "level": 60, "main": False},
+    {"guid": F.guid(0x21), "name": "Testfar", "class": "Paladin", "level": 25, "main": False},
+    {"guid": F.guid(0x22), "name": "Testodd", "class": "TINKER", "level": 10, "main": False},
+]
+LOCAL_NAMES = ["Testchar", "Testalt", "Testwar", "Testheal", "Testpocket"]
+LOCAL_STATES = ["Linked · main", "Not linked", "Linked", "Relink needed", "Not in the guild"]
+
+
+def merged_rt(label, me_chars=None, feed=True):
+    """The b1 state (this account's toons and link secrets) with me.chars = me_chars, on the Characters list."""
+    if feed:
+        if me_chars is None:
+            me_chars = F.me_section()["chars"] + OTHER
+        secs = F.feed(F.T0 - 540, F.T0 - 600, me=F.me_section(chars=me_chars))
+        lua, ns = F._runtime(label, feed_secs=secs)
+    else:
+        lua, ns = F._runtime(label)
+    F._show(lua, ns, "chars", tab="list")
+    return lua, ns
+
+
+def row_names(ns, n=12):
+    return [text(body(ns, "r%dName" % i)) for i in range(1, n + 1) if shown(body(ns, "r%dName" % i))]
+
+
+def row_cells(ns, i):
+    """What a row shows: name, level, chip, last upload, note, action label (None when not shown)."""
+    def t(k):
+        o = body(ns, "r%d%s" % (i, k))
+        return text(o) if shown(o) else None
+    act = body(ns, "r%dAct" % i)
+    return (t("Name"), t("Level"), text(body(ns, "r%dState" % i).label), t("Last"), t("Note"), text(act.label) if shown(act) else None)
+
+
+def name_hex(ns, i):
+    r, g, b, _ = body(ns, "r%dName" % i).GetTextColor(body(ns, "r%dName" % i))
+    return "%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def t_characters_merged(label):
+    lua, ns = merged_rt(label)
+    check(not errors(ns), label, "merged: UI errors", errors(ns))
+    names = row_names(ns)
+    check(names == LOCAL_NAMES + ["Testother", "Testfar", "Testodd"], label, "merged: this account's rows, then the feed's others", names)
+    # dedupe by GUID: Testchar and Testwar are in me.chars and in this account's toons; each shows once
+    check(names.count("Testchar") == 1 and names.count("Testwar") == 1, label, "merged: deduped by GUID", names)
+    # feed-only rows: Linked, a muted note in the last-upload column, no Relink (or any) action
+    for i, (nm, lvl) in zip((6, 7, 8), (("Testother", "60"), ("Testfar", "25"), ("Testodd", "10"))):
+        cells = row_cells(ns, i)
+        check(cells == (nm, lvl, "Linked", "Other WoW account", None, None), label, "merged: feed-only row", i, cells)
+        last = body(ns, "r%dLast" % i)
+        r, g, b, _ = last.GetTextColor(last)
+        check("%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255)) == ev(lua, "function(ns) return ns.ui.K.C.ink3 end", ns),
+              label, "merged: other-account note is muted", i)
+    # class colour and icon: MAGE as given, "Paladin" mapped to PALADIN, an unknown class plain ink and a question icon
+    K = "ns.ui.K"
+    check(name_hex(ns, 6) == ev(lua, "function(ns) return %s.classHex('MAGE') end" % K, ns), label, "merged: mage colour", name_hex(ns, 6))
+    check(name_hex(ns, 7) == ev(lua, "function(ns) return %s.classHex('PALADIN') end" % K, ns), label, "merged: Paladin mapped", name_hex(ns, 7))
+    check(name_hex(ns, 8) == ev(lua, "function(ns) return %s.C.ink end" % K, ns), label, "merged: unknown class in ink", name_hex(ns, 8))
+    icons = [body(ns, "r%dIcon" % i).img for i in (6, 7, 8)]
+    tex = [o.GetTexture(o) for o in icons]
+    check(tex[0] == tex[1] and "CHARACTERCREATE-CLASSES" in tex[0], label, "merged: class icons for known classes", tex)
+    check("QuestionMark" in tex[2], label, "merged: question icon for an unknown class", tex[2])
+    # the tooltip says where the character is
+    lua.globals().E2E_ENTER(body(ns, "r6Tip"))
+    tip = lua.globals().GameTooltip
+    check(text(tip.GetLine(tip, 1)) == "Linked" and "another WoW account" in text(tip.GetLine(tip, 2)), label, "merged: feed-only tooltip",
+          text(tip.GetLine(tip, 2)))
+    # the badge still counts this account's characters that need action only
+    check(text(side(ns, "nav2Tag").label) == "2", label, "merged: badge unchanged", text(side(ns, "nav2Tag").label))
+
+
+def t_characters_merged_local_unchanged(label):
+    lua, ns = F.build(label, "b1")
+    base = [row_cells(ns, i) for i in range(1, 6)]
+    lua, ns = merged_rt(label)
+    rows = [row_cells(ns, i) for i in range(1, 6)]
+    check(rows == base, label, "merged: this account's rows unchanged", rows, base)
+    check([r[2] for r in rows] == LOCAL_STATES, label, "merged: local states", [r[2] for r in rows])
+    check(rows[0][5] == "Relink...", label, "merged: Relink button for the current character stays")
+
+
+def t_characters_merged_main(label):
+    # the feed's main is a character on the other WoW account: that row says main, the local one no longer does
+    chars = [dict(c, main=False) for c in F.me_section()["chars"]] + [dict(OTHER[0], main=True)] + OTHER[1:]
+    lua, ns = merged_rt(label, chars)
+    names = row_names(ns)
+    check(names == LOCAL_NAMES + ["Testother", "Testfar", "Testodd"], label, "main: rows", names)
+    check(row_cells(ns, 6)[2] == "Linked · main" and row_cells(ns, 6)[5] is None, label, "main: feed-only main, no action", row_cells(ns, 6))
+    check(row_cells(ns, 1)[2] == "Linked", label, "main: local row follows the feed's main", row_cells(ns, 1))
+    # the feed's main is a local character other than the one playing (it has a link secret here)
+    chars = [dict(c, main=c["name"] == "Testwar") for c in F.me_section()["chars"]] + OTHER
+    lua, ns = merged_rt(label, chars)
+    states = [row_cells(ns, i)[2] for i in range(1, 9)]
+    check(states == ["Linked", "Not linked", "Linked · main", "Relink needed", "Not in the guild", "Linked", "Linked", "Linked"], label,
+          "main: local main from me.chars", states)
+    # feed-only mains sort first among the others; a repeated GUID shows once
+    chars = F.me_section()["chars"] + OTHER[:2] + [dict(OTHER[2], main=True), dict(OTHER[0], name="Testdupe")]
+    lua, ns = merged_rt(label, chars)
+    check(not errors(ns), label, "main: UI errors", errors(ns))
+    names = row_names(ns)
+    check(names == LOCAL_NAMES + ["Testodd", "Testother", "Testfar"], label, "main: feed-only order and dedupe", names)
+
+
+def t_characters_no_feed(label):
+    lua, ns = merged_rt(label, feed=False)
+    check(not errors(ns), label, "no feed: UI errors", errors(ns))
+    check(row_names(ns) == LOCAL_NAMES, label, "no feed: this account's rows only", row_names(ns))
+    check(all(row_cells(ns, i)[3] != "Other WoW account" for i in range(1, 6)), label, "no feed: no other-account note")
+    # a feed whose me.chars lists only this account's characters changes nothing (the b1 fixture)
+    lua, ns = F.build(label, "b1")
+    check(row_names(ns) == LOCAL_NAMES, label, "me.chars of this account only: unchanged", row_names(ns))
+
+
 def t_link(label):
     lua, ns = F.build(label, "b2")
     make = body(ns, "make")
@@ -1445,6 +1561,7 @@ def t_minimap_guards(label):
 
 
 TESTS = [t_fixtures,t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
+         t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
