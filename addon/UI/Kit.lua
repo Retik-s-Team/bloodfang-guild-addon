@@ -553,7 +553,9 @@ function K.newButton(parent)
   b:RegisterForClicks("LeftButtonUp")
   return b
 end
--- Styles a button and returns its width. o: variant, sm, w, h, size (font), disabled, narrow.
+-- Styles a button and returns its width. o: variant, sm, w, h, size (font), disabled, narrow, role (a role icon before
+-- the text, the icon and the text centred together).
+local ROLE_ICON_SIZE, ROLE_ICON_GAP = 14, 6
 function K.styleButton(b, text, o)
   o = o or {}
   b.styleOpts = o
@@ -567,10 +569,24 @@ function K.styleButton(b, text, o)
   b.label:SetText(text or "")
   b.label:SetWidth(0)
   local pad = (o.variant == "link" or o.variant == "plain") and 0 or (o.sm and 9 or 13)
-  local w = o.w or (math.ceil(b.label:GetStringWidth()) + pad * 2)
+  local icon = o.role and K.ROLE_ICON[o.role]
+  local iw = icon and (ROLE_ICON_SIZE + ROLE_ICON_GAP) or 0
+  local tw = math.ceil(b.label:GetStringWidth())
+  local w = o.w or (tw + iw + pad * 2)
   local h = o.h or (o.sm and 22 or 26)
   if o.variant == "link" or o.variant == "plain" then h = o.h or 18 end
   b:SetSize(w, h)
+  if icon then
+    b.ic = b.ic or K.tex(b, "ARTWORK")
+    b.ic:SetTexture(icon) b.ic:SetTexCoord(.07, .93, .07, .93) b.ic:SetSize(ROLE_ICON_SIZE, ROLE_ICON_SIZE)
+    if b.ic.SetDesaturated then b.ic:SetDesaturated(o.disabled and true or false) end
+    local start = math.floor((w - tw - iw) / 2)
+    b.ic:ClearAllPoints() b.ic:SetPoint("LEFT", b, "LEFT", start, 0) b.ic:Show()
+    b.label:ClearAllPoints() b.label:SetPoint("LEFT", b, "LEFT", start + iw, 0)
+  elseif b.ic then
+    b.ic:Hide()
+    b.label:ClearAllPoints() b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+  end
   if v[1] then K.color(b.bg, v[1], v[2]) b.bg:Show() else b.bg:Hide() end
   if v[3] then colorEdges(b.edges, v[3], v[4]) for i = 1, 4 do b.edges[i]:Show() end else for i = 1, 4 do b.edges[i]:Hide() end end
   if textOnly or o.disabled then b.hl:Hide() else b.hl:Show() end

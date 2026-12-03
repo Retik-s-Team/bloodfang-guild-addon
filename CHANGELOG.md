@@ -4,6 +4,18 @@ The release version comes from the `addon-v<version>` tag (see `.github/workflow
 source carries it. Pushing the tag publishes the release.
 
 ## Unreleased
+- Raid roles are Tank, Healer and DPS, as on the site (not verified in game):
+  - The sign-up dialog has a Role row under Spec: Tank, Healer and DPS buttons with their icons. The chosen one is
+    crimson; the other two are normal bright buttons. A new sign-up starts with the spec's role (Shadow is DPS, Holy is
+    Healer, Protection is Tank); editing a sign-up starts with that sign-up's role. Changing the spec changes the role too,
+    until you pick a role yourself; picking another character starts over. Sign up and Save stay off until a character,
+    a spec and a role are set. The role is for that raid only and is not remembered anywhere else.
+  - The sign-up string carries the chosen role (`role`: TANK, HEALER or DPS) next to the spec. Sites that don't know the
+    field ignore it and use the spec's role. A pending sign-up saved by an older addon (no role) still loads and sends.
+  - The Sync page's outbox row shows the role after the spec (for example "Testchar · Shadow · DPS").
+  - An old Melee or Ranged role from the site shows as DPS: in the sign-up dialog and as the DPS icon on roster rows and
+    the Signups tab.
+  - The golden feed sample now carries a DPS count; the addon shows that count (0 is 0, not melee + ranged).
 - Contrast and buttons (not verified in game):
   - Every enabled button looks enabled: ghost buttons (Roster in the All raids table, Edit, Back to raids, Keep site,
     Cancel, the window footer's Sync now, the close x) now have the default look, white text on a light edge; danger
