@@ -14,7 +14,8 @@ source carries it. Pushing the tag publishes the release.
   when nobody listed is left, or earlier with a required reason. Council items go to the council's choice of any raider
   present. Bank (bind on equip only) and Disenchant give to the Banker and Enchanter picked in Settings > Loot. A
   character without wishlist priority gets an ordinary item only as MS / OS. Outcome overrides need a reason (3-200
-  characters), shown in the tracker, Review & send and the site's public loot record.
+  characters), shown in the tracker, Review & send and the site's public loot record. So does recording MS / OS, Bank
+  or Disenchant by hand before every listed raider present has passed, or a wishlist rank below the best one left.
 - Raiders get the roll prompt (minimizable, not closable; it closes when the time is up) or a one-line note. Raiders
   without the addon are named in one raid-chat line per round and may type `pass`; the result is one line in raid chat.
   The roll window is the game's own Need/Greed roll time (60 s until the client reports one).

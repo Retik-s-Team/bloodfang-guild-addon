@@ -289,8 +289,14 @@ local function drawBankDE(c, st, y, iw)
     for _, part in ipairs(ic._parts or {}) do part:SetAlpha(on and 1 or .45) end
     return w
   end
-  local w1 = btn("bank", x, K.TEX.coin, "Bank", banker, bankOn, function() api("ml", "bank", k) UI.drawPopup() end)
-  local deFn = function() api("ml", "disenchant", k) UI.drawPopup() end
+  -- Before every raider listed here passed, Bank and Disenchant are an override: the tracker's panel asks for the reason.
+  local function toChar(action)
+    local ok, err = api("ml", action, k)
+    if not ok and err == "locked" and UI.editLoot then UI.editLoot(k, action) end
+    UI.drawPopup()
+  end
+  local w1 = btn("bank", x, K.TEX.coin, "Bank", banker, bankOn, function() toChar("bank") end)
+  local deFn = function() toChar("disenchant") end
   local w2 = btn("de", x + w1 + 10, K.TEX.disenchant, "Disenchant", ench, true, deFn)
   if w1 + 10 + w2 > iw then -- both don't fit on one line: Disenchant goes below Bank
     y = y + 34
