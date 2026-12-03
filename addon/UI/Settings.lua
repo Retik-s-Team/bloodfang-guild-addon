@@ -53,7 +53,7 @@ end
 local function picker(c, key, y, bw, label, help, field)
   local s = K.settings()
   c:text(key .. "L", label, 0, y, { size = 13 })
-  c:text(key .. "R", "Pick from guild members", bw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+  c:text(key .. "R", "Pick from guild members", bw, y, { size = 11.5, color = "ink3", right = true })
   local who = s[field]
   local members = ns.guildMembers and ns.guildMembers() or {}
   local cl
@@ -82,7 +82,7 @@ local function drawLoot(c, st, bw)
     c:toggle("toastToggle", xr, ry, toastOn, function() s.toast = not toastOn UI.redraw() end, { right = true, mid = h })
   end)
   y = c:sec("mlSec", 0, y + 18, bw, "Master looter")
-  local sub = c:text("mlSub", "Used only when you are the master looter. Other raiders don't need these.", 0, y - 2, { size = 12, narrow = true, color = "ink3" })
+  local sub = c:text("mlSub", "Used only when you are the master looter. Other raiders don't need these.", 0, y - 2, { size = 12, color = "ink3" })
   y = y + math.ceil(sub:GetHeight()) + 10
   y = picker(c, "banker", y, bw, "Banker", "Bank gives the item straight to this character. Bank is offered only for bind-on-equip items.", "banker")
   y = picker(c, "enchanter", y, bw, "Enchanter", "Disenchant gives the item straight to this character.", "enchanter")

@@ -86,9 +86,9 @@ local function drawList(c, st, bw, bh)
       if last then tt:AddLine("From the site feed, " .. K.when(last), K.col("ink3")) end
     end)
     if t.other then
-      c:text(key .. "Last", "Other WoW account", xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 38, w = ws[4] })
+      c:text(key .. "Last", "Other WoW account", xs[4], ry, { size = 12, color = "ink3", mid = 38, w = ws[4] })
     else
-      c:text(key .. "Last", lastUpload(t.guid), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 38, w = ws[4] })
+      c:text(key .. "Last", lastUpload(t.guid), xs[4], ry, { size = 12, color = "ink3", mid = 38, w = ws[4] })
     end
     local ax = xs[5] + ws[5]
     if t.other then -- no action: linking needs that character logged in, on its own WoW account
@@ -165,7 +165,7 @@ local function drawPaste(c, st, bw, refused)
   if refused then
     local _, h = c:banner("refused", 0, y + 12, bw, "bad", "The site refused your last link string.",
       api("outbox", "reasonText", refused) or "Get a new code and paste it below.", { extra = 16 })
-    c:text("refusedAt", "Receipt from the site feed · " .. K.when(refused.receiptAt or refused.t), 37, y + 12 + h - 25, { size = 11.5, narrow = true, color = "ink3" })
+    c:text("refusedAt", "Receipt from the site feed · " .. K.when(refused.receiptAt or refused.t), 37, y + 12 + h - 25, { size = 11.5, color = "ink3" })
     y = y + 12 + h
   end
   local y1 = y
@@ -257,7 +257,7 @@ local function drawDone(c, st, bw)
   c:hline("onTop", 0, y, bw)
   local mainGuid = api("feed", "main")
   local rows = { { "Raid signups from Raids & Signups", "level 60 only", "ok" }, { "Guild bank, recipes and loot uploads are signed as yours", "", "ok" },
-    { "Main character is set on the site", mainGuid and ("currently: " .. (K.charName(mainGuid) or "?")) or "not set yet", "ink3" } }
+    { "Main character is set on the site", mainGuid and ("currently: " .. (K.charName(mainGuid) or "?")) or "not set yet", "ok" } }
   local xs, ws = K.cols(bw, { 22, "fr", 160 })
   for i, r in ipairs(rows) do
     local ry = y + 1 + (i - 1) * 35
@@ -292,7 +292,7 @@ local function drawUrl(o, st, ow, oh)
   o:text("urlTitle", "The site's Link page", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
   local x = o:button("urlClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
     tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  x.label:SetFontObject(K.font(14, true))
+  x.label:SetFontObject(K.font(14))
   x.label:SetTextColor(K.col("ink3"))
   o:hline("urlTL", x0, y0 + 48, w)
   local cap = o:text("urlCap", hasSite and "Copy this address into your browser:" or "Add this to your guild site's address",

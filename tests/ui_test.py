@@ -604,7 +604,13 @@ def t_raids(label):
     lua, ns = F.build(label, "c1")
     cards = [rect(lua, body(ns, "card%d" % i).bg) for i in (1, 2, 3)]
     check(abs(cards[0][2] - cards[2][2]) < 1 and cards[0][1] == cards[2][1], label, "cards equal, one row")
-    check(text(body(ns, "card1St").label) == "Testchar · Holy", label, "card status", text(body(ns, "card1St").label))
+    check(text(body(ns, "card1St").label) == "Testchar", label, "card status", text(body(ns, "card1St").label))
+    tip = body(ns, "card1StTip")
+    lua.globals().E2E_ENTER(tip)
+    gt = lua.globals().GameTooltip
+    check(shown(tip) and gt.IsVisible(gt) and text(gt.GetLine(gt, 1)) == "Testchar · Holy", label, "card status tooltip has the spec")
+    cr, er = rect(lua, body(ns, "card1St").bg), rect(lua, body(ns, "card1Edit"))
+    check(cr[0] + cr[2] + 4 <= er[0], label, "card status chip left of Edit", cr, er)
     check(shown(body(ns, "card2Sign")) and shown(body(ns, "card2Roster")), label, "card buttons")
     check(text(body(ns, "t4You").label) == "Pending · Testchar", label, "pending chip from the outbox", text(body(ns, "t4You").label))
     check(text(body(ns, "allSecR")) == "6 active", label, "all raids count")
@@ -1379,6 +1385,260 @@ def t_ml_settings(label):
     check(not errors(ns), label, "settings-loot errors", errors(ns))
 
 
+# ---------------------------------------------------------------- UI polish 2 (approved batch)
+FRIZ, ARIALN = "Fonts\\FRIZQT__.TTF", "Fonts\\ARIALN.TTF"
+
+
+def kcol(lua, ns, c):
+    return tuple(round(v, 3) for v in ev(lua, "function(ns, c) return { ns.ui.K.col(c) } end", ns, c).values())[:3]
+
+
+def tex_col(lua, t):
+    return tuple(round(v, 3) for v in ev(lua, "function(t) local c = t._color or t._vertex or { 1, 1, 1 } return { c[1], c[2], c[3] } end", t).values())
+
+
+def fs_col(o):
+    return tuple(round(v, 3) for v in o.GetTextColor(o))[:3]
+
+
+def font_file(o):
+    return o.GetFont(o)[0]
+
+
+def polish_rt(label, static=(3,), drop_me=(), place_me=None, names=None):
+    """The c1 data with the raids in `static` set to mode "static"; Testchar left out of the rosters (and sign-ups) of the
+    groups in drop_me, or placed in party place_me[group] (not signed up: an officer put them there)."""
+    place_me = place_me or {}
+    raids = [dict(r, mode="static" if r["group"] in static else "open", name=(names or {}).get(r["group"], r["name"])) for r in F.RAIDS]
+    ros = []
+    for r in F.rosters()["rosters"]:
+        g = r["group"]
+        ms = [m for m in r["members"] if not (m["name"] == "Testchar" and (g in drop_me or g in place_me))]
+        if g in place_me:
+            ms.append(F.member("Testchar", place_me[g], 5, signed=False))
+        ros.append({"group": g, "members": ms})
+    signups = [s for s in F.me_section()["signups"] if s["group"] not in drop_me and s["group"] not in place_me]
+    t = F.T0 - 540
+    secs = []
+    for sec in F.feed(t, F.T0 - 600, me=F.me_section(signups=signups)):
+        if sec["name"] == "raids":
+            sec = F.section("raids", "guild", t, {"raids": raids})
+        elif sec["name"] == "rosters":
+            sec = F.section("rosters", "guild", t, {"rosters": ros})
+        secs.append(sec)
+    return F._runtime(label, feed_secs=secs)
+
+
+def visible_labels(ns, canvas):
+    out = []
+    for k, w in canvas.w.items():
+        lb = getattr(w, "label", None) if not isinstance(w, (str, int, float)) else None
+        try:
+            if lb is not None and shown(w) and text(lb):
+                out.append((k, text(lb)))
+        except Exception:
+            pass
+    return out
+
+
+def t_button_styles(label):
+    """Item 1: a disabled button of any variant has the dim style; an enabled default button is white on a light edge."""
+    lua, ns = F.build(label, "c1")
+    get = lua.eval("""function(ns, variant, disabled)
+      local K = ns.ui.K
+      local b = K.newButton(UIParent)
+      K.styleButton(b, "Sign up", { variant = variant, disabled = disabled, sm = true })
+      local c = b.bg._color or { 0, 0, 0 }
+      local e = b.edges[1]._color or { 0, 0, 0 }
+      local lr, lg, lb = b.label:GetTextColor()
+      return { b.bg:IsShown() and 1 or 0, c[1], c[2], c[3], e[1], e[2], e[3], lr, lg, lb, b:IsEnabled() and 1 or 0, b.edges[1]:IsShown() and 1 or 0 }
+    end""")
+    def st(variant, disabled):
+        v = [round(x, 3) for x in get(ns, variant, disabled).values()]
+        return {"bg_shown": v[0] == 1, "bg": tuple(v[1:4]), "edge": tuple(v[4:7]), "text": tuple(v[7:10]), "enabled": v[10] == 1, "edge_shown": v[11] == 1}
+    mute, line, ink3, white = kcol(lua, ns, "muteBg"), kcol(lua, ns, "line"), kcol(lua, ns, "ink3"), kcol(lua, ns, "white")
+    for variant in ("pri", "default", "ghost", "danger", "on"):
+        d = st(variant, True)
+        check(d["bg_shown"] and d["bg"] == mute and d["edge"] == line and d["text"] == ink3 and not d["enabled"], label,
+              "disabled %s button is dim" % variant, d)
+    for variant in ("link", "plain"):
+        d = st(variant, True)
+        check(not d["bg_shown"] and not d["edge_shown"] and d["text"] == ink3 and not d["enabled"], label, "disabled %s text is dim" % variant, d)
+    pri = st("pri", False)
+    check(pri["bg"] == kcol(lua, ns, "pri") and pri["text"] == white and pri["enabled"], label, "enabled pri stays crimson", pri)
+    d = st("default", False)
+    check(d["text"] == white and d["enabled"], label, "enabled default: white text", d)
+    check(min(d["edge"]) > max(kcol(lua, ns, "edge")) * 0.9 and sum(d["edge"]) > sum(kcol(lua, ns, "edge")), label, "enabled default: light edge", d["edge"])
+    # turned on in place (a reason typed): the colours follow, not just the alpha; off again: dim again
+    live = lua.eval("""function(ns)
+      local K = ns.ui.K
+      local b = K.newButton(UIParent)
+      K.styleButton(b, "Save override", { variant = "pri", disabled = true })
+      local w = b:GetWidth()
+      K.setButtonEnabled(b, true)
+      local on = { b.bg._color[1], b.bg._color[2], b.bg._color[3], b:IsEnabled() and 1 or 0, b:GetWidth() - w }
+      K.setButtonEnabled(b, false)
+      return { on[1], on[2], on[3], on[4], on[5], b.bg._color[1], b.bg._color[2], b.bg._color[3], b:IsEnabled() and 1 or 0 }
+    end""")(ns)
+    v = [round(x, 3) for x in live.values()]
+    check(tuple(v[0:3]) == kcol(lua, ns, "pri") and v[3] == 1 and abs(v[4]) < EPS, label, "setButtonEnabled on: crimson, same width", v)
+    check(tuple(v[5:8]) == mute and v[8] == 0, label, "setButtonEnabled off: dim", v)
+    # in place: the Roster button (default) on a card is white; a not-linked character's Sign up is dim, not crimson
+    ro = body(ns, "card1Roster")
+    check(fs_col(ro.label) == white and ro.IsEnabled(ro), label, "card Roster button bright", fs_col(ro.label))
+    lua, ns = F._unlinked(label)
+    F._show(lua, ns, "raids", tab="raids")
+    sb = body(ns, "card2Sign")
+    check(sb is not None and shown(sb) and not sb.IsEnabled(sb), label, "unlinked: Sign up disabled")
+    check(tex_col(lua, sb.bg) == mute and fs_col(sb.label) == ink3, label, "unlinked: disabled Sign up dim", tex_col(lua, sb.bg), fs_col(sb.label))
+    F._show(lua, ns, "home")
+    check(not errors(ns), label, "unlinked home: UI errors", errors(ns))
+
+
+def t_static_raids(label):
+    """Item 1: static raids have no Sign up anywhere; "Roster set by officers" (muted), or "On roster" when I'm placed."""
+    # not on the roster of static raid 3: card, table and roster header show the muted label, no Sign up
+    lua, ns = polish_rt(label, static=(3,), drop_me=(3,))
+    F._show(lua, ns, "raids", tab="raids")
+    check(not errors(ns), label, "static: UI errors", errors(ns))
+    lab = body(ns, "card3StStatic")
+    check(shown(lab) and text(lab) == "Roster set by officers" and fs_col(lab) == kcol(lua, ns, "ink3"), label, "static card label", text(lab))
+    check(not shown(body(ns, "card3Sign")) and not shown(body(ns, "card3Edit")), label, "static card: no Sign up or Edit")
+    check(shown(body(ns, "card3Roster")), label, "static card keeps Roster")
+    check(shown(body(ns, "card2Sign")), label, "open raid keeps Sign up")
+    rows = [i for i in range(1, 7) if text(body(ns, "t%dName" % i)) == "Upper Blackrock Spire"]
+    i = rows[0]
+    tl = body(ns, "t%dYouStatic" % i)
+    check(shown(tl) and text(tl) == "Roster set by officers" and not shown(body(ns, "t%dYouBtn" % i)), label, "static table row label")
+    youx = rect(lua, body(ns, "t1YouBtn") if shown(body(ns, "t1YouBtn")) else body(ns, "t1You").bg)[0]
+    check(abs(rect(lua, tl)[0] - youx) < 1, label, "static label left-aligned in the You column", rect(lua, tl)[0], youx)
+    for k, t in visible_labels(ns, ns.ui.canvas.body):
+        if t == "Sign up":
+            check(not k.startswith("card3") and not k.startswith("t%d" % i), label, "no Sign up on the static raid", k)
+    ns.ui.openRoster(3)
+    check(not shown(head(ns, "rEdit")) and text(head(ns, "rStaticStatic")) == "Roster set by officers", label, "static roster header: no Sign up")
+    check(shown(head(ns, "rBack")) and rect(lua, head(ns, "rBack"))[0] + rect(lua, head(ns, "rBack"))[2] <= rect(lua, head(ns, "rStaticStatic"))[0], label, "Back left of the label")
+    # placed on the static roster by an officer: On roster
+    lua, ns = polish_rt(label, static=(3,), place_me={3: 2})
+    F._show(lua, ns, "raids", tab="raids")
+    ch = body(ns, "card3St")
+    check(shown(ch.bg) and text(ch.label) == "On roster", label, "static card: On roster", text(ch.label))
+    check(not shown(body(ns, "card3Sign")) and not shown(body(ns, "card3Edit")), label, "On roster: no Sign up or Edit")
+    yo = body(ns, "t%dYou" % i)
+    check(text(yo.label) == "On roster", label, "static table: On roster", text(yo.label))
+    ns.ui.openRoster(3)
+    check(not shown(head(ns, "rEdit")) and text(head(ns, "rStatic").label) == "On roster", label, "static roster header: On roster")
+    # Home: the next raid (1) static, not on it: tile and list show the label; the crimson Sign up goes to the next open raid
+    lua, ns = polish_rt(label, static=(1,), drop_me=(1,))
+    F._show(lua, ns, "home")
+    check(not errors(ns), label, "static home: UI errors", errors(ns))
+    check(text(body(ns, "tile1ChipStatic")) == "Roster set by officers" and not shown(body(ns, "tile1Btn")), label, "static home tile")
+    check(text(body(ns, "up1StStatic")) == "Roster set by officers" and not shown(body(ns, "up1StBtn")), label, "static home row")
+    b2 = body(ns, "up2StBtn")
+    check(shown(b2) and b2.variant == "pri", label, "first open raid gets the crimson Sign up", b2.variant if b2 else None)
+    lua, ns = polish_rt(label, static=(1,), place_me={1: 1})
+    F._show(lua, ns, "home")
+    check(text(body(ns, "tile1Chip").label) == "On roster" and text(body(ns, "up1St").label) == "On roster", label, "home: On roster")
+    # every raid static: no Sign up button on Home or Raids at all
+    lua, ns = polish_rt(label, static=(1, 2, 3, 4, 5, 6), drop_me=(1, 2, 3, 4, 5, 6))
+    for page in ("home", "raids"):
+        F._show(lua, ns, page)
+        found = [k for k, t in visible_labels(ns, ns.ui.canvas.body) if t == "Sign up"]
+        check(found == [], label, "all static: no Sign up on " + page, found)
+    check(ns.ui.pages.raids.badge() is None, label, "all static: no Raids badge")
+
+
+def t_fonts(label):
+    """Item 2: Friz Quadrata for headings, labels, body text, dates, times and buttons; Arial Narrow for dense numbers."""
+    lua, ns = F.build(label, "c1")
+    friz = {"card1When": body(ns, "card1When"), "card1Sub": body(ns, "card1Sub"), "card1CountL": body(ns, "card1CountL"),
+            "t1Name": body(ns, "t1Name"), "allSecR": body(ns, "allSecR"), "upSecR": body(ns, "upSecR"),
+            "chip": body(ns, "card1St").label, "button": body(ns, "card1Roster").label, "fresh": head(ns, "fresh").label,
+            "foot1": side(ns, "foot1"), "foot2": side(ns, "foot2"), "version": side(ns, "version")}
+    for k, o in friz.items():
+        check(font_file(o) == FRIZ, label, "Friz Quadrata:", k, font_file(o))
+    narrow = {"t1Signed": body(ns, "t1Signed"), "card1RoleTANK": body(ns, "card1RoleTANK")}
+    for k, o in narrow.items():
+        check(font_file(o) == ARIALN, label, "Arial Narrow (numbers):", k, font_file(o))
+    lua, ns = F.build(label, "a")
+    for k in ("up1Day", "up1Time"):
+        check(font_file(body(ns, k)) == FRIZ, label, "Friz Quadrata home date/time:", k)
+    check(font_file(body(ns, "ch1Level")) == ARIALN, label, "Arial Narrow: level")
+    lua, ns = F.build(label, "c3")
+    for k in ("poolH", "poolN", "cntTANK", "cntFrom", "g1H"):
+        check(font_file(body(ns, k)) == FRIZ, label, "Friz Quadrata roster label:", k)
+    lua, ns = F.build(label, "f1")
+    check(font_file(body(ns, "d1T")) == FRIZ, label, "Friz Quadrata: site data time")
+    check(font_file(body(ns, "l1R") if body(ns, "l1R") is not None else body(ns, "d1T")) in (FRIZ, ARIALN), label, "rev cell font")
+
+
+def t_card_subtitle(label):
+    """Item 4: a raid card's subtitle is one line, uncut: the full form when it fits, a shorter one when not."""
+    lua, ns = F.build(label, "c1")
+    for i in (1, 2, 3):
+        sub = body(ns, "card%dSub" % i)
+        check(not sub.GetWordWrap(sub) and lines(lua, sub) == 1 and not sub.IsTruncated(sub), label, "card subtitle one line", i, text(sub))
+        check(rect(lua, sub)[3] < 20, label, "card subtitle single-line height", i, rect(lua, sub)[3])
+    check("Static" in text(body(ns, "card3Sub")), label, "static card subtitle says Static", text(body(ns, "card3Sub")))
+    full = text(body(ns, "card1Sub"))
+    sw, ww = ev(lua, "function(fs) local w = fs:GetWidth() fs:SetWidth(0) local s = fs:GetStringWidth() fs:SetWidth(w) return s end", body(ns, "card1Sub")), rect(lua, body(ns, "card1Sub"))[2]
+    check(sw <= ww + EPS, label, "card subtitle fits its width", sw, ww)
+    lua, ns = polish_rt(label, names={1: "Thursday progression with the alts"})
+    F._show(lua, ns, "raids", tab="raids")
+    sub = body(ns, "card1Sub")
+    check(lines(lua, sub) == 1 and not sub.IsTruncated(sub), label, "long raid name: one uncut line", text(sub))
+    check(text(sub) != "Thursday progression with the alts · 40 players · Open signups", label, "long raid name: shortened", text(sub))
+    # the cards' rows line up below a one-line subtitle
+    whens = [rect(lua, body(ns, "card%dWhen" % i))[1] for i in (1, 2, 3)]
+    check(max(whens) - min(whens) < 1, label, "card date rows aligned", whens)
+
+
+def t_small_text(label):
+    """Item 5: "Fresh · updated 10 min ago"; the main-character tick is green; Past raids has its own subtitle."""
+    lua, ns = F.build(label, "c1")
+    K = ns.ui.K
+    for sec, want in ((30, "updated 1 min ago"), (600, "updated 10 min ago"), (7200, "updated 2 h ago"), (86400, "updated 1 day ago"), (3 * 86400, "updated 3 days ago")):
+        check(K.updated(sec) == want, label, "K.updated", sec, K.updated(sec))
+    lua, ns = F.build(label, "f1")
+    t3 = text(body(ns, "tile3C").label)
+    import re
+    check(re.match(r"^(Fresh|Aging|Stale) · updated \d+ (min|h|days?) ago$", t3) is not None, label, "sync tile freshness", t3)
+    for i in range(1, 6):
+        c = text(body(ns, "d%dC" % i).label)
+        check("updated" not in c, label, "site data table keeps the short chip", c)
+    lua, ns = F.build(label, "b4")
+    ok = kcol(lua, ns, "ok")
+    for i in (1, 2, 3):
+        ic = body(ns, "on%dIc" % i)
+        check(tex_col(lua, ic.img) == ok, label, "link done: tick %d green" % i, tex_col(lua, ic.img))
+    lua, ns = F.build(label, "c1")
+    check("check who's going" in text(head(ns, "sub")), label, "raids subtitle")
+    F._show(lua, ns, "raids", tab="past")
+    sub = text(head(ns, "sub"))
+    check(sub and "check who's going" not in sub, label, "past raids subtitle", sub)
+    check(shown(body(ns, "past")), label, "past banner unchanged")
+
+
+def t_side_status(label):
+    """Item 6: the sidebar's status block (dot + "Synced 7:31 PM", "Uploader on this PC") is centred in the footer."""
+    for f in ("a", "c1", "f1", "a2"):
+        lua, ns = F.build(label, f)
+        sx, sy, sw, sh = rect(lua, ns.ui.win.side)
+        dot, l1, l2, ln = side(ns, "footDot"), side(ns, "foot1"), side(ns, "foot2"), side(ns, "footLine")
+        dx, dy, dw, dh = rect(lua, dot)
+        x1, y1, w1, h1 = rect(lua, l1)
+        x2, y2, w2, h2 = rect(lua, l2)
+        check(abs(((dx + x1 + w1) / 2) - (sx + sw / 2)) <= 1, label, f, "line 1 centred", dx, x1 + w1, sx + sw / 2)
+        if text(l2):
+            check(abs((x2 + w2 / 2) - (sx + sw / 2)) <= 1, label, f, "line 2 centred", x2, w2, text(l2))
+        # rects are (left, top, width, height) in screen pixels, y down: the footer runs from its top line to the sidebar's bottom
+        ft, fb = rect(lua, ln)[1] + 1, sy + sh
+        top, bottom = min(y1, dy), max(y2 + h2 if text(l2) else y1 + h1, dy + dh)
+        check(abs((top - ft) - (fb - bottom)) <= 2, label, f, "block centred vertically", top - ft, fb - bottom)
+        check(abs((dy + dh / 2) - (y1 + h1 / 2)) <= 1.5, label, f, "dot level with line 1", dy, y1, h1)
+        check(sx + 8 <= min(dx, x2) and max(x1 + w1, x2 + w2) <= sx + sw - 8, label, f, "block inside the sidebar")
+
+
 # ---------------------------------------------------------------- minimap button (UI/Minimap.lua)
 MINIMAP = r'''
 Minimap = CreateFrame("Minimap", "Minimap", UIParent)
@@ -1569,7 +1829,8 @@ TESTS = [t_fixtures,t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_ho
          t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
-         t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards]
+         t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
+         t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status]
 
 
 def main():

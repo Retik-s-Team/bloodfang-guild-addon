@@ -4,6 +4,29 @@ The release version comes from the `addon-v<version>` tag (see `.github/workflow
 source carries it. Pushing the tag publishes the release.
 
 ## Unreleased
+- UI polish (not verified in game):
+  - Buttons: a disabled button of any kind is dim (muted fill, grey edge and text), so a disabled crimson Sign up no
+    longer looks clickable. A button that turns on as you type (a reason) takes its normal colours at once. Default
+    buttons such as Roster have a light edge and white text, so they no longer look disabled.
+  - Static raids (officers set the roster) have no Sign up anywhere: Home tile and list, Raids cards and table, and the
+    roster's header. They show "Roster set by officers" in grey, or an "On roster" chip when one of your characters is
+    placed. Bench and pending chips are unchanged. The crimson Sign up and the Raids badge go to open raids only.
+  - Fonts: Friz Quadrata (the game's default) for headings, labels, body text, chips, button labels, and dates and times
+    in rows. Arial Narrow only for dense numbers: levels, role counts, "31/40", ranks, rolls, tab and badge counts, step
+    numbers, and code and address boxes. A few lines wrap or have a wider column to fit the wider font (page footer
+    text, override hints, raider loot notes, the loot tracker's Decision column). The minimized roll prompt drops the
+    roll kind when your answer doesn't fit beside it.
+  - Raid cards: the subtitle stays on one line. When "Raid 1 · 40 players · Open signups" doesn't fit, it shortens
+    (down to "40 · Static").
+  - Sync: the Site data tile reads "Fresh · updated 10 min ago" (also Aging and Stale, any duration). The table rows
+    keep the short chip beside their time column.
+  - The Link page's "Main character is set on the site" tick is green like the others. The Past raids tab has its own
+    subtitle ("Raids that have ended").
+  - The sidebar's status block (dot and "Synced 7:31 PM", then "Uploader on this PC") is centred across and down the
+    sidebar footer. A line too wide for the sidebar wraps, still centred.
+  - Raid cards show the role counts the site feed gives. For a static roster the site counts officer-placed
+    characters (no sign-up) as no role, so the counts read 0 with the right total. That needs a site change (no
+    addon change).
 - Window tabs have even padding (11 px) on both sides of the label; the underline and click area span it.
 - The Characters page lists every character on your site account (not verified in game). Characters from another WoW account
   that shares this addon folder (the site feed's `me.chars`) now show after this account's ones as Linked (Linked · main

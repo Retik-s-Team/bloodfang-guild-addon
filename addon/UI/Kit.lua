@@ -13,7 +13,7 @@ local C = {
   bg = "100d0c", bg2 = "171312", bg3 = "211a18", line = "2c2421", red = "c40818", redHi = "e8142a", ok = "4cd964",
   warn = "f5b52e", bad = "ff5a4f", input = "0a0807", inputEdge = "3d3329", foot = "0d0b0a", sel = "2a2016",
   amberBg = "4a3510", menu = "0b0908", btn = "1b1612", pri = "9c0513", priEdge = "d9a441", dangerEdge = "5a2a26",
-  muteBg = "1d1816", infoBg = "15110e", veil = "050404", tipBg = "06060e", tipEdge = "6e6e78", black = "000000", white = "ffffff",
+  muteBg = "1d1816", btnEdge = "a89c8a", infoBg = "15110e", veil = "050404", tipBg = "06060e", tipEdge = "6e6e78", black = "000000", white = "ffffff",
 }
 K.C = C
 local CLASS_HEX = { WARRIOR = "c69b6d", HUNTER = "aad372", MAGE = "3fc7eb", PRIEST = "ffffff", ROGUE = "fff468",
@@ -167,12 +167,13 @@ function K.when(t)
 end
 function K.ago(sec)
   sec = math.max(0, math.floor(sec or 0))
-  if sec < 60 then return "1 min" end
+  if sec < 60 then return "1 min" end -- K.updated wraps it: "updated 10 min ago"
   if sec < 3600 then return math.floor(sec / 60) .. " min" end
   if sec < 86400 then return math.floor(sec / 3600) .. " h" end
   local d = math.floor(sec / 86400)
   return d .. (d == 1 and " day" or " days")
 end
+function K.updated(sec) return "updated " .. K.ago(sec) .. " ago" end
 local WEEKDAY = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }
 function K.weekday(w) return WEEKDAY[(tonumber(w) or 0) % 7 + 1] end
 function K.plural(n, one, many) return n .. " " .. (n == 1 and one or (many or one .. "s")) end
@@ -412,10 +413,10 @@ function Canvas:chip(key, x, y, tone, text, o)
   o = o or {}
   local ch = self:get(key, function(f)
     local e = edges(f, "BORDER", 1)
-    return comp({ bg = K.tex(f, "BORDER", 0), t = e[1], b = e[2], l = e[3], r = e[4], ic = K.tex(f, "OVERLAY", 1), label = K.fs(f, 11.5, true) })
+    return comp({ bg = K.tex(f, "BORDER", 0), t = e[1], b = e[2], l = e[3], r = e[4], ic = K.tex(f, "OVERLAY", 1), label = K.fs(f, 11.5) })
   end)
   local tn = TONES[tone] or TONES.mute
-  K.styleText(ch.label, 11.5, true, tn[1])
+  K.styleText(ch.label, 11.5, false, tn[1])
   ch.label:SetText(text or "")
   ch.label:SetWidth(0)
   local h = o.h or 19
@@ -462,7 +463,7 @@ end
 -- Section label (.sec): uppercase 10.5, ink3, optional right text. Returns the y below it.
 function Canvas:sec(key, x, y, w, text, right, rightColor)
   self:text(key, (text or ""):upper(), x, y, { size = 10.5, color = "ink3" })
-  if right then self:text(key .. "R", right, x + w, y, { size = 11.5, narrow = true, color = rightColor or "ink3", right = true }) end
+  if right then self:text(key .. "R", right, x + w, y, { size = 11.5, color = rightColor or "ink3", right = true }) end
   return y + 20
 end
 -- A banner (.ban). Returns the banner and its height. o: action (label), onAction, icon tone.
@@ -506,12 +507,15 @@ function Canvas:banner(key, x, y, w, tone, bold, text, o)
 end
 
 -- ---------------------------------------------------------------- buttons
--- Variants (addon.css .btn): default (gold on dark), pri (crimson), ghost, danger, link (gold text only), plain (text only).
+-- Variants (addon.css .btn): default (white on dark, light edge), pri (crimson), ghost, danger, link (gold text only),
+-- plain (text only). A disabled button of any variant takes the dim style (dim, or dimText for the text-only variants),
+-- so a disabled crimson Sign up no longer looks clickable.
 local VARIANT = {
-  default = { "btn", 1, "edge", 1, "gold" }, pri = { "pri", 1, "priEdge", 1, "white" }, ghost = { nil, 0, "line", 1, "ink2" },
+  default = { "btn", 1, "btnEdge", 1, "white" }, pri = { "pri", 1, "priEdge", 1, "white" }, ghost = { nil, 0, "line", 1, "ink2" },
   danger = { nil, 0, "dangerEdge", 1, "bad" }, link = { nil, 0, nil, 0, "gold" }, plain = { nil, 0, nil, 0, "ink2" },
-  on = { "sel", 1, "edge2", 1, "gold" },
+  on = { "sel", 1, "edge2", 1, "gold" }, dim = { "muteBg", 1, "line", 1, "ink3" }, dimText = { nil, 0, nil, 0, "ink3" },
 }
+K.VARIANT = VARIANT
 function K.newButton(parent)
   local b = CreateFrame("Button", nil, parent)
   b.bg = K.tex(b, "BACKGROUND")
@@ -528,8 +532,12 @@ end
 -- Styles a button and returns its width. o: variant, sm, w, h, size (font), disabled, narrow.
 function K.styleButton(b, text, o)
   o = o or {}
+  b.styleOpts = o
   local v = VARIANT[o.variant or "default"] or VARIANT.default
   b.variant = o.variant or "default"
+  local textOnly = o.variant == "link" or o.variant == "plain"
+  if o.disabled then v = textOnly and VARIANT.dimText or VARIANT.dim end
+  b.dim = o.disabled and true or false
   local size = o.size or (o.sm and 12 or 12.5)
   K.styleText(b.label, size, o.narrow, v[5])
   b.label:SetText(text or "")
@@ -541,11 +549,21 @@ function K.styleButton(b, text, o)
   b:SetSize(w, h)
   if v[1] then K.color(b.bg, v[1], v[2]) b.bg:Show() else b.bg:Hide() end
   if v[3] then colorEdges(b.edges, v[3], v[4]) for i = 1, 4 do b.edges[i]:Show() end else for i = 1, 4 do b.edges[i]:Hide() end end
-  if o.variant == "link" or o.variant == "plain" then b.hl:Hide() else b.hl:Show() end
+  if textOnly or o.disabled then b.hl:Hide() else b.hl:Show() end
   local enabled = not o.disabled
   b:SetEnabled(enabled)
-  b:SetAlpha(enabled and 1 or .45)
+  b:SetAlpha(enabled and 1 or .7)
   return w, h
+end
+-- Turns a styled button on or off in place (a reason typed in a box): its colours follow, not just its alpha. Keeps the
+-- width and anchors it was drawn with.
+function K.setButtonEnabled(b, on)
+  if not b then return end
+  local o = {}
+  for k, v in pairs(b.styleOpts or {}) do o[k] = v end
+  o.disabled = not on
+  o.w = o.w or b:GetWidth()
+  K.styleButton(b, b.label:GetText(), o)
 end
 -- o: variant, sm, w, h, onClick, disabled, right, mid, tip = function(tooltip) end.
 function Canvas:button(key, x, y, text, o)
@@ -860,7 +878,7 @@ function K.openMenu(owner, items, onPick, o)
       local b = c:hit("i" .. i, 0, y, w, 24, (not it.disabled) and function() K.closeMenu() if onPick then onPick(it.value, it) end end or nil)
       b:EnableMouse(true)
       c:text("t" .. i, it.text, 30, y, { size = 12.5, color = it.disabled and "ink3" or "ink", mid = 24 })
-      if it.right then c:text("r" .. i, it.right, w - 12, y, { size = 11.5, narrow = true, color = "ink3", right = true, mid = 24 }) end
+      if it.right then c:text("r" .. i, it.right, w - 12, y, { size = 11.5, color = "ink3", right = true, mid = 24 }) end
       y = y + 24
     end
   end
@@ -1015,19 +1033,35 @@ function K.guildName()
   local ok, g = pcall(GetGuildInfo, "player")
   if ok and type(g) == "string" and g ~= "" then return g end
 end
--- Status cell for a raid (Home rows, c1 table): a chip, or a Sign up button. o.primary: crimson button.
+-- A static raid (mode "static"): officers set the roster on the site, so there is no Sign up. Returns the label and
+-- whether it is a chip: "On roster" (ok chip) when one of my characters is placed in a group, else the muted text
+-- "Roster set by officers". Bench and pending keep their own chips (K.raidStatusCell).
+K.STATIC_OFF, K.STATIC_ON = "Roster set by officers", "On roster"
+function K.isStatic(raid) return type(raid) == "table" and raid.mode == "static" end
+-- Draws the static-raid label at (x, y): o.right (x is the right edge), o.mid (row height), o.short. Returns the widget, width.
+function K.staticLabel(c, key, x, y, status, o)
+  o = o or {}
+  if status == "signed" then
+    return c:chip(key, x, y, "ok", K.STATIC_ON, { check = true, right = o.right, mid = o.mid })
+  end
+  local fs = c:text(key .. "Static", K.STATIC_OFF, x, y, { size = 12, color = "ink3", right = o.right, mid = o.mid or 22 })
+  return fs, math.ceil(fs:GetStringWidth())
+end
+-- Status cell for a raid (Home rows, c1 table): a chip, or a Sign up button (open raids only). o.primary: crimson button.
 function K.raidStatusCell(c, key, x, y, raid, o)
   o = o or {}
   local status, d = K.signupStatus(raid.group)
   local who = K.charName(d.guid)
-  if status == "signed" then
-    return c:chip(key, x, y, "ok", o.short and (who or "Signed up") or ("Signed up" .. (who and (" · " .. who) or "")), { check = true, right = true, mid = o.mid })
-  elseif status == "pending" then
+  if status == "pending" then
     return c:chip(key, x, y, "warn", "Pending" .. (who and (" · " .. who) or ""), { right = true, mid = o.mid })
   elseif status == "bench" then
     return c:chip(key, x, y, "mute", o.short and "Bench" or "Static roster · on Bench", { right = true, mid = o.mid })
+  elseif K.isStatic(raid) then
+    return K.staticLabel(c, key, x, y, status, { right = true, mid = o.mid })
+  elseif status == "signed" then
+    return c:chip(key, x, y, "ok", o.short and (who or "Signed up") or ("Signed up" .. (who and (" · " .. who) or "")), { check = true, right = true, mid = o.mid })
   end
   local ok = K.canSignUp()
   return c:button(key .. "Btn", x, y, "Sign up", { variant = o.primary and "pri" or "default", sm = true, right = true, mid = o.mid,
-    disabled = not ok or raid.mode == "static", onClick = function() if ns.ui.openSignup then ns.ui.openSignup(raid.group) end end })
+    disabled = not ok, onClick = function() if ns.ui.openSignup then ns.ui.openSignup(raid.group) end end })
 end

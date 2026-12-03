@@ -56,9 +56,11 @@ function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
 
 local function freshChip(c, key, x, y, f, age, o)
   o = o or {}
-  if f == "fresh" then return c:chip(key, x, y, "ok", o.long and ("Fresh · " .. K.ago(age)) or "Fresh", { check = o.long, right = o.right, mid = o.mid }) end
-  if f == "aging" then return c:chip(key, x, y, "warn", "Aging · " .. K.ago(age), { right = o.right, mid = o.mid }) end
-  if f == "stale" then return c:chip(key, x, y, "bad", "Stale · " .. K.ago(age), { right = o.right, mid = o.mid }) end
+  -- o.long (the Site data tile): "Fresh · updated 10 min ago"; the table rows keep the short form beside their time column.
+  local function dur() return o.long and K.updated(age) or K.ago(age) end
+  if f == "fresh" then return c:chip(key, x, y, "ok", o.long and ("Fresh · " .. dur()) or "Fresh", { check = o.long, right = o.right, mid = o.mid }) end
+  if f == "aging" then return c:chip(key, x, y, "warn", "Aging · " .. dur(), { right = o.right, mid = o.mid }) end
+  if f == "stale" then return c:chip(key, x, y, "bad", "Stale · " .. dur(), { right = o.right, mid = o.mid }) end
   return c:chip(key, x, y, "mute", "None", { right = o.right, mid = o.mid })
 end
 
@@ -114,7 +116,7 @@ local function siteData(c, x, y, w)
     local sec = api("feed", "section", s[1])
     local f, age = api("feed", "freshness", s[1])
     c:text("d" .. i, s[2], x + xs[1], ry, { size = 13, mid = 31, w = ws[1] })
-    c:text("d" .. i .. "T", sec and sec.t and K.when(sec.t) or "-", x + xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 31 })
+    c:text("d" .. i .. "T", sec and sec.t and K.when(sec.t) or "-", x + xs[2], ry, { size = 12, color = "ink3", mid = 31 })
     freshChip(c, "d" .. i .. "C", x + xs[3] + ws[3], ry, f or "none", age, { right = true, mid = 31 })
     c:hline("d" .. i .. "L", x, ry + 31, w)
   end
@@ -192,7 +194,7 @@ end
 
 local function waitingList(c, x, y, w, maxH, st)
   y = c:sec("outSec", x, y, w, "Waiting to send")
-  local link = c:button("outLink", x + w, y - 22, "Outbox ->", { variant = "link", right = true, size = 11.5, narrow = true,
+  local link = c:button("outLink", x + w, y - 22, "Outbox ->", { variant = "link", right = true, size = 11.5,
     onClick = function() st.tab = "outbox" UI.redraw() end })
   c:hline("outTop", x, y, w)
   local list = {}
@@ -244,7 +246,7 @@ local function drawLog(c, st, bw, bh)
       local th = K.textHeight(e.text or "", 12.5, false, ws[2] - 14)
       local rh = math.max(30, th + 14)
       if yy + rh > limit then break end
-      c:text(key .. "T", K.when(e.t), xs[1], yy, { size = 12, narrow = true, color = "ink3", mid = rh })
+      c:text(key .. "T", K.when(e.t), xs[1], yy, { size = 12, color = "ink3", mid = rh })
       c:dot(key .. "D", xs[2], yy, LOG_DOT[e.tone] or "off", { mid = rh })
       c:text(key, e.text or "", xs[2] + 14, yy + (rh - th) / 2, { size = 12.5, color = "ink2", w = ws[2] - 14, wrap = true })
       c:hline(key .. "L", 0, yy + rh - 1, bw)
@@ -268,7 +270,7 @@ local function drawLog(c, st, bw, bh)
     c:text("l" .. i .. "R", "rev " .. tostring(s.rev or "?"), xs2[2], ry, { size = 12, narrow = true, color = "ink3", mid = 31 })
     local from = tostring(s.from or "file")
     c:text("l" .. i .. "F", from == "file" and "Feed.lua (uploader)" or from:gsub("^relay:", "relay from "), xs2[3], ry, { size = 12, color = "ink3", mid = 31, w = ws2[3] })
-    c:text("l" .. i .. "T", K.when(s.t), xs2[4] + ws2[4], ry, { size = 12, narrow = true, color = "ink3", right = true, mid = 31 })
+    c:text("l" .. i .. "T", K.when(s.t), xs2[4] + ws2[4], ry, { size = 12, color = "ink3", right = true, mid = 31 })
     c:hline("l" .. i .. "L", 0, ry + 31, bw)
   end
 end
