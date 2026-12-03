@@ -977,6 +977,39 @@ function K.toons()
   end)
   return out
 end
+-- A class file name (MAGE) from a feed `class` field ("MAGE", "mage", "Mage", "DEATH_KNIGHT"), or nil when the addon
+-- doesn't know it (the row then draws a question icon and plain ink).
+function K.classToken(class)
+  if type(class) ~= "string" then return nil end
+  local t = class:upper():gsub("[%s_%-]", "")
+  if CLASS_HEX[t] or K.classCoords(t) then return t end
+end
+-- The Characters list: this WoW account's characters (K.toons, they keep their own data and behaviour), then the site
+-- account's other characters from the feed's `me.chars` (SPEC 3.7.2), deduped by GUID: characters on another WoW
+-- account that shares this addon folder. Those rows carry other = true and main from the feed; main first, then level.
+function K.accountChars()
+  local out = K.toons()
+  local seen = {}
+  for _, t in ipairs(out) do seen[t.guid] = true end
+  local d = K.db() or {}
+  for guid in pairs(d.chars or {}) do seen[guid] = true end
+  local others = {}
+  for _, m in ipairs(api("feed", "myChars") or {}) do
+    local g = type(m) == "table" and m.guid
+    if type(g) == "string" and g ~= "" and not seen[g] then
+      seen[g] = true
+      others[#others + 1] = { guid = g, name = type(m.name) == "string" and m.name or nil, class = K.classToken(m.class),
+        level = tonumber(m.level), main = m.main == true, other = true }
+    end
+  end
+  table.sort(others, function(a, b)
+    if a.main ~= b.main then return a.main end
+    if (a.level or 0) ~= (b.level or 0) then return (a.level or 0) > (b.level or 0) end
+    return (a.name or "") < (b.name or "")
+  end)
+  for _, t in ipairs(others) do out[#out + 1] = t end
+  return out
+end
 function K.guildName()
   if not (IsInGuild and IsInGuild()) or not GetGuildInfo then return nil end
   local ok, g = pcall(GetGuildInfo, "player")

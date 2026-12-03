@@ -562,6 +562,11 @@ seconds, ids are site ids, GUIDs are `Player-...`.
 | `officer` | chars | only for callers with `ASSIGN` or `LOOT_IMPORT`: `{ notes: [{ group, guid, note }], lootNotes: [{ event, boss, item, winner, note }] }` |
 | `wishlists` | guild | the current phase's locked wishlists, council items and item bindings for the master looter's addon: 3.8.5. **Proposed, not built on the site yet** |
 
+The addon's Characters list shows this WoW account's characters, then the `me.chars` it doesn't hold a link for (by GUID):
+characters of the same site account on another WoW account that shares the addon folder and `Feed.lua`. Those show as
+linked (main from `main`) with no link action; their link secrets stay with their own WoW account's SavedVariables.
+`class` is a class file name (`MAGE`); the addon also accepts other casing and draws an unknown class with a neutral icon.
+
 `rev` = the first 16 lower-hex characters of SHA-256(`body`): it changes only when the data changes. `t` = when the site made
 the section. The response stays under 256 KiB; the site trims `loot`, then `receipts`, oldest first, and signs what it keeps.
 
