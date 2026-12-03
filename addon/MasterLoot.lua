@@ -7,7 +7,8 @@
 -- (lowest) open wishlist rank among present raid members with wishlist priority (one raider: no roll; two or more: Roll /
 -- Pass, /roll 1-100, ties at the top roll again); pass or no answer drops a raider and the next rank is prompted; MS / OS
 -- (/roll 100 beats every /roll 99) opens when nobody present is listed, everyone listed passed, or the master looter
--- overrides with a reason; Bank (bind-on-equip only) and Disenchant give to the characters set in Settings > Loot.
+-- overrides with a reason; Bank (bind-on-equip only) and Disenchant give to the characters set in Settings > Loot, and
+-- before everyone listed passed they too need a reason, as does a hand-recorded rank-roll below the best remaining rank.
 -- A character without wishlist priority gets an ordinary item only as MS / OS. Every game call is guarded.
 local _, ns = ...
 local ml = {}
@@ -255,12 +256,53 @@ function ml.undecided(s)
 end
 
 -- ---------- recording a decision ----------
+-- Skipping the order by hand (rules 8.2, 8.4 and 9): the first decision on an ordinary item that passes over present
+-- listed raiders with priority who haven't passed. "msos" = MS / OS, Bank or Disenchant while any is left; "rank" = a
+-- rank-roll for a raider outside the best remaining rank. nil when the order is kept. Rolls the engine runs itself and
+-- changes of an earlier decision (ml.override, always with a reason) don't come through here.
+local MSOS_LIKE = { ["ms-roll"] = true, ["os-roll"] = true, bank = true, disenchant = true }
+function ml.skipsOrder(k, decision, name)
+  local r = loot.row(k)
+  if not r or r.decision or ml.isCouncil(r.item) ~= false then return nil end
+  if decision ~= "rank-roll" and not MSOS_LIKE[decision] then return nil end
+  local line = ml.line(r.item, itemOf(k).passed)
+  local top = line and line.ranks[1]
+  if not top then return nil end
+  if decision == "rank-roll" then
+    for _, x in ipairs(top.raiders) do if lower(x.name) == lower(short(name)) then return nil end end
+    return "rank"
+  end
+  return "msos"
+end
+-- True when this first decision needs a reason the caller has to give: the order is skipped and, for MS / OS, Bank or
+-- Disenchant, no "Override and start" MS / OS round has already recorded one for the item.
+function ml.needsReason(k, decision, name)
+  local skip = ml.skipsOrder(k, decision, name)
+  if skip == "msos" and itemOf(k).early then return false end
+  return skip ~= nil
+end
+-- The reason a first decision takes: the one given, else the item's early-start reason when the order is skipped.
+local function reasonFor(k, decision, name, reason)
+  if (reason == nil or reason == "") and ml.skipsOrder(k, decision, name) == "msos" then return itemOf(k).early end
+  return reason
+end
+
 -- The checks every decision passes (rules 8 and 9): returns true or nil and a reason code.
 --   "decision" unknown, "council" (council decision on an ordinary item, or an ordinary decision on a council item),
 --   "absent" (council: not a present raid member), "no-priority" (ordinary item, character without wishlist priority,
 --   decision other than MS / OS), "not-listed" (rank-roll for someone not in line), "boe" (Bank on an item that doesn't
---   bind on equip), "reason".
+--   bind on equip), "locked" (the order is skipped, ml.skipsOrder, and no reason is given), "reason".
+local rules
 function ml.check(k, decision, name, reason)
+  local ok, err = rules(k, decision, name, reason)
+  if not ok then return nil, err end
+  if ml.needsReason(k, decision, name) then
+    if reason == nil or reason == "" then return nil, "locked" end
+    if not ml.reason(reason) then return nil, "reason" end
+  end
+  return true
+end
+rules = function(k, decision, name, reason)
   local r = loot.row(k)
   if not r then return nil, "row" end
   if not DECISIONS[decision] then return nil, "decision" end
@@ -314,13 +356,15 @@ local function apply(k, f)
 end
 
 -- Records a decision from the popup or the tracker. f = { decision, name, reason, rank, copy, tied, roll, kind }.
--- Changing an earlier decision is an override and needs a reason (ml.override). Returns true or nil and a reason code.
+-- Changing an earlier decision is an override and needs a reason (ml.override); so does a first decision that skips the
+-- order (ml.skipsOrder). Returns true or nil and a reason code.
 function ml.record(k, f)
   local r = loot.row(k)
   if not r then return nil, "row" end
   if r.decision and (f.decision ~= r.decision or lower(short(f.name)) ~= lower(r.wname)) then
     return ml.override(k, f.name or f.decision, f.reason, f.decision == "os-roll" and "os" or nil)
   end
+  f.reason = reasonFor(k, f.decision, f.name, f.reason)
   local ok, err = ml.check(k, f.decision, f.name, f.reason)
   if not ok then return nil, err end
   if f.reason ~= nil and f.reason ~= "" then
@@ -650,13 +694,16 @@ end
 
 -- ---------- bank and disenchant ----------
 -- Records Bank (bind-on-equip only) or Disenchant; gives the item when the banker / enchanter is in the raid and the
--- item is in the open loot window. Returns true and "given" or "by-hand", or nil and a reason.
+-- item is in the open loot window. While present listed raiders haven't passed it needs a reason (ml.skipsOrder).
+-- Returns true and "given" or "by-hand", or nil and a reason.
 local function toChar(k, decision, reason)
   local r = loot.row(k)
   if not r then return nil, "row" end
   if r.decision then return ml.override(k, decision, reason) end
-  local ok, err = ml.check(k, decision)
+  reason = reasonFor(k, decision, nil, reason)
+  local ok, err = ml.check(k, decision, nil, reason)
   if not ok then return nil, err end
+  if reason ~= nil and reason ~= "" and not ml.reason(reason) then return nil, "reason" end
   apply(k, { decision = decision, reason = reason and ml.reason(reason) or nil })
   local who = decision == "bank" and ml.banker() or ml.enchanter()
   if who and ml.inRaid(who) then

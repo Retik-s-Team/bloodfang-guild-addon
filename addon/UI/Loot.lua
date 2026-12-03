@@ -28,7 +28,8 @@ local ERR = { reason = "Changing a recorded decision is an override: use Overrid
   ["no-priority"] = "No wishlist priority: an ordinary item goes to this character only as an MS or OS roll.",
   council = "Council is for council items only, and a council item takes only the council's choice.",
   absent = "The council's choice must be in the raid.", boe = "Bank takes only items that bind when equipped.",
-  ["not-listed"] = "This character has no open copy of the item on a wishlist rank.", decision = "Pick a decision first." }
+  ["not-listed"] = "This character has no open copy of the item on a wishlist rank.", decision = "Pick a decision first.",
+  locked = "Listed raiders come first: skipping them is an override. Type a reason." }
 
 function page.tabs() return TABS end
 function page.size() return 1000, 660 end
@@ -245,6 +246,10 @@ function UI.editLoot(k, decision)
   local name, class = winnerOf(r)
   st.override = nil
   st.edit = { k = k, winner = r.winner, wname = name, wclass = class, decision = decision or r.decision or FROM_METHOD[r.method or ""], note = r.note or "" }
+  if not r.decision and (decision == "bank" or decision == "disenchant") then
+    st.edit.wname = api("ml", decision == "bank" and "banker" or "enchanter")
+    st.edit.winner, st.edit.wclass = api("loot", "member", st.edit.wname)
+  end
   -- Nothing decided yet: the best roll heard is the suggestion.
   local top = not name and (api("loot", "rollsFor", k) or {})[1]
   if top and top.name and top.kind ~= "Pass" then
@@ -459,6 +464,39 @@ local function drawEdit(o, st)
     onChange = function(t, user) if user then e.note = t end end })
   if eb:GetText() ~= (e.note or "") then eb:SetText(e.note or "") end
   y = y + 20 + 26 + 10
+  -- Skipping the order (rules 8.2 and 9): a first decision that passes over listed raiders who haven't passed, or a
+  -- wishlist rank below the best one left, is an override and takes a reason, as in the override dialog.
+  local skip = r and not r.decision and e.decision and api("ml", "needsReason", r.k, e.decision, e.wname) and api("ml", "skipsOrder", r.k, e.decision, e.wname) or nil
+  local reasonOk = not skip or api("ml", "reason", e.reason or "") ~= nil
+  if skip then
+    o:text("edReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
+    o:text("edReasonR", "Shown in the public loot record on the website", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+    local rb = o:edit("edReason", ix, y + 20, iw, 30, { maxLetters = 400, focusLook = true,
+      placeholder = skip == "rank" and "Why the best wishlist rank is skipped" or "Why the raiders listed are skipped",
+      onChange = function(t, user)
+        if not user then return end
+        e.reason = t
+        local ok = api("ml", "reason", t) ~= nil
+        for _, key in ipairs({ "edGive", "edSave" }) do
+          local b = o.w[key]
+          if b then b:SetEnabled(ok) b:SetAlpha(ok and 1 or .45) end
+        end
+      end })
+    if rb:GetText() ~= (e.reason or "") then rb:SetText(e.reason or "") end
+    y = y + 20 + 30 + 8
+    local names, lead = {}, nil
+    if skip == "rank" and mst and mst.top then
+      for _, x in ipairs(mst.top.raiders) do names[#names + 1] = x.name end
+      lead = ("Rank %d comes first: %s."):format(mst.top.rank, table.concat(names, ", "))
+    else
+      for _, n in ipairs((mst and mst.left) or {}) do names[#names + 1] = n end
+      lead = ("Listed raiders come first: %s %s this on a list and %s passed."):format(table.concat(names, ", "), #names == 1 and "has" or "have", #names == 1 and "hasn't" or "haven't")
+    end
+    local fs = o:text("edReasonH", lead .. " Saving now is an override. 3 to 200 characters. The reason is kept with the row, shown in the tracker and Review & send, sent to the site with the upload and shown in the public loot record on the website.",
+      ix, y, { size = 11.5, narrow = true, color = "ink3", w = iw, wrap = true, spacing = 2 })
+    y = y + math.ceil(fs:GetHeight()) + 10
+  end
+  local function decided() return { decision = e.decision, name = e.wname, reason = skip and e.reason or nil } end
   if e.err then
     local fs = o:text("edErr", e.err, ix, y, { size = 11.5, color = "bad", w = iw, wrap = true })
     y = y + math.ceil(fs:GetHeight()) + 6
@@ -468,9 +506,9 @@ local function drawEdit(o, st)
   local slot = r and slotOf(r.k)
   local giveTo = e.wname
   if r and slot and giveTo and api("ml", "inRaid", giveTo) then
-    local _, gw = o:button("edGive", bx, fy, "Give to " .. giveTo, { variant = "pri", onClick = function()
+    local _, gw = o:button("edGive", bx, fy, "Give to " .. giveTo, { variant = "pri", disabled = not reasonOk, onClick = function()
       local ok, err = true, nil
-      if e.decision then ok, err = api("ml", "record", r.k, { decision = e.decision, name = e.wname }) end
+      if e.decision then ok, err = api("ml", "record", r.k, decided()) end
       if not ok then e.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") UI.redraw() return end
       api("loot", "give", slot, giveTo)
       st.edit = nil
@@ -478,12 +516,12 @@ local function drawEdit(o, st)
     end })
     bx = bx + gw + 8
   end
-  local _, sw = o:button("edSave", bx, fy, r and "Save only" or "Add row", { variant = (r and slot and giveTo) and "ghost" or "pri", onClick = function()
+  local _, sw = o:button("edSave", bx, fy, r and "Save only" or "Add row", { variant = (r and slot and giveTo) and "ghost" or "pri", disabled = not reasonOk, onClick = function()
     if r then
       local ok, err = true, nil
       if e.decision then
         if e.decision == r.decision and e.wname == r.wname then ok = true
-        else ok, err = api("ml", "record", r.k, { decision = e.decision, name = e.wname }) end
+        else ok, err = api("ml", "record", r.k, decided()) end
       elseif e.wname then
         ok, err = api("loot", "edit", r.k, { winner = e.winner, wname = e.wname })
       end
@@ -687,6 +725,7 @@ local function drawReview(c, st, bw, bh)
           if not canSend() then return end
           if (action == "bank" or action == "disenchant") then
             local ok, err = api("ml", action, k)
+            if not ok and err == "locked" then UI.editLoot(k, action) return end
             if not ok then st.markErr = ERR[err or ""] or tostring(err) end
             UI.redraw()
           elseif action == "ms-roll" and slotOf(k) then

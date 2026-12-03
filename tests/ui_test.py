@@ -1175,6 +1175,39 @@ def t_ml_tracker(label):
     check(shown(panel(ns, "ovKindL")) and text(panel(ns, "ovKindL")).startswith("Teststorm has no wishlist priority"), label, "d2-override no priority: MS / OS only")
 
 
+def t_ml_skip_reason(label):
+    """R17 in the tracker (d2): a first decision that skips listed raiders who haven't passed, or the best rank left,
+    shows the override's reason field and saves only with a 3-200 character reason; the popup's Disenchant opens it."""
+    lua, ns = F.build(label, "ml-e")             # the cape: rank 1 Testaxe, Testblade, Testwin haven't passed
+    k = F.row_k(lua, ns, F.CAPE)
+    F.popup_click(lua, ns, "de")
+    check(ev(lua, "function(ns, k) return ns.loot.row(k).decision end", ns, k) is None, label, "R17 popup Disenchant not recorded while locked")
+    check(shown(ns.ui.lootPanel) and shown(panel(ns, "edReasonL")), label, "R17 popup Disenchant opens the panel with the reason field")
+    check(text(panel(ns, "edReasonL")) == "Reason · required" and text(panel(ns, "edReasonR")) == "Shown in the public loot record on the website",
+          label, "R17 reason labels as in the override dialog")
+    check(text(panel(ns, "edReasonH")).startswith("Listed raiders come first: Testaxe, Testblade, Testwin, ") and "Saving now is an override." in text(panel(ns, "edReasonH")),
+          label, "R17 who comes first", text(panel(ns, "edReasonH")))
+    check(text(panel(ns, "edWinner").label) == "Testfrost", label, "R17 Disenchant shows the enchanter", text(panel(ns, "edWinner").label))
+    sv = panel(ns, "edSave")
+    check(not sv.IsEnabled(sv), label, "R17 Save off without a reason")
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edReason eb:SetFocus() eb:SetText('') E2E_TYPE(eb, 'no') end", ns)
+    check(not sv.IsEnabled(sv), label, "R17 Save off with 2 characters")
+    ev(lua, "function(ns, t) local eb = ns.ui.lootPanel.c.w.edReason eb:SetText('') E2E_TYPE(eb, t) end", ns, "Nobody listed is still here for it.")
+    check(sv.IsEnabled(sv), label, "R17 Save on with a reason")
+    click(sv)
+    r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.reason end", ns, k)
+    check(tuple(r) == ("disenchant", "Nobody listed is still here for it."), label, "R17 saved with its reason", tuple(r))
+    # Wishlist rank below the best rank left asks for the reason; the best rank doesn't
+    lua, ns = F.build(label, "ml-e")
+    k = F.row_k(lua, ns, F.CAPE)
+    pick = "function(ns, k, n) ns.ui.editLoot(k, 'rank-roll') local st = ns.ui.state('loot') st.edit.wname = n ns.ui.redraw() end"
+    ev(lua, pick, ns, k, "Testcurse")
+    check(shown(panel(ns, "edReasonL")) and text(panel(ns, "edReasonH")).startswith("Rank 1 comes first: Testaxe, Testblade, Testwin."), label, "R17 rank 2 asks for a reason",
+          text(panel(ns, "edReasonH")))
+    ev(lua, pick, ns, k, "Testaxe")
+    check(not shown(panel(ns, "edReasonL")) and panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "R17 rank 1 needs no reason")
+
+
 def t_ml_review(label):
     """R-UI5 (d3): only the items that still need a decision, each with its fixes; every override with its reason."""
     lua, ns = F.build(label, "ml-d3")
@@ -1229,7 +1262,7 @@ def t_ml_settings(label):
 TESTS = [t_fixtures, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_review, t_ml_settings]
+         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings]
 
 
 def main():

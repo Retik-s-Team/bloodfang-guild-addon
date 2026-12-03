@@ -709,7 +709,7 @@ the client reported in its last `START_LOOT_ROLL` (kept in saved variables), els
 
 **Reason rule.** A reason is free text, 3 to 200 characters after trimming (control characters count as spaces). It is
 required, and the addon sends it, when the master looter overrode: decision `override` (a different recipient after a
-rank or roll decision), an `ms-roll` / `os-roll` whose roll started before every present listed raider had passed, and
+rank or roll decision), an `ms-roll` / `os-roll` / `bank` / `disenchant` recorded or started before every present listed raider had passed, a `rank-roll` for a raider below the best remaining rank, and
 any other change of an earlier decision's destination (for example a rank winner changed to Bank, or to a character
 without priority, recorded as MS / OS). The reason is public: the addon shows it in its loot tracker and Review & send,
 and the site shows it in the public loot record.
