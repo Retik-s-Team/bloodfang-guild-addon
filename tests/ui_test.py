@@ -664,9 +664,9 @@ def t_raids(label):
     check(ns.ui.pst.raids.panel is None, label, "panel closes after Sign up", errors(ns))
     e = ns.db().outbox["signup:2"]
     check(e is not None and e.state == "Pending" and e.args.spec == "Shadow" and e.args.note == "Late on Tuesday", label, "signup in the outbox")
-    # the string carries the spec only; the site derives the role from it (wire format unchanged)
+    # the string carries the spec and the raid role picked in the dialog (Shadow starts as DPS; signup v2 `role`, additive)
     p = ev(lua, "function(ns, s) local _, _, j = ns.decodeString(s) local t = {} for k in pairs(j.p) do t[#t + 1] = k end table.sort(t) return table.concat(t, ',') end", ns, e.s)
-    check(p == "group,level,note,op,spec", label, "signup payload fields (no role)", p)
+    check(p == "group,level,note,op,role,spec", label, "signup payload fields (with role)", p)
     st = ev(lua, "function(ns) return (ns.signup.status(2)) end", ns)
     check(st == "pending", label, "status pending")
     check(text(body(ns, "card2St").label).startswith("Pending"), label, "card shows Pending")
@@ -1908,6 +1908,25 @@ def t_bright_buttons(label):
     for frame in ("a", "b1", "b4", "b2", "f1", "settings", "c3", "d1"):
         lua, ns = F.build(label, frame)
         audit(frame)
+    # the sign-up dialog's Role row: the chosen role (crimson, pri) and the two others (default) are bright, never the dim
+    # disabled style; a disabled Sign up next to them is dim
+    lua, ns = F.build(label, "c2")
+    ev(lua, "function(ns) ns.ui.K.closeMenu() end", ns)
+    check(audit("c2") >= 6, label, "c2 audit saw the dialog's buttons")
+    dim = btn_style(lua, lua.eval('function(ns) local b = ns.ui.K.newButton(UIParent) ns.ui.K.styleButton(b, "X", { disabled = true }) return b end')(ns))
+    for rr in ("TANK", "HEALER", "DPS"):
+        b = over(ns, "role" + rr)
+        st = btn_style(lua, b)
+        on = ns.ui.pst.raids.panel.role == rr
+        check(not b.dim and st["enabled"] and st["text"] == white and st["text"] != dim["text"] and st["bg"] != dim["bg"] and st["edge"] != dim["edge"],
+              label, "role button bright, not the dim style", rr, st, dim)
+        check(st["edge"] in bright_edges and contrast(st["edge"], kcol(lua, ns, "bg")) > contrast(dim["edge"], kcol(lua, ns, "bg")),
+              label, "role button edge brighter than a disabled one", rr, st)
+        check(st["bg"] == (kcol(lua, ns, "pri") if on else kcol(lua, ns, "btn")), label, "chosen role filled crimson, the others default", rr, on, st)
+    ev(lua, "function(ns) ns.ui.pst.raids.panel.role = nil ns.ui.redraw() end", ns)
+    sb = btn_style(lua, over(ns, "pnSubmit"))
+    check(over(ns, "pnSubmit").dim and not sb["enabled"] and sb["text"] == ink3 and sb["bg"] == mute, label, "Sign up without a role is dim", sb)
+    audit("c2 no role")
     lua, ns = F._unlinked(label)
     F._show(lua, ns, "raids", tab="raids")
     audit("unlinked raids")
@@ -1956,6 +1975,194 @@ def t_role_counts(label):
     ns2.ui.redraw()
     check(text(body(ns2, "card1RoleDPS")) == "9", label, "explicit DPS wins, including on a static raid", text(body(ns2, "card1RoleDPS")))
     check(text(body(ns2, "card1RoleTANK")) == "2" and text(body(ns2, "card1RoleHEALER")) == "3", label, "static raid still shows tank/healer")
+    # DPS present and 0 means 0: no fall back to MELEE+RANGED, even when those aren't 0
+    ev(lua2, "function(ns) local r = ns.ui.K.upcoming(1)[1].raid r.counts.DPS = 0 r.counts.MELEE, r.counts.RANGED = 5, 4 end", ns2)
+    ns2.ui.redraw()
+    check(text(body(ns2, "card1RoleDPS")) == "0", label, "DPS 0 shows 0, not MELEE+RANGED", text(body(ns2, "card1RoleDPS")))
+    # DPS absent: MELEE+RANGED (lower-case keys too)
+    rc = "function(ns, t) return ns.ui.K.roleCount(t, 'DPS') end"
+    check(ev(lua2, rc, ns2, lua2.table_from({"MELEE": 2, "RANGED": 3})) == 5, label, "no DPS key: MELEE+RANGED")
+    check(ev(lua2, rc, ns2, lua2.table_from({"DPS": 0, "MELEE": 2, "RANGED": 3})) == 0, label, "DPS 0 key: 0")
+
+
+def t_role_counts_golden(label):
+    """The site's golden feed sample (contract/golden/feed): its raid counts carry DPS 0 with MELEE and RANGED 0; the card
+    shows DPS 0 from the DPS key."""
+    feed = open(os.path.join(HERE, "..", "contract", "golden", "feed", "feed.v1.lua"), encoding="utf-8").read()
+    lua, ns = harness.new(label, guid="Player-1234-0ABCDEF1", t0=1764547200 + 600, feed_lua=feed, strict=True)
+    harness.login(lua)
+    ev(lua, "function(ns) ns.feed.verifyNow() end", ns)
+    got = ev(lua, """function(ns) local c = ns.feed.get('raids').raids[1].counts
+      return { c.DPS, c.MELEE, c.RANGED, c.TANK, c.HEALER, ns.ui.K.roleCount(c, 'DPS'), ns.ui.K.roleCount(c, 'TANK'), ns.ui.K.roleCount(c, 'HEALER') } end""", ns)
+    check(list(got.values()) == [0, 0, 0, 1, 1, 0, 1, 1], label, "golden counts: DPS 0 read from the DPS key", list(got.values()))
+    ns.ui.show("raids", lua.table_from({"tab": "raids"}))
+    check(text(body(ns, "card1RoleDPS")) == "0" and text(body(ns, "card1RoleTANK")) == "1" and text(body(ns, "card1RoleHEALER")) == "1",
+          label, "golden raid card counts", text(body(ns, "card1RoleTANK")), text(body(ns, "card1RoleHEALER")), text(body(ns, "card1RoleDPS")))
+    check(not errors(ns), label, "golden feed errors", errors(ns))
+
+
+# Every shown string of a canvas (its font strings and its buttons' labels).
+SHOWN_TEXTS = """function(cv)
+  local out = {}
+  for _, w in pairs(cv.w) do
+    local fs = (type(w) == "table" and w.GetText and w) or (type(w) == "table" and w.label)
+    if fs and fs.GetText and fs:IsVisible() and fs:GetText() then out[#out + 1] = fs:GetText() end
+  end
+  return out
+end"""
+
+
+def role_buttons(lua, ns):
+    return [over(ns, "role" + r) for r in ("TANK", "HEALER", "DPS")]
+
+
+def chosen_role(ns):
+    return [r for r in ("TANK", "HEALER", "DPS") if over(ns, "role" + r).styleOpts.variant == "pri"]
+
+
+def t_signup_role(label):
+    """Sign-up dialog Role row (site src/lib/raid-roles.ts): Tank, Healer, DPS under Spec, starting as the spec's role,
+    a hand pick survives a spec change, a character change starts over, Sign up needs a role, the string carries it."""
+    lua, ns = F.build(label, "c2")
+    ev(lua, "function(ns) ns.ui.K.closeMenu() end", ns)
+    bs = role_buttons(lua, ns)
+    check(all(shown(b) for b in bs), label, "three role buttons")
+    check([text(b.label) for b in bs] == ["Tank", "Healer", "DPS"], label, "role labels in order", [text(b.label) for b in bs])
+    rs = [rect(lua, b) for b in bs]
+    check(rs[0][0] < rs[1][0] < rs[2][0] and len(set(round(r[1], 1) for r in rs)) == 1, label, "one row, Tank Healer DPS left to right", rs)
+    check(all(0 < rs[i][0] + rs[i][2] - rs[i + 1][0] < 1.6 for i in range(2)), label, "one segmented control (segments share an edge)", rs)
+    icons = [b.ic.GetTexture(b.ic) for b in bs]
+    want = [ev(lua, "function(ns, r) return ns.ui.K.ROLE_ICON[r] end", ns, r) for r in ("TANK", "HEALER", "DPS")]
+    check(icons == want and all(shown(b.ic) for b in bs), label, "role icons with the words", icons)
+    for b in bs:
+        ir, lr = rect(lua, b.ic), rect(lua, b.label)
+        check(ir[0] + ir[2] <= lr[0] + EPS and rect(lua, b)[0] < ir[0], label, "icon left of the word, inside the button", text(b.label), ir, lr)
+    lab, dd, hint, note = over(ns, "pnRoleL"), over(ns, "specDD"), over(ns, "pnRoleH"), over(ns, "pnNoteL")
+    check(text(lab) == "Role", label, "Role label", text(lab))
+    lr, ddr, hr, nr = rect(lua, lab), rect(lua, dd), rect(lua, hint), rect(lua, note)
+    check(ddr[1] + ddr[3] < lr[1], label, "Role row under the Spec dropdown", ddr, lr)
+    check(rs[0][1] - (lr[1] + lr[3]) >= 8, label, "clear gap between the label and the buttons", lr, rs[0])
+    check(abs(rs[0][0] - lr[0]) < EPS and abs(rs[2][0] + rs[2][2] - (ddr[0] + ddr[2])) < EPS, label, "row spans the dialog's input width", rs, ddr)
+    check(text(hint) == "Starts as your spec's role. Change it for this raid only.", label, "hint", text(hint))
+    check(fs_col(hint) == kcol(lua, ns, "ink3") and rs[0][1] + rs[0][3] < hr[1] < nr[1], label, "hint in ink3 under the row, above Note", hr, nr)
+    check(lines(lua, hint) == 1, label, "hint is one line")
+    check(not text_problems(lua, ns), label, "c2 text fits", text_problems(lua, ns))
+    # defaults: Holy (active talents) starts as Healer; picking Shadow moves it to DPS
+    p = lambda: ns.ui.pst.raids.panel
+    check(p().spec == "Holy" and p().role == "HEALER" and chosen_role(ns) == ["HEALER"], label, "Holy starts as Healer", p().role, chosen_role(ns))
+    click(over(ns, "specDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Shadow') end", ns))
+    check(p().spec == "Shadow" and p().role == "DPS" and chosen_role(ns) == ["DPS"], label, "Shadow starts as DPS", p().role)
+    # the spec dropdown keeps the spec's own role beside it; the Role row is the 3-way choice
+    check(text(over(ns, "specDD").label) == "Shadow", label, "spec dropdown")
+    # a hand pick survives a spec change
+    click(over(ns, "roleTANK"))
+    check(p().role == "TANK" and chosen_role(ns) == ["TANK"], label, "pick Tank by hand")
+    click(over(ns, "specDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Holy') end", ns))
+    check(p().spec == "Holy" and p().role == "TANK", label, "hand-picked role kept on a spec change", p().role)
+    # Sign up stays off without a role
+    ev(lua, "function(ns) ns.ui.pst.raids.panel.role = nil ns.ui.redraw() end", ns)
+    sub = over(ns, "pnSubmit")
+    check(not sub.IsEnabled(sub) and sub.dim and chosen_role(ns) == [], label, "Sign up disabled without a role")
+    click(over(ns, "roleDPS"))
+    sub = over(ns, "pnSubmit")
+    check(sub.IsEnabled(sub) and not sub.dim, label, "Sign up enabled with character, spec and role")
+    click(sub)
+    e = ns.db().outbox["signup:2"]
+    check(ns.ui.pst.raids.panel is None and e is not None and e.args.role == "DPS" and e.args.spec == "Holy", label, "role in the outbox args", errors(ns))
+    check(e.sub == "Testchar · Holy · DPS", label, "outbox row sub shows the role", e.sub)
+    j = ev(lua, "function(ns, s) local _, _, j = ns.decodeString(s) return j.p.role end", ns, e.s)
+    check(j == "DPS", label, "payload role", j)
+    # the Sync page's outbox row shows it
+    ns.ui.show("sync", lua.table_from({"tab": "outbox"}))
+    subs = list(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check(any(s_ and s_.startswith("Testchar · Holy · DPS") for s_ in subs), label, "Sync outbox row sub", subs)
+    # editing: starts with the pending change's role, not the spec's
+    ns.ui.show("raids", lua.table_from({"tab": "raids"}))
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    check(p().edit and p().spec == "Holy" and p().role == "DPS" and chosen_role(ns) == ["DPS"], label, "edit starts with the sign-up's role", p().role)
+    # a pending entry from an older addon (no role) still loads: the spec's role, Save enabled
+    ev(lua, "function(ns) ns.ui.pst.raids.panel = nil ns.ui.openSignup(4) end", ns)
+    sv = over(ns, "pnSubmit")
+    check(p().edit and p().spec == "Holy" and p().role == "HEALER" and sv.IsEnabled(sv) and text(sv.label) == "Save", label, "old pending entry without role loads", p().role)
+    check(text(body(ns, "t4You").label) == "Pending · Testchar", label, "old pending entry still shows Pending")
+
+
+def _role_rt(label, signups=None, outbox=None):
+    """Testchar (priest) and Testwar (warrior), both level 60 and linked, so the dialog can switch characters."""
+    toons = dict(F.TOONS)
+    toons[F.guid(0x11)] = dict(F.TOONS[F.guid(0x11)], level=60)
+    me = F.me_section(signups=signups, chars=[{"guid": F.ME, "name": "Testchar", "class": "PRIEST", "level": 60, "main": True},
+                                             {"guid": F.guid(0x11), "name": "Testwar", "class": "WARRIOR", "level": 60, "main": False}])
+    lua, ns = F._runtime(label, toons=toons, outbox=outbox, feed_secs=F.feed(F.T0 - 540, F.T0 - 600, me=me))
+    F._show(lua, ns, "raids", tab="raids")
+    return lua, ns
+
+
+def t_signup_role_char(label):
+    """Picking another character starts the role over from its spec (Protection warrior: Tank); the feed's old four-way
+    roles read as DPS when editing; the role is the dialog's only (nothing saved elsewhere)."""
+    lua, ns = _role_rt(label)
+    p = lambda: ns.ui.pst.raids.panel
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    click(over(ns, "roleDPS"))
+    check(p().role == "DPS" and p().roleByHand, label, "hand pick before the character change")
+    click(over(ns, "charDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testwar') end", ns))
+    check(p().name == "Testwar" and p().spec == "Protection" and p().role == "TANK" and not p().roleByHand and chosen_role(ns) == ["TANK"],
+          label, "character change resets spec and role (Protection: Tank)", p().spec, p().role)
+    # after the reset the role follows the spec again
+    click(over(ns, "specDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Arms') end", ns))
+    check(p().role == "DPS", label, "role follows the spec again after a character change", p().role)
+    # nothing about the role is remembered outside the dialog
+    click(over(ns, "pnCancel"))
+    saved = ev(lua, """function() local n = 0
+      for _, t in ipairs({ GuildaddonDB, GuildaddonDB.settings or {}, GuildaddonDB.chars or {}, GuildaddonDB.toons or {} }) do
+        for k, v in pairs(t) do
+          if type(k) == "string" and k:lower():find("role") then n = n + 1 end
+          if type(v) == "table" then for k2 in pairs(v) do if type(k2) == "string" and k2:lower():find("role") then n = n + 1 end end end
+        end
+      end
+      return n end""")
+    check(saved == 0 and not ns.db().outbox["signup:2"], label, "role not remembered", saved)
+    # the feed's sign-up role wins over the spec's, and an old MELEE reads as DPS
+    lua, ns = _role_rt(label, signups=[{"group": 2, "guid": F.ME, "spec": "Holy", "role": "MELEE", "at": F.T0 - 3600}])
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    check(ns.ui.pst.raids.panel.edit and ns.ui.pst.raids.panel.role == "DPS", label, "feed MELEE reads as DPS when editing", ns.ui.pst.raids.panel.role)
+    lua, ns = _role_rt(label, signups=[{"group": 2, "guid": F.ME, "spec": "Shadow", "role": "HEALER", "at": F.T0 - 3600}])
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    check(ns.ui.pst.raids.panel.role == "HEALER", label, "feed sign-up role kept over the spec's", ns.ui.pst.raids.panel.role)
+    # a pending change with a role: that role
+    ob = {"signup:2": {"type": "signup", "s": "!BF:signup:v2:x", "t": F.T0 - 300, "id": "d" * 32, "state": "Pending", "label": "Signup · Blackwing Lair",
+                       "sub": "Testchar · Holy · Tank", "group": 2, "guid": F.ME, "args": {"op": "set", "spec": "Holy", "role": "TANK"}}}
+    lua, ns = _role_rt(label, outbox=ob)
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    check(ns.ui.pst.raids.panel.role == "TANK", label, "pending change's role", ns.ui.pst.raids.panel.role)
+    check(not errors(ns), label, "errors", errors(ns))
+
+
+def t_roster_roles_dps(label):
+    """An old four-way role on the roster (MELEE, RANGED) shows the DPS icon on the board and the Signups tab; the Signups
+    tab never says Melee or Ranged."""
+    lua, ns = F.build(label, "c3")
+    icon = lambda r: ev(lua, "function(ns, r) return ns.ui.K.ROLE_ICON[r] end", ns, r)
+    allowed = {icon("TANK"), icon("HEALER"), icon("DPS")}
+    def role_textures(pattern):
+        import re
+        out = []
+        for k, w in ns.ui.canvas.body.w.items():
+            if isinstance(k, str) and re.fullmatch(pattern, k) and w is not None and w.img is not None and shown(w.img):
+                out.append(w.img.GetTexture(w.img))
+        return out
+    board = role_textures(r"(g\d+m\d+|p\d+)R")
+    check(board and set(board) <= allowed and icon("DPS") in board, label, "board role icons are Tank, Healer or DPS", set(board))
+    click(head(ns, "tab2Hit"))
+    tab = role_textures(r"s\d+R")
+    check(tab and set(tab) <= allowed and icon("DPS") in tab, label, "Signups tab role icons are Tank, Healer or DPS", set(tab))
+    words = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Melee" not in words and "Ranged" not in words and "MELEE" not in words and "RANGED" not in words, label, "Signups tab: no Melee or Ranged", words[:200])
 
 
 def t_characters_last_upload(label):
@@ -2059,7 +2266,7 @@ def t_contrast_tokens(label):
 
 TESTS = [t_fixtures,t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_role_counts, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_role_counts, t_role_counts_golden, t_signup_role, t_signup_role_char, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
