@@ -429,8 +429,7 @@ local function drawPanel(o, st, ow, oh)
   o:text(key .. "Title", (p.edit and "Edit signup: " or "Sign up: ") .. (r.instance or r.name or "?"), x0 + 56, y0 + 13, { size = 16, color = "gold", w = w - 56 - 18 - 28 })
   local x = o:button("pnClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
     tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  x.label:SetFontObject(K.font(14))
-  x.label:SetTextColor(K.col("ink3"))
+  K.styleText(x.label, 14, false, "white")
   local s, e = api("feed", "nextOccurrence", r)
   local sub = { r.name or "" }
   if s then sub[#sub + 1] = K.day(s) sub[#sub + 1] = K.range(s, e) end

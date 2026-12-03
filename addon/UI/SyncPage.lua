@@ -78,10 +78,9 @@ local function tiles(c, bw)
       or (chosen and "Not seen. Your last site data came by relay." or "Not seen on this PC.") },
     { K.TEX.relay, "Guild relay", here and ("You run the uploader, so guildmates can use you as their relay. Carrying " .. K.plural(api("relay", "held") or 0, "string") .. ".")
       or (#peers > 0 and (("%s run the uploader: %s."):format(#peers == 1 and "1 online guildmate" or (#peers .. " online guildmates"), table.concat(names, ", "))) or "No online guildmate runs the uploader right now.") },
-    { K.TEX.clock, "Site data", last and ("Built by the site at %s%s."):format(K.when(last), (function()
-      local s = api("feed", "section", "raids")
-      return s and s.at and (", received " .. K.when(s.at)) or ""
-    end)()) or "None yet." },
+    -- One time from one source: when the uploader running on this PC wrote the data (an old Feed.lua isn't what loaded
+    -- when a relay brought newer data), else the newest section's time.
+    { K.TEX.clock, "Site data", (here and fetched) and ("Received " .. K.when(fetched) .. ".") or (last and ("Updated " .. K.when(last) .. ".")) or "None yet." },
   }
   local h = 0
   for i, x in ipairs(t) do

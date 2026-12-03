@@ -9,12 +9,14 @@ ns.ui.errors = ns.ui.errors or {}
 
 -- ---------------------------------------------------------------- colours (addon.css)
 local C = {
-  gold = "ffd100", gold2 = "c9a24a", edge = "7a6132", edge2 = "3b2f1a", ink = "f2ede4", ink2 = "b3aa9c", ink3 = "7f776b",
-  bg = "100d0c", bg2 = "171312", bg3 = "211a18", line = "2c2421", red = "c40818", redHi = "e8142a", ok = "4cd964",
-  warn = "f5b52e", bad = "ff5a4f", input = "0a0807", inputEdge = "3d3329", foot = "0d0b0a", sel = "2a2016",
-  amberBg = "4a3510", menu = "0b0908", btn = "1b1612", pri = "9c0513", priEdge = "d9a441", dangerEdge = "5a2a26",
-  muteBg = "1d1816", btnEdge = "a89c8a", infoBg = "15110e", veil = "050404", tipBg = "06060e", tipEdge = "6e6e78", black = "000000", white = "ffffff",
+  gold = "ffd100", gold2 = "c9a24a", edge = "8f7339", edge2 = "5a4a2e", ink = "f7f3ec", ink2 = "d0c8bb", ink3 = "a39b8d",
+  bg = "100d0c", bg2 = "171312", bg3 = "211a18", line = "4a3f38", red = "c40818", redHi = "e8142a", ok = "4cd964",
+  warn = "f5b52e", bad = "ff5a4f", input = "0a0807", inputEdge = "615446", foot = "0d0b0a", sel = "2a2016",
+  amberBg = "4a3510", menu = "0b0908", btn = "1b1612", pri = "9c0513", priEdge = "d9a441", dangerEdge = "b34a42",
+  muteBg = "1d1816", btnEdge = "c0b6a5", infoBg = "15110e", veil = "050404", tipBg = "06060e", tipEdge = "6e6e78", black = "000000", white = "ffffff",
 }
+-- Contrast on bg (WCAG ratio): ink 17.5, ink2 11.7, ink3 7.0 (body, secondary and muted text all clear AA); line, edge2 and
+-- inputEdge are raised so dividers, panel edges and inputs read on the dark background.
 K.C = C
 local CLASS_HEX = { WARRIOR = "c69b6d", HUNTER = "aad372", MAGE = "3fc7eb", PRIEST = "ffffff", ROGUE = "fff468",
   SHAMAN = "0070dd", WARLOCK = "8788ee", DRUID = "ff7c0a", PALADIN = "f48cba" }
@@ -508,10 +510,11 @@ end
 
 -- ---------------------------------------------------------------- buttons
 -- Variants (addon.css .btn): default (white on dark, light edge), pri (crimson), ghost, danger, link (gold text only),
--- plain (text only). A disabled button of any variant takes the dim style (dim, or dimText for the text-only variants),
--- so a disabled crimson Sign up no longer looks clickable.
+-- plain (text only). Every enabled boxed button reads as clickable: ghost has the default look (white text, light edge;
+-- it used to be grey on a dark edge and looked disabled), danger a red edge. A disabled button of any variant takes the
+-- dim style (dim, or dimText for the text-only variants), so only a disabled button looks dim.
 local VARIANT = {
-  default = { "btn", 1, "btnEdge", 1, "white" }, pri = { "pri", 1, "priEdge", 1, "white" }, ghost = { nil, 0, "line", 1, "ink2" },
+  default = { "btn", 1, "btnEdge", 1, "white" }, pri = { "pri", 1, "priEdge", 1, "white" }, ghost = { "btn", 1, "btnEdge", 1, "white" },
   danger = { nil, 0, "dangerEdge", 1, "bad" }, link = { nil, 0, nil, 0, "gold" }, plain = { nil, 0, nil, 0, "ink2" },
   on = { "sel", 1, "edge2", 1, "gold" }, dim = { "muteBg", 1, "line", 1, "ink3" }, dimText = { nil, 0, nil, 0, "ink3" },
 }

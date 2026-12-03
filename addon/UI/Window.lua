@@ -271,7 +271,7 @@ local function drawSide(H)
           c:rect(key .. "On", 0, y, SIDE_W - 1, 30, "bg3", 1, "BACKGROUND", -6)
           c:rect(key .. "Bar", 0, y + 6, 2, 18, "redHi", 1, "BORDER", 4)
         end
-        c:icon(key .. "Icon", 16, y + 7, 16, K.NAV_ICON[item], { noBorder = true, desat = not on, vertex = on and "ffffff" or "b3aa9c" })
+        c:icon(key .. "Icon", 16, y + 7, 16, K.NAV_ICON[item], { noBorder = true, desat = not on, vertex = on and "ffffff" or "ink2" })
         c:text(key .. "Label", p.label, 42, y, { size = 13, color = on and "gold" or "ink2", mid = 30 })
         local tone, text = badgeFor(item)
         if tone == "dot" then c:dot(key .. "Dot", SIDE_W - 13, y, text, { mid = 30, right = true })
@@ -324,15 +324,14 @@ local function drawHead(p, st, W)
   if p.right then p.right(c, hw - 24 - 34, 37, st) end
   -- close
   local x = c:button("close", hw - 10, 10, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = function() UI.hide() end })
-  x.label:SetFontObject(K.font(14))
-  x.label:SetTextColor(K.col("ink3"))
+  K.styleText(x.label, 14, false, "white")
   if tabs then
     local TAB_PAD = 11 -- even padding left and right of the label; the underline and the hit area span it
     local tx = 24 - TAB_PAD
     st.tab = st.tab or tabs[1].id
     for i, t in ipairs(tabs) do
       local on = st.tab == t.id
-      local fs = c:text("tab" .. i, t.label, tx + TAB_PAD, 83, { size = 13, color = on and "gold" or "ink3" })
+      local fs = c:text("tab" .. i, t.label, tx + TAB_PAD, 83, { size = 13, color = on and "gold" or "ink2" })
       local tw = math.ceil(fs:GetStringWidth())
       if t.n then
         local n = c:text("tab" .. i .. "N", tostring(t.n), tx + TAB_PAD + tw + 4, 85, { size = 11, narrow = true, color = "ink3" })

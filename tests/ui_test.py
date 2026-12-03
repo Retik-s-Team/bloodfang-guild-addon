@@ -398,7 +398,7 @@ def t_characters(label):
     check(text(body(ns, "r2Note")) == "log in to link" and text(body(ns, "r4Note")) == "log in to relink", label, "where to go")
     tip = lua.globals().GameTooltip
     check(tip.IsVisible(tip) and tip.NumLines(tip) >= 2 and text(tip.GetLine(tip, 1)) == "Relink needed", label, "relink tooltip")
-    check(text(body(ns, "r1Act").label) == "Relink...", label, "Relink button for the current character")
+    check(not shown(body(ns, "r1Act")), label, "no Relink button for the linked current character (relink is on the Link tab)")
     xs = [rect(lua, body(ns, "r%dLevel" % i))[0] for i in range(1, 6)]
     check(len(set(round(x) for x in xs)) == 1, label, "level column aligned")
 
@@ -451,10 +451,10 @@ def t_characters_merged(label):
     check(names == LOCAL_NAMES + ["Testother", "Testfar", "Testodd"], label, "merged: this account's rows, then the feed's others", names)
     # dedupe by GUID: Testchar and Testwar are in me.chars and in this account's toons; each shows once
     check(names.count("Testchar") == 1 and names.count("Testwar") == 1, label, "merged: deduped by GUID", names)
-    # feed-only rows: Linked, a muted note in the last-upload column, no Relink (or any) action
+    # feed-only rows: Linked, a muted dash in the last-upload column (the feed has no upload time), no Relink (or any) action
     for i, (nm, lvl) in zip((6, 7, 8), (("Testother", "60"), ("Testfar", "25"), ("Testodd", "10"))):
         cells = row_cells(ns, i)
-        check(cells == (nm, lvl, "Linked", "Other WoW account", None, None), label, "merged: feed-only row", i, cells)
+        check(cells == (nm, lvl, "Linked", "-", None, None), label, "merged: feed-only row", i, cells)
         last = body(ns, "r%dLast" % i)
         r, g, b, _ = last.GetTextColor(last)
         check("%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255)) == ev(lua, "function(ns) return ns.ui.K.C.ink3 end", ns),
@@ -484,7 +484,7 @@ def t_characters_merged_local_unchanged(label):
     rows = [row_cells(ns, i) for i in range(1, 6)]
     check(rows == base, label, "merged: this account's rows unchanged", rows, base)
     check([r[2] for r in rows] == LOCAL_STATES, label, "merged: local states", [r[2] for r in rows])
-    check(rows[0][5] == "Relink...", label, "merged: Relink button for the current character stays")
+    check(rows[0][5] is None, label, "merged: no Relink button for the linked current character")
 
 
 def t_characters_merged_main(label):
@@ -1824,13 +1824,218 @@ def t_minimap_guards(label):
     check(not errors(ns), label, "no tooltip: no errors", errors(ns))
 
 
+# ---------------------------------------------------------------- PR 32: bright enabled buttons, Characters, Site data, contrast
+BTN_STYLE = """function(b)
+  local c = b.bg._color or { 0, 0, 0 }
+  local e = b.edges[1]._color or { 0, 0, 0 }
+  local lr, lg, lb = b.label:GetTextColor()
+  return { b.bg:IsShown() and 1 or 0, c[1], c[2], c[3], b.edges[1]:IsShown() and 1 or 0, e[1], e[2], e[3], lr, lg, lb, b:IsEnabled() and 1 or 0 }
+end"""
+
+
+def btn_style(lua, b):
+    v = [round(x, 3) for x in ev(lua, BTN_STYLE, b).values()]
+    return {"bg_shown": v[0] == 1, "bg": tuple(v[1:4]), "edge_shown": v[4] == 1, "edge": tuple(v[5:8]), "text": tuple(v[8:11]), "enabled": v[11] == 1}
+
+
+# Every styled button that is shown on the window's canvases (and the overlay): key, variant, style.
+ALL_BUTTONS = """function(ns)
+  local out = {}
+  for _, cn in ipairs({ "head", "body", "foot", "side", "over" }) do
+    local cv = ns.ui.canvas[cn]
+    for k, w in pairs(cv and cv.w or {}) do
+      if type(w) == "table" and w.styleOpts and w.label and w.IsVisible and w:IsVisible() then out[#out + 1] = { cn .. ":" .. k, w } end
+    end
+  end
+  return out
+end"""
+
+
+def all_buttons(lua, ns):
+    return [(it[1], it[2]) for it in ev(lua, ALL_BUTTONS, ns).values()]
+
+
+def lum(rgb):
+    c = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in rgb]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def contrast(a, b):
+    la, lb = sorted((lum(a), lum(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def t_bright_buttons(label):
+    """PR 32 items 1, 2, 6: every enabled button looks enabled (the row Roster like the card Roster); only disabled ones are dim."""
+    lua, ns = F.build(label, "c1")
+    white, btn_edge, edge = kcol(lua, ns, "white"), kcol(lua, ns, "btnEdge"), kcol(lua, ns, "edge")
+    card, row = btn_style(lua, body(ns, "card1Roster")), btn_style(lua, body(ns, "t1Roster"))
+    check(row == card, label, "row Roster has the card Roster's enabled style", row, card)
+    check(row["text"] == white and row["edge_shown"] and row["edge"] == btn_edge and row["enabled"], label, "row Roster: white text, light edge", row)
+    # the ghost variant itself is bright (Edit, Back to raids, Keep site, close x, Sync now in the window footer)
+    g = lua.eval("""function(ns, v) local b = ns.ui.K.newButton(UIParent) ns.ui.K.styleButton(b, "X", { variant = v, sm = true }) return b end""")
+    for v in ("ghost", "default"):
+        d = btn_style(lua, g(ns, v))
+        check(d["text"] == white and d["edge"] == btn_edge and d["edge_shown"] and d["enabled"], label, "enabled %s is bright" % v, d)
+    d = btn_style(lua, g(ns, "danger"))
+    check(d["edge_shown"] and sum(d["edge"]) > sum(kcol(lua, ns, "line")) * 1.5 and d["text"] == kcol(lua, ns, "bad"), label, "enabled danger: red edge", d)
+    # audit: every shown, enabled boxed button on these pages has white text on a light (or crimson-gold) edge; text-only
+    # buttons are readable (never ink3); disabled ones are dim
+    ink3, mute = kcol(lua, ns, "ink3"), kcol(lua, ns, "muteBg")
+    bright_edges = {btn_edge, kcol(lua, ns, "priEdge"), kcol(lua, ns, "dangerEdge")}
+    def audit(tag):
+        n = 0
+        for key, b in all_buttons(lua, ns):
+            v = b.styleOpts.variant or "default"
+            st = btn_style(lua, b)
+            n += 1
+            if b.dim:
+                check(not st["enabled"] and st["text"] == ink3, label, tag, "disabled button is dim", key, st)
+            elif v in ("link", "plain"):
+                check(st["text"] != ink3 and contrast(st["text"], kcol(lua, ns, "bg")) >= 7, label, tag, "text button readable", key, v, st)
+            elif v == "on":
+                check(st["text"] == kcol(lua, ns, "gold"), label, tag, "selected segment gold", key, st)
+            elif v == "danger":
+                check(st["edge"] in bright_edges, label, tag, "danger edge", key, st)
+            else:
+                check(st["text"] == white and st["edge"] in bright_edges and st["enabled"], label, tag, "enabled button bright", key, v, st)
+        return n
+    check(audit("c1") >= 8, label, "c1 audit saw the buttons")
+    for frame in ("a", "b1", "b4", "b2", "f1", "settings", "c3", "d1"):
+        lua, ns = F.build(label, frame)
+        audit(frame)
+    lua, ns = F._unlinked(label)
+    F._show(lua, ns, "raids", tab="raids")
+    audit("unlinked raids")
+    # the window footer's Sync now (ghost): bright out of combat, dim in combat
+    lua, ns = F.build(label, "a")
+    sn = foot(ns, "sync")
+    d = btn_style(lua, sn)
+    check(d["enabled"] and d["text"] == white and d["edge"] == btn_edge, label, "Sync now bright out of combat", d)
+    lua.execute("E2E_COMBAT = true")
+    lua.globals().E2E_FIRE("PLAYER_REGEN_DISABLED")
+    d = btn_style(lua, foot(ns, "sync"))
+    check(not d["enabled"] and d["text"] == ink3 and d["bg"] == mute and d["edge"] == kcol(lua, ns, "line"), label, "Sync now dim in combat", d)
+    lua.execute("E2E_COMBAT = false")
+    lua.globals().E2E_FIRE("PLAYER_REGEN_ENABLED")
+    d = btn_style(lua, foot(ns, "sync"))
+    check(d["enabled"] and d["text"] == white, label, "Sync now bright again after combat", d)
+
+
+TIME_OR_DASH = __import__("re").compile(r"^(-|refused [A-Z][a-z]{2} \d{1,2}|[A-Z][a-z]{2} \d{1,2}|[A-Za-z ]+, \d{1,2}:\d{2} [AP]M)$")
+
+
+def tip_lines(lua):
+    tip = lua.globals().GameTooltip
+    return [text(tip.GetLine(tip, i)) for i in range(1, tip.NumLines(tip) + 1)]
+
+
+def t_characters_last_upload(label):
+    """PR 32 item 3: the Last upload column is a time or a dash only; the row tooltip has the full detail or the account note."""
+    lua, ns = merged_rt(label)
+    check(not errors(ns), label, "last upload: UI errors", errors(ns))
+    for i in range(1, 9):
+        last = text(body(ns, "r%dLast" % i))
+        check(TIME_OR_DASH.match(last or "") and "account" not in last.lower() and "WoW" not in last, label, "last upload is a time or dash", i, last)
+    for i in (6, 7, 8):
+        check(text(body(ns, "r%dLast" % i)) == "-", label, "feed-only: dash (no upload time in the feed)", i)
+        lua.globals().E2E_ENTER(body(ns, "r%dTip" % i))
+        ls = tip_lines(lua)
+        check(len(ls) >= 3 and "another WoW account" in ls[1] and "uploads come from that account" in ls[1], label, "feed-only tooltip", i, ls)
+        check(any(l.startswith("Last upload:") for l in ls), label, "feed-only tooltip says there is no upload time", ls)
+    # the hover covers the name and the last-upload cell, and stops before the action column
+    tip_r, name_r, last_r = rect(lua, body(ns, "r6Tip")), rect(lua, body(ns, "r6Name")), rect(lua, body(ns, "r6Last"))
+    check(tip_r[0] <= name_r[0] and tip_r[0] + tip_r[2] >= last_r[0] + 20, label, "row tooltip spans name to last upload", tip_r, name_r, last_r)
+    note = body(ns, "r2Note")
+    check(tip_r[0] + tip_r[2] <= rect(lua, note)[0] + rect(lua, note)[2] - 60, label, "row tooltip leaves the action column", tip_r, rect(lua, note))
+    # this account's rows: every row has the full last-upload detail in its tooltip
+    for i in range(1, 6):
+        lua.globals().E2E_ENTER(body(ns, "r%dTip" % i))
+        ls = tip_lines(lua)
+        check(any(l.startswith("Last upload:") for l in ls), label, "local row tooltip has the last upload", i, ls)
+    # an upload of this character: the cell is short, the tooltip has the date, time and state
+    outbox = {"gbank:1": {"type": "gbank", "s": "!BF:gbank:v1:x", "t": F.T0 - 1500, "id": "d" * 32, "state": "Accepted", "guid": F.ME}}
+    lua, ns = F._runtime(label, outbox=outbox, feed_secs=F.feed(F.T0 - 540, F.T0 - 600))
+    F._show(lua, ns, "chars", tab="list")
+    last = body(ns, "r1Last")
+    check(text(last).startswith("Guild bank, ") and TIME_OR_DASH.match(text(last)), label, "local last upload", text(last))
+    check(last.GetStringWidth(last) <= rect(lua, last)[2] + EPS, label, "last upload fits its column", last.GetStringWidth(last), rect(lua, last))
+    lua.globals().E2E_ENTER(body(ns, "r1Tip"))
+    ls = tip_lines(lua)
+    day = ev(lua, "function(ns, t) return ns.ui.K.dateShort(t) end", ns, F.T0 - 1500)
+    check(any(l.startswith("Last upload: Guild bank, %s, " % day) and " · " in l for l in ls), label, "local tooltip detail: date, time, state", ls)
+
+
+def t_characters_link_actions(label):
+    """PR 32 item 5: no Relink on a correctly linked current character's row; Link... only when it is not linked; relink on
+    the Link tab as a quiet text action."""
+    lua, ns = F.build(label, "b1")
+    check(text(body(ns, "r1Name")) == "Testchar" and not shown(body(ns, "r1Act")), label, "linked current character: no row action")
+    check(all(text(b.label) != "Relink..." for _, b in all_buttons(lua, ns)), label, "no Relink... button on the list")
+    lua.globals().E2E_ENTER(body(ns, "r1Tip"))
+    check(any("Link this character" in l for l in tip_lines(lua)), label, "linked row tooltip points to the Link tab", tip_lines(lua))
+    # not linked: a prominent Link... (pri)
+    lua, ns = F._unlinked(label)
+    F._show(lua, ns, "chars", tab="list")
+    i = [i for i in range(1, 6) if text(body(ns, "r%dName" % i)) == "Testchar"][0]
+    act = body(ns, "r%dAct" % i)
+    check(shown(act) and text(act.label) == "Link..." and act.styleOpts.variant == "pri", label, "unlinked current character: Link... (pri)")
+    click(act)
+    check(ns.ui.pst.chars.tab == "link", label, "Link... opens the Link tab")
+    # pending: neither
+    outbox = {"link:" + F.ME: {"type": "link", "s": "!BF:link:v2:x", "t": F.T0 - 60, "id": "f" * 32, "state": "Pending", "guid": F.ME}}
+    lua, ns = F._runtime(label, outbox=outbox, chars={})
+    F._show(lua, ns, "chars", tab="list")
+    i = [i for i in range(1, 6) if text(body(ns, "r%dName" % i)) == "Testchar"][0]
+    check(text(body(ns, "r%dState" % i).label) != "Link pending" or not shown(body(ns, "r%dAct" % i)), label, "pending: no row action")
+    # the Link tab, already linked: a quiet Relink control that opens the paste step
+    lua, ns = F.build(label, "b4")
+    rl = body(ns, "relink")
+    check(shown(rl) and rl.styleOpts.variant == "plain" and text(rl.label).startswith("Relink"), label, "Link tab: quiet Relink", text(rl.label) if rl else None)
+    check(fs_col(rl.label) != kcol(lua, ns, "ink3"), label, "Link tab Relink readable", fs_col(rl.label))
+    click(rl)
+    check(ns.ui.pst.chars.view == "paste" and shown(body(ns, "code")), label, "Relink opens the paste step", ns.ui.pst.chars.view)
+
+
+def t_site_data_time(label):
+    """PR 32 item 4: the Site data tile shows one time from one source."""
+    # the uploader runs on this PC (Feed.lua written 10 min before login): when it received the data
+    lua, ns = F._home(label)
+    F._show(lua, ns, "sync", tab="status")
+    x = text(body(ns, "tile3X"))
+    want = "Received " + ev(lua, "function(ns) return ns.ui.K.when(ns.feed.fetched()) end", ns) + "."
+    check(x == want, label, "site data: received time with the uploader here", x, want)
+    check("Built" not in x and "received" not in x, label, "site data: no mixed times", x)
+    # f1: Feed.lua is 3 h old and the data came by relay: the newest section time, not the old file's
+    lua, ns = F.build(label, "f1")
+    x = text(body(ns, "tile3X"))
+    want = "Updated " + ev(lua, "function(ns) return ns.ui.K.when(ns.feed.lastUpdate()) end", ns) + "."
+    check(x == want, label, "site data: updated time when the uploader isn't here", x, want)
+    check("Received" not in x and "Built" not in x, label, "site data: one time only", x)
+    # no Feed.lua time at all: the newest section time
+    ev(lua, "function(ns) ns.feed.file = nil ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.feed.fetched() end", ns) is None, label, "site data: Feed.lua time gone")
+    check(text(body(ns, "tile3X")) == want, label, "site data: updated time without Feed.lua", text(body(ns, "tile3X")), want)
+
+def t_contrast_tokens(label):
+    """PR 32 item 7: body, secondary and muted text clear WCAG AA on the window background; dividers are visible."""
+    lua, ns = F.build(label, "a")
+    bg = kcol(lua, ns, "bg")
+    ratios = {k: contrast(kcol(lua, ns, k), bg) for k in ("ink", "ink2", "ink3", "line", "edge2", "inputEdge", "btnEdge")}
+    check(ratios["ink"] >= 15 and ratios["ink2"] >= 9 and ratios["ink3"] >= 6, label, "text tokens clear AA with margin", ratios)
+    check(ratios["ink"] > ratios["ink2"] > ratios["ink3"], label, "text tokens keep their order", ratios)
+    check(ratios["line"] >= 1.7 and ratios["edge2"] >= 2 and ratios["inputEdge"] >= 2.3, label, "dividers and edges raised", ratios)
+    check(ratios["btnEdge"] > ratios["ink3"], label, "enabled button edge brighter than muted text", ratios)
+
+
 TESTS = [t_fixtures,t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
-         t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status]
+         t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
+         t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens]
 
 
 def main():

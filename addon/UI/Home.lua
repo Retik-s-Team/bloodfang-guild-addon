@@ -226,8 +226,7 @@ local function drawSiteUrl(o, st, ow, oh)
   o:text("getTitle", "Get the uploader", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
   local x = o:button("getClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
     tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  x.label:SetFontObject(K.font(14))
-  x.label:SetTextColor(K.col("ink3"))
+  K.styleText(x.label, 14, false, "white")
   o:hline("getTL", x0, y0 + 48, w)
   local cap = o:text("getCap", "Copy this address into your browser:",
     ix, y0 + 62, { size = 12, color = "ink2", w = iw, wrap = true, spacing = 2 })
