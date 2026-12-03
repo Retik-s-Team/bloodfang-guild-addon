@@ -27,6 +27,11 @@ R13 `loot` v2: markReady makes a v2 string with decision, reason, rank, copy, ti
 R14 the relay keeps `loot` v1 and v2 strings and refuses other versions.
 R15 Review & send: only the rows that still need a decision, and every override with its reason.
 R16 Settings: Banker and Enchanter are kept in the account's saved variables (pickers from the guild roster).
+R17 skipping the order by hand is an override: on an ordinary item without a decision, ms-roll, os-roll, bank and
+    disenchant while a present listed raider hasn't passed, and rank-roll for a raider outside the best remaining rank,
+    are refused without a reason ("locked") and with a bad one ("reason"); a 3-200 character reason (or the reason an
+    "Override and start" MS / OS round already gave) records it with the reason, which goes out in loot v2; once
+    everyone listed passed, MS / OS needs none.
 """
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -261,7 +266,8 @@ def r8_priority(label):
     check(L(rec(ns, k, "rank-roll", "Testtotem", None)) == {"ok": False, "err": "no-priority"}, label, "R8 empty list: refused")
     check(L(rec(ns, k, "override", "Teststorm", "Officer decision.")) == {"ok": False, "err": "no-priority"}, label, "R8 override to no priority refused")
     check(L(rec(ns, k, "rank-roll", "Teststorm", None)) == {"ok": False, "err": "no-priority"}, label, "R8 rank-roll for someone without a list")
-    check(L(rec(ns, k, "ms-roll", "Teststorm", None)) == {"ok": True}, label, "R8 MS / OS for no priority")
+    # (rank 1 hasn't passed yet, so MS before then is an override with a reason: R17)
+    check(L(rec(ns, k, "ms-roll", "Teststorm", "Rank 1 raiders said they don't need it.")) == {"ok": True}, label, "R8 MS / OS for no priority")
     # outcome override: reason required; to a character without priority it is recorded as MS / OS
     ov = lua.eval("function(ns, k, d, r, kind) local ok, err = ns.ml.override(k, d, r, kind) return { ok = ok == true, err = err } end")
     check(L(ov(ns, k, "Testwin", "no")) == {"ok": False, "err": "reason"}, label, "R8 override needs a reason")
@@ -285,8 +291,8 @@ def r9_bank(label):
     given = L(lua.globals().E2E_GIVEN)
     check(res == [True, "given"] and (r["decision"], r["wname"], r["method"], r.get("byHand")) == ("bank", "Testtide", "BANK", None), label, "R9 bank to the banker", res, r)
     check(len(given) == 1, label, "R9 given in game", given)
-    # Disenchant: the enchanter (Testfrost, in the raid)
-    res = list(ev(lua, "function(ns, k) return ns.ml.disenchant(k) end", ns, ks[F.STAFF]))
+    # Disenchant: the enchanter (Testfrost, in the raid); Testspark (rank 1) hasn't passed, so it takes a reason (R17)
+    res = list(ev(lua, "function(ns, k) return ns.ml.disenchant(k, 'Testspark asked for it to be disenchanted.') end", ns, ks[F.STAFF]))
     r = row(lua, ns, ks[F.STAFF])
     check(res == [True, "given"] and (r["decision"], r["wname"], r["method"]) == ("disenchant", "Testfrost", "DE"), label, "R9 disenchant", res, r)
     # banker not in the raid, enchanter empty: recorded, given by hand
@@ -294,7 +300,7 @@ def r9_bank(label):
     res = list(ev(lua, "function(ns, k) return ns.ml.bank(k) end", ns, ks[F.BINDINGS]))
     r = row(lua, ns, ks[F.BINDINGS])
     check(res == [True, "by-hand"] and r["decision"] == "bank" and r["byHand"] is True and len(L(lua.globals().E2E_GIVEN)) == 0, label, "R9 banker absent", res, r)
-    res = list(ev(lua, "function(ns, k) return ns.ml.disenchant(k) end", ns, ks[F.CAPE]))
+    res = list(ev(lua, "function(ns, k) return ns.ml.disenchant(k, 'Nobody listed needs it any more.') end", ns, ks[F.CAPE]))
     r = row(lua, ns, ks[F.CAPE])
     check(res == [True, "by-hand"] and r["decision"] == "disenchant" and r.get("wname") is None and r["byHand"] is True, label, "R9 no enchanter", res, r)
     st = ev(lua, "function(ns) return ns.loot.status(ns.loot.row(ns.loot.current().rows[1].k)) end", ns)
@@ -465,8 +471,95 @@ def r16_settings(label):
     check(gm == [("Testaxe", True, "WARRIOR"), ("Testfrost", False, "MAGE"), ("Testtide", True, "SHAMAN")], label, "R16 guild members", gm)
 
 
+# ---------------------------------------------------------------- R17
+def r17_skip_order(label):
+    rec = "function(ns, k, d, n, r) local ok, err = ns.ml.record(k, { decision = d, name = n, reason = r }) return { ok = ok == true, err = err } end"
+    tochar = "function(ns, k, d, r) local ok, err = ns.ml[d](k, r) return { ok = ok == true, err = (not ok) and err or nil } end"
+    boe = "function(ns, id) for _, it in ipairs(ns.ml.wishlists().items) do if it.id == id then it.boe = true end end end"
+    LOCKED, BAD, OK = {"ok": False, "err": "locked"}, {"ok": False, "err": "reason"}, {"ok": True}
+    why = "  Rank 1 raiders are away from keyboard, officer call.  "
+
+    # MS / OS, Bank and Disenchant while rank 1 (Testaxe, Testblade, Testwin) hasn't passed
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, boe, ns, F.CAPE)                     # the cape counts as bind on equip here, so Bank isn't refused for that
+    check(ev(lua, "function(ns, k) return ns.ml.state(k).msosLocked end", ns, k) is True, label, "R17 locked")
+    check(L(ev(lua, "function(ns, k) local ok, err = ns.ml.check(k, 'ms-roll', 'Teststorm') return { ok = ok == true, err = err } end", ns, k)) == LOCKED,
+          label, "R17 ml.check refuses MS while locked")
+    for d in ("ms-roll", "os-roll", "bank", "disenchant"):
+        name = None if d in ("bank", "disenchant") else "Teststorm"
+        check(L(ev(lua, rec, ns, k, d, name, None)) == LOCKED, label, "R17 refused without a reason", d)
+        check(L(ev(lua, rec, ns, k, d, name, "")) == LOCKED, label, "R17 refused with an empty reason", d)
+        check(L(ev(lua, rec, ns, k, d, name, "ab")) == BAD, label, "R17 refused with a 2-character reason", d)
+    for d in ("bank", "disenchant"):
+        check(L(ev(lua, tochar, ns, k, d, None)) == LOCKED, label, "R17 ml.%s refused without a reason" % d)
+        check(L(ev(lua, tochar, ns, k, d, "ab")) == BAD, label, "R17 ml.%s refused with a 2-character reason" % d)
+    check(row(lua, ns, k).get("decision") is None, label, "R17 nothing recorded", row(lua, ns, k))
+    check(L(ev(lua, rec, ns, k, "ms-roll", "Teststorm", why)) == OK, label, "R17 MS with a reason")
+    r = row(lua, ns, k)
+    check((r["decision"], r["wname"], r["method"], r["reason"]) == ("ms-roll", "Teststorm", "MS", why.strip()), label, "R17 reason on the row", r)
+    p = L(ev(lua, "function(ns) return ns.loot.payload(ns.loot.current()) end", ns))
+    e = [x for x in p["items"] if x["item"] == F.CAPE][0]
+    check(e["decision"] == "ms-roll" and e["reason"] == why.strip(), label, "R17 reason in the loot v2 entry", e)
+    # Bank (record path) and Disenchant (ml.disenchant) with a reason
+    lua, ns, ks = rt(label)
+    ev(lua, boe, ns, F.CAPE)
+    check(L(ev(lua, rec, ns, ks[F.CAPE], "bank", None, why)) == OK, label, "R17 Bank with a reason")
+    r = row(lua, ns, ks[F.CAPE])
+    check((r["decision"], r["wname"], r["reason"]) == ("bank", "Testtide", why.strip()), label, "R17 Bank reason kept", r)
+    check(L(ev(lua, tochar, ns, ks[F.STAFF], "disenchant", None)) == LOCKED, label, "R17 Disenchant while Testspark (rank 1) hasn't passed")
+    check(L(ev(lua, tochar, ns, ks[F.STAFF], "disenchant", "Testspark asked for it to be disenchanted.")) == OK, label, "R17 Disenchant with a reason")
+    r = row(lua, ns, ks[F.STAFF])
+    check((r["decision"], r["wname"], r["reason"]) == ("disenchant", "Testfrost", "Testspark asked for it to be disenchanted."), label, "R17 Disenchant reason kept", r)
+    p = L(ev(lua, "function(ns) return ns.loot.payload(ns.loot.current()) end", ns))
+    by = {x["item"]: x for x in p["items"]}
+    check(by[F.CAPE].get("reason") == why.strip() and by[F.STAFF].get("reason") == "Testspark asked for it to be disenchanted.", label, "R17 reasons in loot v2", by)
+
+    # rank-roll for a rank 2 raider while rank 1 hasn't passed
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    check(L(ev(lua, rec, ns, k, "rank-roll", "Testcurse", None)) == LOCKED, label, "R17 rank 2 before rank 1 refused")
+    check(L(ev(lua, rec, ns, k, "rank-roll", "Testcurse", "ab")) == BAD, label, "R17 rank 2 with a 2-character reason refused")
+    check(row(lua, ns, k).get("decision") is None, label, "R17 rank-roll not recorded")
+    check(L(ev(lua, rec, ns, k, "rank-roll", "Testcurse", "Rank 1 raiders all said they don't need it.")) == OK, label, "R17 rank 2 with a reason")
+    r = row(lua, ns, k)
+    check((r["decision"], r["wname"], r["rank"], r["reason"]) == ("rank-roll", "Testcurse", 2, "Rank 1 raiders all said they don't need it."),
+          label, "R17 rank-roll override kept with its reason", r)
+    # the best rank needs no reason
+    lua, ns, ks = rt(label)
+    check(L(ev(lua, rec, ns, ks[F.CAPE], "rank-roll", "Testaxe", None)) == OK, label, "R17 rank 1 without a reason")
+    check(row(lua, ns, ks[F.CAPE]).get("reason") is None, label, "R17 no reason stored for rank 1")
+    # rank 1 passed (no answer): rank 2 is the best remaining rank, no reason needed
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    lua.globals().E2E_ADVANCE(61)
+    check(L(ev(lua, rec, ns, k, "rank-roll", "Testfrost", None)) == OK, label, "R17 rank 2 after rank 1 passed")
+    check(row(lua, ns, k).get("reason") is None, label, "R17 no reason for rank 2 after rank 1 passed")
+
+    # everyone listed passed: MS without a reason
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    for _ in range(3):
+        lua.globals().E2E_ADVANCE(61)
+    check(ev(lua, "function(ns, k) return ns.ml.state(k).msosLocked end", ns, k) is False, label, "R17 everyone passed")
+    check(L(ev(lua, rec, ns, k, "ms-roll", "Teststorm", None)) == OK, label, "R17 MS without a reason after everyone passed")
+    check(row(lua, ns, k).get("reason") is None, label, "R17 no reason stored")
+
+    # an "Override and start" MS / OS round gave the reason: nobody rolled, Disenchant takes that reason
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    early = "Rank 1 raiders left for the night."
+    check(ev(lua, "function(ns, k, r) return ns.ml.msosStart(k, r) end", ns, k, early) is True, label, "R17 MS / OS started early")
+    lua.globals().E2E_ADVANCE(61)
+    check(L(ev(lua, tochar, ns, k, "disenchant", None)) == OK, label, "R17 Disenchant after the early round, its reason counts")
+    check(row(lua, ns, k).get("reason") == early, label, "R17 the early reason kept", row(lua, ns, k))
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
-         r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings]
+         r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
+         r17_skip_order]
 
 
 def main():
