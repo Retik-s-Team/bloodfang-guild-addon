@@ -30,4 +30,5 @@ UI\Raids.lua
 UI\Loot.lua
 UI\SyncPage.lua
 UI\Settings.lua
+UI\Minimap.lua
 UI\Popup.lua

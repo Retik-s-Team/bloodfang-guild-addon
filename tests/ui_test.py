@@ -1259,10 +1259,196 @@ def t_ml_settings(label):
     check(not errors(ns), label, "settings-loot errors", errors(ns))
 
 
-TESTS = [t_fixtures, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
+# ---------------------------------------------------------------- minimap button (UI/Minimap.lua)
+MINIMAP = r'''
+Minimap = CreateFrame("Minimap", "Minimap", UIParent)
+Minimap:SetSize(140, 140)
+Minimap:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -17, -22)
+'''
+
+
+def mm_runtime(label, settings=None, minimap=True, before=""):
+    """A logged-in runtime with a client minimap (unless minimap=False) and the given saved settings (Lua source)."""
+    db = "{ chars = { [E2E_GUID] = { secret = '%s' } }, outbox = {}, settings = %s }" % (harness.SECRET, settings or "{}")
+    lua, ns = harness.new(label, db=db, strict=True)
+    if minimap:
+        lua.execute(MINIMAP)
+    if before:
+        lua.execute(before)
+    harness.login(lua)
+    return lua, ns
+
+
+def mm_button(ns):
+    return ns.ui.minimap.button
+
+
+def mm_offset(lua, b):
+    """The button's centre from the minimap's centre, in the minimap's units."""
+    return tuple(lua.eval("function(b) local bx, by = b:GetCenter() local mx, my = Minimap:GetCenter() return bx - mx, by - my end")(b))
+
+
+def mm_drag_to(lua, b, deg, dist=90):
+    """Drags the button with the cursor `dist` minimap units from the minimap's centre at `deg` degrees."""
+    lua.eval('''function(b, deg, dist)
+      local mx, my = Minimap:GetCenter()
+      local e = Minimap:GetEffectiveScale()
+      local a = math.rad(deg)
+      local W = E2E_WOWUI
+      W.fire(b, "OnDragStart", "LeftButton")
+      GetCursorPosition = function() return (mx + math.cos(a) * dist) * e, (my + math.sin(a) * dist) * e end
+      W.fire(b, "OnUpdate", 0.02)
+      W.fire(b, "OnDragStop")
+    end''')(b, deg, dist)
+
+
+def t_minimap_button(label):
+    """The button: 31x31 on the minimap, the client's round border and highlight, the addon's own icon, 215 degrees by
+    default, on the circle (minimap radius + 5) for the saved angle."""
+    import math
+    lua, ns = mm_runtime(label)
+    b = mm_button(ns)
+    g = lua.globals()
+    check(b is not None and shown(b), label, "minimap button created and shown")
+    check(b.GetObjectType(b) == "Button" and ev(lua, "function(b) return b:GetParent() == Minimap end", b), label, "a Button parented to Minimap")
+    check(b.GetName(b) == harness.ADDON + "MinimapButton", label, "named from the addon folder", b.GetName(b))
+    check(abs(b.GetWidth(b) - 31) < 1e-9 and abs(b.GetHeight(b) - 31) < 1e-9, label, "31x31")
+    check(b.border.GetTexture(b.border) == "Interface\\Minimap\\MiniMap-TrackingBorder", label, "tracking border")
+    check(ev(lua, "function(b) return (b.border:GetDrawLayer()) end", b) == "OVERLAY", label, "border on OVERLAY")
+    hl = b.GetHighlightTexture(b)
+    check(hl is not None and hl.GetTexture(hl) == "Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", label, "highlight")
+    check(b.icon.GetTexture(b.icon) == "Interface\\AddOns\\%s\\Icon" % harness.ADDON, label, "addon icon", b.icon.GetTexture(b.icon))
+    check(ns.db().settings.minimap.angle == 215, label, "default angle 215 saved", ns.db().settings.minimap.angle)
+    r = 140 / 2 + 5
+    dx, dy = mm_offset(lua, b)
+    want = (math.cos(math.radians(215)) * r, math.sin(math.radians(215)) * r)
+    check(abs(dx - want[0]) < 1e-6 and abs(dy - want[1]) < 1e-6, label, "placed at 215 degrees", dx, dy, want)
+    for deg in (0, 90, 180, 300):
+        ns.db().settings.minimap.angle = deg
+        ns.ui.minimap.place()
+        dx, dy = mm_offset(lua, b)
+        check(abs(dx - math.cos(math.radians(deg)) * r) < 1e-6 and abs(dy - math.sin(math.radians(deg)) * r) < 1e-6, label,
+              "position from angle", deg, dx, dy)
+    check(not errors(ns), label, "minimap errors", errors(ns))
+    # restored at login from the saved angle; a build without the toc icon line uses the window's client icon
+    lua, ns = mm_runtime(label, settings="{ minimap = { angle = 30 } }",
+                         before="GetAddOnMetadata = function(_, k) if k == 'IconTexture' then return nil end return '0.1.0' end")
+    b = mm_button(ns)
+    dx, dy = mm_offset(lua, b)
+    check(abs(dx - math.cos(math.radians(30)) * r) < 1e-6 and abs(dy - math.sin(math.radians(30)) * r) < 1e-6, label, "saved angle restored", dx, dy)
+    check(b.icon.GetTexture(b.icon) == ns.ui.K.brandIcon(), label, "icon fallback without IconTexture", b.icon.GetTexture(b.icon))
+    # square minimap: on the square's edge
+    lua, ns = mm_runtime(label, settings="{ minimap = { angle = 0 } }", before="GetMinimapShape = function() return 'SQUARE' end")
+    b = mm_button(ns)
+    dx, dy = mm_offset(lua, b)
+    check(abs(dx - r) < 1e-6 and abs(dy) < 1e-6, label, "square: 0 degrees on the right edge", dx, dy)
+    ns.db().settings.minimap.angle = 45
+    ns.ui.minimap.place()
+    dx, dy = mm_offset(lua, b)
+    d = math.sqrt(2 * r * r) - 10
+    check(abs(dx - math.cos(math.radians(45)) * d) < 1e-6 and abs(dy - dx) < 1e-6 and dx > math.cos(math.radians(45)) * r, label,
+          "square: 45 degrees towards the corner", dx, dy)
+
+
+def t_minimap_drag(label):
+    """Dragging moves the button round the edge and saves the cursor's angle, at any UI and minimap scale."""
+    import math
+    lua, ns = mm_runtime(label)
+    b = mm_button(ns)
+    r = 140 / 2 + 5
+    for ui, mms, deg in ((1.0, 1.0, 30), (0.8, 1.25, 120), (1.15, 0.9, 250)):
+        lua.globals().E2E_SET_UISCALE(ui)
+        g = lua.globals()
+        g.Minimap.SetScale(g.Minimap, mms)
+        mm_drag_to(lua, b, deg)
+        a = ns.db().settings.minimap.angle
+        check(abs(a - deg) < 0.051, label, "drag saves the angle", ui, mms, deg, a)
+        dx, dy = mm_offset(lua, b)
+        check(abs(dx - math.cos(math.radians(a)) * r) < 1e-6 and abs(dy - math.sin(math.radians(a)) * r) < 1e-6, label,
+              "drag places the button on the edge", deg, dx, dy)
+    check(b.GetScript(b, "OnUpdate") is None, label, "no OnUpdate after the drag")
+    # without GetCursorPosition (or the minimap's centre) a drag keeps the angle and doesn't raise
+    before = ns.db().settings.minimap.angle
+    lua.eval("function(b) GetCursorPosition = nil local W = E2E_WOWUI W.fire(b, 'OnDragStart', 'LeftButton') W.fire(b, 'OnUpdate', 0.02) W.fire(b, 'OnDragStop') end")(b)
+    check(ns.db().settings.minimap.angle == before, label, "no cursor API: angle kept")
+    check(not errors(ns), label, "minimap drag errors", errors(ns))
+    # the saved angle survives the next load (Core keeps settings.minimap)
+    lua2, ns2 = mm_runtime(label, settings="{ minimap = { angle = %r } }" % before)
+    check(ns2.db().settings.minimap.angle == before, label, "angle kept on load", ns2.db().settings.minimap.angle)
+
+
+def t_minimap_clicks(label):
+    """Left-click opens and closes the window; right-click opens Settings > General; the tooltip names the actions."""
+    lua, ns = mm_runtime(label)
+    b = mm_button(ns)
+    g = lua.globals()
+    check(not ns.ui.shown(), label, "window closed at login")
+    g.E2E_CLICK(b, "LeftButton")
+    check(ns.ui.shown(), label, "left-click opens the window")
+    g.E2E_CLICK(b, "LeftButton")
+    check(not ns.ui.shown(), label, "left-click closes the window")
+    g.E2E_CLICK(b, "RightButton")
+    check(ns.ui.shown() and ns.ui.current == "set" and ns.ui.pst.set.tab == "general", label, "right-click opens Settings > General",
+          ns.ui.current)
+    ns.ui.show("raids")
+    g.E2E_CLICK(b, "RightButton")
+    check(ns.ui.shown() and ns.ui.current == "set", label, "right-click from another page", ns.ui.current)
+    tip = g.GameTooltip
+    g.E2E_ENTER(b)
+    lines = [text(tip.GetLine(tip, i)) for i in range(1, tip.NumLines(tip) + 1)]
+    check(tip.IsVisible(tip) and ev(lua, "function(b) return GameTooltip:IsOwned(b) end", b), label, "tooltip on hover")
+    check(lines == ["Guild Addon", "Left-click: open window", "Right-click: settings", "Drag: move"], label, "tooltip lines", lines)
+    g.E2E_LEAVE(b)
+    check(not tip.IsVisible(tip), label, "tooltip hidden on leave")
+    check(not errors(ns), label, "minimap click errors", errors(ns))
+
+
+def t_minimap_setting(label):
+    """Settings > General > Show minimap button: on by default, hides and shows the button at once, kept on the next load."""
+    lua, ns = mm_runtime(label)
+    b = mm_button(ns)
+    ns.ui.show("set", lua.table_from({"tab": "general"}))
+    tg = body(ns, "mmToggle")
+    check(tg is not None and tg.on is True, label, "minimap toggle on by default")
+    check(text(body(ns, "mmL")) == "Show minimap button", label, "row label", text(body(ns, "mmL")))
+    click(tg)
+    check(ns.db().settings.minimap.hide is True and not shown(b), label, "toggle hides the button at once")
+    check(body(ns, "mmToggle").on is False, label, "toggle drawn off")
+    # kept on the next load: no button at login, and the angle stays
+    lua2, ns2 = mm_runtime(label, settings="{ minimap = { angle = 100, hide = true } }")
+    check(mm_button(ns2) is None or not shown(mm_button(ns2)), label, "hidden after reload")
+    ns2.ui.show("set", lua2.table_from({"tab": "general"}))
+    check(body(ns2, "mmToggle").on is False, label, "toggle off after reload")
+    click(body(ns2, "mmToggle"))
+    b2 = mm_button(ns2)
+    check(b2 is not None and shown(b2) and ns2.db().settings.minimap.hide is False, label, "toggle shows the button again")
+    import math
+    dx, dy = mm_offset(lua2, b2)
+    check(abs(dx - math.cos(math.radians(100)) * 75) < 1e-6 and abs(dy - math.sin(math.radians(100)) * 75) < 1e-6, label,
+          "shown at the saved angle", dx, dy)
+    check(not errors(ns) and not errors(ns2), label, "minimap setting errors", errors(ns), errors(ns2))
+
+
+def t_minimap_guards(label):
+    """No client minimap (or no tooltip): no button, no error; the setting still saves."""
+    lua, ns = mm_runtime(label, minimap=False)
+    check(ns.ui.minimap.button is None, label, "no minimap: no button")
+    check(not errors(ns), label, "no minimap: no errors", errors(ns))
+    ns.ui.show("set", lua.table_from({"tab": "general"}))
+    click(body(ns, "mmToggle"))
+    check(ns.db().settings.minimap.hide is True and ns.ui.minimap.button is None, label, "no minimap: setting saved")
+    lua, ns = mm_runtime(label, before="GameTooltip = nil")
+    b = mm_button(ns)
+    lua.globals().E2E_ENTER(b)
+    lua.globals().E2E_LEAVE(b)
+    check(not errors(ns), label, "no tooltip: no errors", errors(ns))
+
+
+TESTS = [t_fixtures,t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings]
+         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
+         t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards]
 
 
 def main():

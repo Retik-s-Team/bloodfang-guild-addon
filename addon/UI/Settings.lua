@@ -1,8 +1,9 @@
 -- Settings (mockup settings-loot for the Loot tab; General in the same style): General has location sharing (existing
--- settings.location); Loot has the loot toast (Q9) and, for the master looter, the Banker and Enchanter picked from guild
--- members (rules section 10). All of it is saved for the WoW account. The roll convention is fixed (/roll 100 main spec,
--- /roll 99 off spec), the roll window is the game's own Need/Greed roll time (MasterLoot.lua), and the window's scale
--- comes from its resize grip (Window.lua): none of them is a setting.
+-- settings.location) and the minimap button (settings.minimap, UI/Minimap.lua); Loot has the loot toast (Q9) and, for the
+-- master looter, the Banker and Enchanter picked from guild members (rules section 10). All of it is saved for the WoW
+-- account. The roll convention is fixed (/roll 100 main spec, /roll 99 off spec), the roll window is the game's own
+-- Need/Greed roll time (MasterLoot.lua), and the window's scale comes from its resize grip (Window.lua): none of them is
+-- a setting.
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -28,8 +29,14 @@ local function drawGeneral(c, st, bw)
   local s = K.settings()
   local y = c:sec("privSec", 0, 0, bw, "Privacy")
   c:hline("privTop", 0, y, bw)
-  row(c, "loc", y + 1, bw, "Share my location with guildmates", "Your zone, for the guild's " .. (ns.cmd or "") .. " where list. It stays in game; off in instances.", function(xr, ry, h)
+  y = row(c, "loc", y + 1, bw, "Share my location with guildmates", "Your zone, for the guild's " .. (ns.cmd or "") .. " where list. It stays in game; off in instances.", function(xr, ry, h)
     c:toggle("locToggle", xr, ry, s.location ~= false, function() s.location = not (s.location ~= false) UI.redraw() end, { right = true, mid = h })
+  end)
+  y = c:sec("uiSec", 0, y + 18, bw, "Interface")
+  c:hline("uiTop", 0, y, bw)
+  local mmOn = not (type(s.minimap) == "table" and s.minimap.hide == true)
+  row(c, "mm", y + 1, bw, "Show minimap button", "Left-click opens the window, right-click opens Settings. Drag it around the minimap.", function(xr, ry, h)
+    c:toggle("mmToggle", xr, ry, mmOn, function() UI.minimap.setShown(not mmOn) UI.redraw() end, { right = true, mid = h })
   end)
 end
 
