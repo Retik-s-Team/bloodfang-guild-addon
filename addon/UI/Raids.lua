@@ -29,6 +29,7 @@ function page.head(st)
     if count then parts[#parts + 1] = count .. (r.mode == "static" and " on roster" or " signed up") end
     return (r.instance or "Raid") .. " · " .. (r.name or ""), table.concat(parts, " · ")
   end
+  if st.tab == "past" then return "Raids & Signups", "Raids that have ended" end
   return "Raids & Signups", "Sign up, check who's going, see the roster"
 end
 local FRESH = { fresh = { "ok", "Fresh", true }, aging = { "warn", "Aging" }, stale = { "bad", "Stale" } }
@@ -37,8 +38,18 @@ function page.right(c, x, y, st)
     local status = K.signupStatus(st.group)
     local r = raidOf(st.group)
     local label = (status == "signed" or status == "pending") and "Edit my signup" or "Sign up"
-    local _, w = c:button("rEdit", x, y, label, { variant = "pri", sm = true, right = true, mid = 26,
-      disabled = not K.canSignUp() or (r and r.mode == "static" and status == "none"), onClick = function() UI.openSignup(st.group) end })
+    local w
+    if K.isStatic(r) and status ~= "pending" and status ~= "bench" then
+      -- officers set a static roster: no Sign up (nor Edit), the muted label or On roster instead
+      local _, lw = K.staticLabel(c, "rStatic", x, y, status, { right = true, mid = 26 })
+      w = lw
+    elseif K.isStatic(r) and status == "bench" then
+      local _, cw = c:chip("rBench", x, y, "mute", "On Bench", { right = true, mid = 26 })
+      w = cw
+    else
+      _, w = c:button("rEdit", x, y, label, { variant = "pri", sm = true, right = true, mid = 26,
+        disabled = not K.canSignUp(), onClick = function() UI.openSignup(st.group) end })
+    end
     c:button("rBack", x - w - 8, y, "Back to raids", { variant = "ghost", sm = true, right = true, mid = 26,
       onClick = function() st.view, st.tab, st.group = nil, "raids", nil UI.redraw() end })
     return
@@ -59,9 +70,10 @@ function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
 -- ---------------------------------------------------------------- c1: cards and table
 local function roleCounts(c, key, xr, y, counts)
   local x = xr
-  for i = 4, 1, -1 do
-    local role = ns.ROLE_ORDER and ns.ROLE_ORDER[i] or ({ "TANK", "HEALER", "MELEE", "RANGED" })[i]
-    local fs = c:text(key .. role, tostring((counts and counts[role]) or 0), x, y, { size = 12, narrow = true, color = "ink3", right = true })
+  local roles = K.COUNT_ROLES
+  for i = #roles, 1, -1 do
+    local role = roles[i]
+    local fs = c:text(key .. role, tostring(K.roleCount(counts, role)), x, y, { size = 12, narrow = true, color = "ink3", right = true })
     x = x - math.ceil(fs:GetStringWidth()) - 3
     c:roleIcon(key .. role .. "I", x - 13, y, 13, role)
     x = x - 13 - 5
@@ -69,38 +81,71 @@ local function roleCounts(c, key, xr, y, counts)
   return x
 end
 
+-- The card's subtitle stays on one line: the longest form that fits its width ("Raid 1 · 40 players · Open signups",
+-- then shorter ones down to "40 · Static").
+local function cardSub(c, key, r, x, y, w)
+  local name, size, short = r.name or "", tostring(r.size or "?"), r.mode == "static" and "Static" or "Open"
+  local forms = { ("%s · %s players · %s"):format(name, size, modeText(r)), ("%s · %s players · %s"):format(name, size, short),
+    ("%s · %s · %s"):format(name, size, short), ("%s players · %s"):format(size, short), ("%s · %s"):format(size, short) }
+  local fs
+  for i, f in ipairs(forms) do
+    fs = c:text(key, f, x, y, { size = 11.5, color = "ink3", w = w })
+    fs:SetWidth(0)
+    local fits = math.ceil(fs:GetStringWidth()) <= w
+    fs:SetWidth(w)
+    if fits then break end
+  end
+  return fs
+end
+
 local function card(c, key, x, y, w, u, h)
   local r = u.raid
   c:icon(key .. "Icon", x + 12, y + 10, 34, K.instanceIcon(r.instance))
   c:text(key .. "Name", r.instance or r.name or "?", x + 56, y + 10, { size = 14, color = "gold", w = w - 56 - 10 })
-  local sub = c:text(key .. "Sub", ("%s · %s players · %s"):format(r.name or "", tostring(r.size or "?"), modeText(r)), x + 56, y + 30,
-    { size = 11.5, color = "ink3", w = w - 56 - 12, wrap = true })
+  local sub = cardSub(c, key .. "Sub", r, x + 56, y + 30, w - 56 - 12)
   local hy = math.max(34, 20 + math.ceil(sub:GetStringHeight()))
   local dy = y + 10 + hy + 9
-  c:text(key .. "When", K.day(u.start) .. " · " .. K.range(u.start, u["end"]), x + 12, dy, { size = 12.5, narrow = true, color = "ink2" })
+  c:text(key .. "When", K.day(u.start) .. " · " .. K.range(u.start, u["end"]), x + 12, dy, { size = 12.5, color = "ink2" })
   local cy = dy + 21
   local total = r.counts and r.counts.total or 0
-  local n = c:text(key .. "Count", tostring(total), x + 12, cy, { size = 12, narrow = true, color = "ink" })
-  c:text(key .. "CountL", r.mode == "static" and "on roster" or "signed up", x + 12 + math.ceil(n:GetStringWidth()) + 4, cy, { size = 12, narrow = true, color = "ink3" })
+  local n = c:text(key .. "Count", tostring(total), x + 12, cy, { size = 12, color = "ink" })
+  c:text(key .. "CountL", r.mode == "static" and "on roster" or "signed up", x + 12 + math.ceil(n:GetStringWidth()) + 4, cy, { size = 12, color = "ink3" })
   roleCounts(c, key .. "Role", x + w - 12, cy, r.counts)
   local by = cy + 26
   if h then
     c:box(key, x, y, w, h, "171211", "edge2")
     local status, d = K.signupStatus(r.group)
     local who = K.charName(d.guid)
-    if status == "signed" then
-      c:chip(key .. "St", x + 12, by, "ok", (who or "Signed up") .. (d.spec and (" · " .. d.spec) or ""), { check = true, mid = 22 })
-    elseif status == "pending" then
-      c:chip(key .. "St", x + 12, by, "warn", "Pending" .. (who and (" · " .. who) or ""), { mid = 22 })
-    elseif status == "bench" then
-      c:chip(key .. "St", x + 12, by, "mute", "On Bench", { mid = 22 })
-    else
-      c:button(key .. "Sign", x + 12, by, "Sign up", { variant = "pri", sm = true, disabled = not K.canSignUp() or r.mode == "static",
-        onClick = function() UI.openSignup(r.group) end })
-    end
+    local static = K.isStatic(r)
+    -- buttons first (right to left), so the status chip on the left knows how much room it has
     local _, rw = c:button(key .. "Roster", x + w - 12, by, "Roster", { sm = true, right = true, onClick = function() UI.openRoster(r.group) end })
-    if status == "signed" or status == "pending" then
-      c:button(key .. "Edit", x + w - 12 - rw - 6, by, "Edit", { variant = "ghost", sm = true, right = true, onClick = function() UI.openSignup(r.group) end })
+    local room = w - 12 - rw - 6 - 12
+    if status == "pending" or (status == "signed" and not static) then
+      local _, ew = c:button(key .. "Edit", x + w - 12 - rw - 6, by, "Edit", { variant = "ghost", sm = true, right = true, onClick = function() UI.openSignup(r.group) end })
+      room = room - ew - 6
+    end
+    -- A chip too wide for its room drops its detail (the spec, the character); the hover shows the whole line.
+    local function chip(tone, full, short, o)
+      local ch, cw = c:chip(key .. "St", x + 12, by, tone, full, o)
+      local tip
+      if cw > room and short and short ~= full then
+        ch, cw = c:chip(key .. "St", x + 12, by, tone, short, o)
+        tip = function(tt) tt:SetText(full, 1, 1, 1) end
+      end
+      c:hit(key .. "StTip", x + 12, by + (22 - ch.h) / 2, cw, ch.h, nil, tip)
+      if not tip then c.w[key .. "StTip"]:Hide() end
+    end
+    if static and (status == "signed" or status == "none") then
+      K.staticLabel(c, key .. "St", x + 12, by, status, { mid = 22 })
+    elseif status == "signed" then
+      chip("ok", (who or "Signed up") .. (d.spec and (" · " .. d.spec) or ""), who or "Signed up", { check = true, mid = 22 })
+    elseif status == "pending" then
+      chip("warn", "Pending" .. (who and (" · " .. who) or ""), "Pending", { mid = 22 })
+    elseif status == "bench" then
+      chip("mute", "On Bench", nil, { mid = 22 })
+    else
+      c:button(key .. "Sign", x + 12, by, "Sign up", { variant = "pri", sm = true, disabled = not K.canSignUp(),
+        onClick = function() UI.openSignup(r.group) end })
     end
   end
   return by + 22 + 10 - y
@@ -133,7 +178,9 @@ local function drawTable(c, st, y, bw, bh, list, upcomingSet)
     c:text(key .. "Mode", r.mode == "static" and "Static" or "Open", xs[3], ry, { size = 12, color = "ink3", mid = 32 })
     c:text(key .. "Signed", ("%d/%s"):format(r.counts and r.counts.total or 0, tostring(r.size or "?")), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 32 })
     local status = K.signupStatus(r.group)
-    if status == "none" then
+    if K.isStatic(r) and (status == "none" or status == "signed") then
+      K.staticLabel(c, key .. "You", xs[5], ry, status, { mid = 32 })
+    elseif status == "none" then
       K.raidStatusCell(c, key .. "You", xs[5], ry, r, { mid = 32, primary = upcomingSet[r.group] })
       local b = c.w[key .. "YouBtn"]
       if b then b:ClearAllPoints() b:SetPoint("TOPLEFT", c.frame, "TOPLEFT", xs[5], -(ry + 5)) end
@@ -178,7 +225,7 @@ local function drawList(c, st, bw, bh)
   local last = api("feed", "lastUpdate")
   local up = K.upcoming(3)
   local upcomingSet = {}
-  for _, u in ipairs(up) do if K.signupStatus(u.raid.group) == "none" then upcomingSet[u.raid.group] = true break end end
+  for _, u in ipairs(up) do if not K.isStatic(u.raid) and K.signupStatus(u.raid.group) == "none" then upcomingSet[u.raid.group] = true break end end
   if st.tab ~= "mine" then
     y = c:sec("upSec", 0, y, bw, "Upcoming raids", last and ("from the site, " .. K.when(last)) or nil)
     local cw = math.floor((bw - 20) / 3)
@@ -268,7 +315,7 @@ local function drawRoster(c, st, bw, bh)
     local col, row = (g - 1) % 4, math.floor((g - 1) / 4)
     local gx, gy = col * (colW + 8), y + row * (boxH + 8)
     c:box("g" .. g, gx, gy, colW, boxH, "bg2", "line")
-    c:text("g" .. g .. "H", "GROUP " .. g, gx + 8, gy + 5, { size = 11, narrow = true, color = "ink3" })
+    c:text("g" .. g .. "H", "GROUP " .. g, gx + 8, gy + 5, { size = 11, color = "ink3" })
     c:hline("g" .. g .. "HL", gx, gy + 21, colW)
     for i, m in ipairs(byParty[g] or {}) do
       if i > 5 then break end
@@ -291,8 +338,8 @@ local function drawRoster(c, st, bw, bh)
   local noteH = officer and 0 or K.textHeight(NOTE, 11.5, false, poolW - 16)
   local poolH = math.max(boardH, 26 + shown * 24 + (officer and 8 or (8 + noteH + 12)))
   c:box("pool", px, y, poolW, poolH, "bg2", "line")
-  c:text("poolH", label, px + 8, y + 7, { size = 11, narrow = true, color = "ink3" })
-  c:text("poolN", #pool .. " not placed", px + poolW - 8, y + 7, { size = 11, narrow = true, color = "ink3", right = true })
+  c:text("poolH", label, px + 8, y + 7, { size = 11, color = "ink3" })
+  c:text("poolN", #pool .. " not placed", px + poolW - 8, y + 7, { size = 11, color = "ink3", right = true })
   c:hline("poolHL", px, y + 25, poolW)
   for i = 1, shown do
     local m = pool[i]
@@ -307,15 +354,15 @@ local function drawRoster(c, st, bw, bh)
   local ly = y + math.max(boardH, poolH) + 10
   local counts = r.counts or {}
   local x = 0
-  local words = { TANK = { "tank", "tanks" }, HEALER = { "healer", "healers" }, MELEE = { "melee", "melee" }, RANGED = { "ranged", "ranged" } }
-  for _, role in ipairs({ "TANK", "HEALER", "MELEE", "RANGED" }) do
+  local words = { TANK = { "tank", "tanks" }, HEALER = { "healer", "healers" }, DPS = { "dps", "dps" } }
+  for _, role in ipairs(K.COUNT_ROLES) do
     c:roleIcon("cnt" .. role .. "I", x, ly, 13, role)
-    local n = counts[role] or 0
-    local fs = c:text("cnt" .. role, n .. " " .. (n == 1 and words[role][1] or words[role][2]), x + 17, ly, { size = 12, narrow = true, color = "ink3" })
+    local n = K.roleCount(counts, role)
+    local fs = c:text("cnt" .. role, n .. " " .. (n == 1 and words[role][1] or words[role][2]), x + 17, ly, { size = 12, color = "ink3" })
     x = x + 17 + math.ceil(fs:GetStringWidth()) + 14
   end
   local s = api("feed", "section", "rosters")
-  if s and s.t then c:text("cntFrom", "Roster from the site, " .. K.when(s.t), bw, ly, { size = 12, narrow = true, color = "ink3", right = true }) end
+  if s and s.t then c:text("cntFrom", "Roster from the site, " .. K.when(s.t), bw, ly, { size = 12, color = "ink3", right = true }) end
 end
 
 -- ---------------------------------------------------------------- c2: the sign-up panel
@@ -383,8 +430,7 @@ local function drawPanel(o, st, ow, oh)
   o:text(key .. "Title", (p.edit and "Edit signup: " or "Sign up: ") .. (r.instance or r.name or "?"), x0 + 56, y0 + 13, { size = 16, color = "gold", w = w - 56 - 18 - 28 })
   local x = o:button("pnClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
     tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  x.label:SetFontObject(K.font(14, true))
-  x.label:SetTextColor(K.col("ink3"))
+  K.styleText(x.label, 14, false, "white")
   local s, e = api("feed", "nextOccurrence", r)
   local sub = { r.name or "" }
   if s then sub[#sub + 1] = K.day(s) sub[#sub + 1] = K.range(s, e) end
@@ -415,7 +461,7 @@ local function drawPanel(o, st, ow, oh)
   local active, pts
   if p.guid == UnitGUID("player") then active, pts = api(nil, "activeSpec", lastSpecFor(p.guid)) end
   o:text(key .. "SpecL", "Spec", ix, y, { size = 12, color = "ink2" })
-  if active then o:text(key .. "SpecR", "your active talents: " .. active .. (pts and (" " .. pts) or ""), ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true }) end
+  if active then o:text(key .. "SpecR", "your active talents: " .. active .. (pts and (" " .. pts) or ""), ix + iw, y, { size = 11.5, color = "ink3", right = true }) end
   local role = roleOf(p.class, p.spec)
   o:dropdown("specDD", ix, y + 21, iw, 28, { role = role, text = p.spec or "Pick a spec", extra = role and (ns.ROLE_LABEL and ns.ROLE_LABEL[role]) or "", focus = true,
     onClick = function(self)
@@ -429,7 +475,7 @@ local function drawPanel(o, st, ow, oh)
   y = y + 21 + 28 + 12
   -- note
   o:text(key .. "NoteL", "Note " .. K.paint("ink3", "· optional, officers only"), ix, y, { size = 12, color = "ink2" })
-  local count = o:text(key .. "NoteN", "0/140", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+  local count = o:text(key .. "NoteN", "0/140", ix + iw, y, { size = 11.5, color = "ink3", right = true })
   local eb, fresh = o:edit("note", ix, y + 21, iw, 30, { maxLetters = 140, placeholder = "",
     onChange = function(text, user) if user then p.note = text end count:SetText(((select(2, text:gsub("[^\128-\191]", "")))) .. "/140") end })
   if eb:GetText() ~= (p.note or "") then eb:SetText(p.note or "") end

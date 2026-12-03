@@ -88,7 +88,9 @@ local function drawTiles(c, bw)
   local x = 53
   if up then
     local status, d = K.signupStatus(up.raid.group)
-    if status == "signed" then c:chip("tile1Chip", xs[1] + x, chipY, "ok", "Signed up" .. (d.spec and (" · " .. d.spec) or ""), { check = true })
+    if K.isStatic(up.raid) and (status == "signed" or status == "none") then
+      K.staticLabel(c, "tile1Chip", xs[1] + x, chipY, status, { mid = 19 })
+    elseif status == "signed" then c:chip("tile1Chip", xs[1] + x, chipY, "ok", "Signed up" .. (d.spec and (" · " .. d.spec) or ""), { check = true })
     elseif status == "pending" then c:chip("tile1Chip", xs[1] + x, chipY, "warn", "Pending" .. (d.spec and (" · " .. d.spec) or ""))
     elseif status == "bench" then c:chip("tile1Chip", xs[1] + x, chipY, "mute", "On Bench")
     else
@@ -119,14 +121,14 @@ local function drawRaids(c, y, bw)
     local r = u.raid
     local ry = y + 1 + (i - 1) * 35
     local key = "up" .. i
-    c:text(key .. "Day", K.day(u.start), xs[1], ry, { size = 12, narrow = true, color = "ink3", mid = 34 })
+    c:text(key .. "Day", K.day(u.start), xs[1], ry, { size = 12, color = "ink3", mid = 34 })
     local nm = c:text(key .. "Name", r.instance or r.name or "?", xs[2], ry, { size = 13, mid = 34 })
     c:text(key .. "Sub", "· " .. (r.name or "") .. " · " .. tostring(r.size or ""), xs[2] + math.ceil(nm:GetStringWidth()) + 5, ry + 1,
       { size = 12, color = "ink3", mid = 34 })
-    c:text(key .. "Time", K.range(u.start, u["end"]), xs[3], ry, { size = 12, narrow = true, color = "ink3", mid = 34 })
+    c:text(key .. "Time", K.range(u.start, u["end"]), xs[3], ry, { size = 12, color = "ink3", mid = 34 })
     local status = K.signupStatus(r.group)
-    K.raidStatusCell(c, key .. "St", xs[4] + ws[4], ry, r, { mid = 34, primary = firstOpen and status == "none" })
-    if status == "none" then firstOpen = false end
+    K.raidStatusCell(c, key .. "St", xs[4] + ws[4], ry, r, { mid = 34, primary = firstOpen and status == "none" and not K.isStatic(r) })
+    if status == "none" and not K.isStatic(r) then firstOpen = false end
     c:hline(key .. "Line", 0, ry + 34, bw)
   end
   if #list == 0 then
@@ -224,8 +226,7 @@ local function drawSiteUrl(o, st, ow, oh)
   o:text("getTitle", "Get the uploader", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
   local x = o:button("getClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
     tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  x.label:SetFontObject(K.font(14, true))
-  x.label:SetTextColor(K.col("ink3"))
+  K.styleText(x.label, 14, false, "white")
   o:hline("getTL", x0, y0 + 48, w)
   local cap = o:text("getCap", "Copy this address into your browser:",
     ix, y0 + 62, { size = 12, color = "ink2", w = iw, wrap = true, spacing = 2 })

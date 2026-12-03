@@ -11,6 +11,7 @@ UI.ORDER = { { head = "Guild" }, "home", "chars", "raids", "loot", { head = "Add
 UI.current = "home"
 local W_DEFAULT, H_DEFAULT = 940, 640
 local SIDE_W, FOOT_H = 184, 44
+local FOOT_PAD, FOOT_GAP = 12, 5 -- sidebar status block: side margin, gap between its two lines
 
 function UI.register(page)
   UI.pages[page.id] = page
@@ -251,7 +252,7 @@ local function drawSide(H)
   c:vline("edge", SIDE_W - 1, 0, H, "line")
   c:icon("logo", 16, 15, 32, K.brandIcon(), { noBorder = true })
   c:text("brand", (ns.title or ADDON):upper(), 58, 15, { size = 15, color = "gold", w = SIDE_W - 58 - 8 })
-  c:text("version", "Guild addon " .. tostring(ns.version or ""), 58, 36, { size = 11, narrow = true, color = "ink3" })
+  c:text("version", "Guild addon " .. tostring(ns.version or ""), 58, 36, { size = 11, color = "ink3" })
   c:hline("brandLine", 0, 63, SIDE_W)
   local y = 72
   local n = 0
@@ -270,7 +271,7 @@ local function drawSide(H)
           c:rect(key .. "On", 0, y, SIDE_W - 1, 30, "bg3", 1, "BACKGROUND", -6)
           c:rect(key .. "Bar", 0, y + 6, 2, 18, "redHi", 1, "BORDER", 4)
         end
-        c:icon(key .. "Icon", 16, y + 7, 16, K.NAV_ICON[item], { noBorder = true, desat = not on, vertex = on and "ffffff" or "b3aa9c" })
+        c:icon(key .. "Icon", 16, y + 7, 16, K.NAV_ICON[item], { noBorder = true, desat = not on, vertex = on and "ffffff" or "ink2" })
         c:text(key .. "Label", p.label, 42, y, { size = 13, color = on and "gold" or "ink2", mid = 30 })
         local tone, text = badgeFor(item)
         if tone == "dot" then c:dot(key .. "Dot", SIDE_W - 13, y, text, { mid = 30, right = true })
@@ -286,9 +287,25 @@ local function drawSide(H)
   local fy = H - 56
   c:hline("footLine", 0, fy, SIDE_W)
   local s = UI.syncSummary and UI.syncSummary() or { tone = "off", bold = "No site data yet", rest = "", line2 = "" }
-  c:dot("footDot", 16, fy + 15, s.tone)
-  c:text("foot1", K.paint("ink2", s.bold) .. (s.rest ~= "" and (" " .. s.rest) or ""), 29, fy + 11, { size = 11.5, narrow = true, color = "ink3", w = SIDE_W - 29 - 8 })
-  c:text("foot2", s.line2 or "", 16, fy + 28, { size = 11.5, narrow = true, color = "ink3", w = SIDE_W - 16 - 8 })
+  -- The block (dot + "Synced 1:31 AM", then "Uploader on this PC") is centred both ways in the footer; a line too wide
+  -- for the sidebar wraps inside it instead (still centred).
+  local avail, FOOT_SIDE = SIDE_W - 2 * FOOT_PAD, H - fy
+  local l1 = c:text("foot1", K.paint("ink2", s.bold) .. (s.rest ~= "" and (" " .. s.rest) or ""), 0, 0, { size = 11.5, color = "ink3" })
+  local l2 = c:text("foot2", s.line2 or "", 0, 0, { size = 11.5, color = "ink3" })
+  local w1, w2 = math.ceil(l1:GetStringWidth()), math.ceil(l2:GetStringWidth())
+  local wrap1, wrap2 = w1 + 13 > avail, w2 > avail
+  l1 = c:text("foot1", l1:GetText(), 0, 0, { size = 11.5, color = "ink3", w = wrap1 and (avail - 13) or nil, wrap = wrap1 })
+  l2 = c:text("foot2", l2:GetText(), 0, 0, { size = 11.5, color = "ink3", w = wrap2 and avail or nil, wrap = wrap2, justify = "CENTER" })
+  local h1 = math.max(12, math.ceil(l1:GetStringHeight()))
+  local h2 = (s.line2 or "") ~= "" and math.max(12, math.ceil(l2:GetStringHeight())) or 0
+  local bh = h1 + (h2 > 0 and (FOOT_GAP + h2) or 0)
+  local top = fy + math.max(4, math.floor((FOOT_SIDE - bh) / 2 + .5))
+  local x1 = wrap1 and FOOT_PAD or math.floor((SIDE_W - (13 + w1)) / 2 + .5)
+  c:dot("footDot", x1, top + math.floor((12 - 7) / 2 + .5), s.tone)
+  l1:ClearAllPoints()
+  l1:SetPoint("TOPLEFT", win.side, "TOPLEFT", x1 + 13, -top)
+  l2:ClearAllPoints()
+  l2:SetPoint("TOP", win.side, "TOPLEFT", SIDE_W / 2, -(top + h1 + FOOT_GAP))
   c:finish()
 end
 
@@ -307,15 +324,14 @@ local function drawHead(p, st, W)
   if p.right then p.right(c, hw - 24 - 34, 37, st) end
   -- close
   local x = c:button("close", hw - 10, 10, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = function() UI.hide() end })
-  x.label:SetFontObject(K.font(14, true))
-  x.label:SetTextColor(K.col("ink3"))
+  K.styleText(x.label, 14, false, "white")
   if tabs then
     local TAB_PAD = 11 -- even padding left and right of the label; the underline and the hit area span it
     local tx = 24 - TAB_PAD
     st.tab = st.tab or tabs[1].id
     for i, t in ipairs(tabs) do
       local on = st.tab == t.id
-      local fs = c:text("tab" .. i, t.label, tx + TAB_PAD, 83, { size = 13, color = on and "gold" or "ink3" })
+      local fs = c:text("tab" .. i, t.label, tx + TAB_PAD, 83, { size = 13, color = on and "gold" or "ink2" })
       local tw = math.ceil(fs:GetStringWidth())
       if t.n then
         local n = c:text("tab" .. i .. "N", tostring(t.n), tx + TAB_PAD + tw + 4, 85, { size = 11, narrow = true, color = "ink3" })
@@ -361,7 +377,7 @@ local function drawFoot(p, st, W)
     local btn, w = c:button(key, x, 0, b[1], { variant = b[2], sm = true, onClick = b[3], disabled = b[4], right = true, mid = FOOT_H })
     x = x - w - 10
   end
-  c:text("text", f.text or "", 24, 0, { size = 11.5, narrow = true, color = "ink3", mid = FOOT_H, w = math.max(40, x - 24 - 6) })
+  c:text("text", f.text or "", 24, 0, { size = 11.5, color = "ink3", mid = FOOT_H, w = math.max(40, x - 24 - 6), wrap = true })
   c:finish()
 end
 

@@ -29,7 +29,8 @@ local function linkEntry() return outboxEntry("link:" .. tostring(UnitGUID("play
 
 -- ---------------------------------------------------------------- b1: the list
 local TYPE_LABEL = { recipes = "Recipes", gbank = "Guild bank", ranks = "Guild ranks", signup = "Signup", loot = "Loot", link = "Link" }
-local function lastUpload(guid)
+-- The newest outbox entry of a character on this PC (this WoW account's uploads only).
+local function lastEntry(guid)
   local me = UnitGUID("player")
   local best
   for _, e in ipairs(api("outbox", "list") or {}) do
@@ -37,11 +38,24 @@ local function lastUpload(guid)
     local mine = e.guid == guid or key:find(guid, 1, true) or (e.guid == nil and guid == me and not key:find("Player%-"))
     if mine and (not best or (e.t or 0) > (best.t or 0)) then best = e end
   end
+  return best
+end
+-- The Last upload cell: only a date and time in one style ("Dec 3, 8:26 AM"), or a dash. What was uploaded lives in the tooltip and on Sync.
+local function lastUpload(guid)
+  local best = lastEntry(guid)
   if not best then return "-" end
-  if best.state == "Refused" then return "refused " .. K.dateShort(best.receiptAt or best.t) end
-  local label = TYPE_LABEL[best.type] or best.type or ""
-  if K.when(best.t) == K.time(best.t) then return label .. ", " .. K.time(best.t) end
-  return K.dateShort(best.t)
+  local t = best.state == "Refused" and (best.receiptAt or best.t) or best.t
+  return (t and K.dateTime(t)) or "-"
+end
+-- The full detail for the row tooltip (the cell may be cut short).
+local function lastUploadDetail(guid)
+  local best = lastEntry(guid)
+  if not best then return "Last upload: none from this PC yet" end
+  local label = TYPE_LABEL[best.type] or best.type or "Upload"
+  local t = best.state == "Refused" and (best.receiptAt or best.t) or best.t
+  local at = t and K.dateTime(t) or "?"
+  if best.state == "Refused" then return ("Last upload: %s, refused %s"):format(label, at) end
+  return ("Last upload: %s, %s%s"):format(label, at, best.state and (" · " .. tostring(best.state)) or "")
 end
 local EXPLAIN = {
   ["linked-main"] = "%s is your main on the site. Uploads signed here count as yours.",
@@ -50,7 +64,7 @@ local EXPLAIN = {
   relink = "%s was linked again on another computer, so uploads signed here are refused. Log in to %s and link it again.",
   ["not-linked"] = "Log in to %s and link it from this window.",
   ["not-in-guild"] = "%s wasn't in the guild when it last logged in.",
-  other = "%s is linked to your site account from another WoW account. Log in to it there to link it again.",
+  other = "%s is on another WoW account of yours. Its uploads come from that account.",
 }
 -- A feed-only character (K.accountChars other = true): linked on the site, its link secret lives on the other WoW account.
 local function rowState(t) if t.other then return t.main and "linked-main" or "linked" end return K.linkState(t.guid) end
@@ -59,7 +73,7 @@ local function drawList(c, st, bw, bh)
   local _, h = c:banner("info", 0, 0, bw, "info", nil, ("You're playing %s. A character can only be linked while you're logged in to it, so the other rows tell you where to go.")
     :format(K.paint("ink", me.name or "?")))
   local y = h + 14
-  local xs, ws = K.cols(bw, { "fr", 54, 210, 120, 110 })
+  local xs, ws = K.cols(bw, { "fr", 54, 170, 170, 100 })
   c:hline("top", 0, y, bw)
   local hd = { "Character", "Level", "On the site", "Last upload" }
   for i, t in ipairs(hd) do c:text("hd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
@@ -78,25 +92,26 @@ local function drawList(c, st, bw, bh)
     c:text(key .. "Level", tostring(t.level or ""), xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 38 })
     local state = rowState(t)
     local s = K.STATE[state] or K.STATE["not-linked"]
-    local chip, cw = c:chip(key .. "State", xs[3], ry, s[1], s[2], { check = s[3], mid = 38 })
+    c:chip(key .. "State", xs[3], ry, s[1], s[2], { check = s[3], mid = 38 })
     local name = t.name or "this character"
-    c:hit(key .. "Tip", xs[3], ry + 9, cw, 20, nil, function(tt)
+    local current = not t.other and t.guid == me.guid
+    -- Last upload: a time or "-" only. The site feed has no per-character upload time, so a character on another WoW
+    -- account shows "-"; where it is goes in the tooltip.
+    c:text(key .. "Last", t.other and "-" or lastUpload(t.guid), xs[4], ry, { size = 12, color = "ink3", mid = 38, w = ws[4] })
+    -- The tooltip covers the row up to the action column (name, level, chip and last upload), so the action keeps its clicks.
+    c:hit(key .. "Tip", xs[1], ry, xs[5] - xs[1], 38, nil, function(tt)
       tt:SetText(s[2], 1, 1, 1)
       tt:AddLine((EXPLAIN[t.other and "other" or state] or "%s"):format(name, name), K.col("ink2"))
+      if t.other then tt:AddLine("Last upload: not in the site data", K.col("ink2"))
+      else tt:AddLine(lastUploadDetail(t.guid), K.col("ink2")) end
+      if current and K.isLinked(state) then tt:AddLine("To link it again, open Link this character.", K.col("ink2")) end
       if last then tt:AddLine("From the site feed, " .. K.when(last), K.col("ink3")) end
     end)
-    if t.other then
-      c:text(key .. "Last", "Other WoW account", xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 38, w = ws[4] })
-    else
-      c:text(key .. "Last", lastUpload(t.guid), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 38, w = ws[4] })
-    end
     local ax = xs[5] + ws[5]
     if t.other then -- no action: linking needs that character logged in, on its own WoW account
-    elseif t.guid == me.guid then
-      if K.isLinked(state) then
-        c:button(key .. "Act", ax, ry, "Relink...", { variant = "ghost", sm = true, right = true, mid = 38,
-          onClick = function() st.relink, st.made, st.tab = true, nil, "link" UI.redraw() end })
-      elseif state ~= "pending" then
+    elseif current then
+      -- Linked (or pending): no action here; relinking is on the Link this character tab. Not linked: Link...
+      if not K.isLinked(state) and state ~= "pending" then
         c:button(key .. "Act", ax, ry, "Link...", { variant = "pri", sm = true, right = true, mid = 38,
           onClick = function() st.tab = "link" UI.redraw() end })
       end
@@ -165,7 +180,7 @@ local function drawPaste(c, st, bw, refused)
   if refused then
     local _, h = c:banner("refused", 0, y + 12, bw, "bad", "The site refused your last link string.",
       api("outbox", "reasonText", refused) or "Get a new code and paste it below.", { extra = 16 })
-    c:text("refusedAt", "Receipt from the site feed · " .. K.when(refused.receiptAt or refused.t), 37, y + 12 + h - 25, { size = 11.5, narrow = true, color = "ink3" })
+    c:text("refusedAt", "Receipt from the site feed · " .. K.when(refused.receiptAt or refused.t), 37, y + 12 + h - 25, { size = 11.5, color = "ink3" })
     y = y + 12 + h
   end
   local y1 = y
@@ -241,36 +256,63 @@ local function drawCopy(c, st, bw)
 end
 
 local function drawDone(c, st, bw)
+  -- Linked-state view: header, account and times, what this character syncs, then actions. Relink opens the 4-step flow.
   local me = K.me()
-  local cx = bw / 2
-  c:box("okRing", cx - 26, 26, 52, 52, { .30, .85, .39, .1 }, { .30, .85, .39, .45 })
-  c:icon("okCheck", cx - 13, 39, 26, K.TEX.check, { noBorder = true, coord = { 0, 1, 0, 1 }, vertex = "ok" })
-  c:text("okTitle", K.paint(K.classHex(me.class), me.name or "?") .. " is linked", cx, 90, { size = 20, color = "ink", center = true })
+  local state = K.linkState(me.guid)
+  local chip = K.STATE[state] or K.STATE.linked
+  local y = who(c, bw, chip[1], chip[2], chip[3])
+  -- Keep the existing test hooks: "Name is linked" and the site account in okSub.
+  c:text("okTitle", (me.name or "?") .. " is linked", 0, y + 16, { size = 18, color = "ink" })
   local feedMe = api("feed", "get", "me")
   local display = feedMe and feedMe.user and feedMe.user.display
-  local at
-  for _, l in ipairs((feedMe and feedMe.links) or {}) do if l.guid == me.guid then at = l.at end end
-  at = at or api("feed", "lastUpdate")
-  c:text("okSub", ("to %s · confirmed %s from the site feed"):format(display and (display .. "'s site account") or "your site account", K.when(at)),
-    cx, 118, { size = 12.5, color = "ink3", center = true })
-  local y = c:sec("onSec", 0, 154, bw, "Now on for this character")
-  c:hline("onTop", 0, y, bw)
-  local mainGuid = api("feed", "main")
-  local rows = { { "Raid signups from Raids & Signups", "level 60 only", "ok" }, { "Guild bank, recipes and loot uploads are signed as yours", "", "ok" },
-    { "Main character is set on the site", mainGuid and ("currently: " .. (K.charName(mainGuid) or "?")) or "not set yet", "ink3" } }
-  local xs, ws = K.cols(bw, { 22, "fr", 160 })
-  for i, r in ipairs(rows) do
-    local ry = y + 1 + (i - 1) * 35
-    c:icon("on" .. i .. "Ic", xs[1], ry + 10, 14, K.TEX.check, { noBorder = true, coord = { 0, 1, 0, 1 }, vertex = r[3] })
-    c:text("on" .. i, r[1], xs[2], ry, { size = 13, mid = 34 })
-    c:text("on" .. i .. "R", r[2], xs[3] + ws[3], ry, { size = 12, color = "ink3", right = true, mid = 34 })
-    c:hline("on" .. i .. "L", 0, ry + 34, bw)
+  local linkedAt
+  for _, l in ipairs((feedMe and feedMe.links) or {}) do if l.guid == me.guid then linkedAt = l.at end end
+  local account = display and (display .. "'s site account") or "your site account"
+  c:text("okSub", "on " .. account, 0, y + 42, { size = 12.5, color = "ink2" })
+  y = y + 70
+
+  y = c:sec("linkSec", 0, y, bw, "On the site")
+  c:hline("linkTop", 0, y, bw)
+  local facts = {
+    { "Site account", display or "Your site account" },
+    { "Linked", linkedAt and K.dateTime(linkedAt) or "-" },
+    { "Last upload", lastUpload(me.guid) },
+    { "Main", (api("feed", "main") == me.guid) and "This character" or (api("feed", "main") and ("Currently: " .. (K.charName(api("feed", "main")) or "?")) or "Not set on the site") },
+  }
+  local xs, ws = K.cols(bw, { 200, "fr" })
+  for i, r in ipairs(facts) do
+    local ry = y + 1 + (i - 1) * 34
+    c:text("fact" .. i .. "L", r[1], xs[1], ry, { size = 13, color = "ink3", mid = 33 })
+    c:text("fact" .. i, r[2], xs[2], ry, { size = 13, mid = 33 })
+    c:hline("fact" .. i .. "Line", 0, ry + 33, bw)
   end
-  y = y + 1 + #rows * 35 + 22
-  -- One action; the window's own close button ends the flow.
-  local b, w = c:button("goRaids", cx, y, "Go to Raids & Signups", { variant = "pri", onClick = function() UI.show("raids") end })
-  b:ClearAllPoints()
-  b:SetPoint("TOPLEFT", c.frame, "TOPLEFT", math.floor(cx - w / 2), -y)
+  y = y + 1 + #facts * 34 + 18
+
+  y = c:sec("onSec", 0, y, bw, "What this character syncs")
+  c:hline("onTop", 0, y, bw)
+  local rows = {
+    { "Raid signups", "From Raids & Signups, level 60 only" },
+    { "Guild bank and loot", "Uploads are signed as this character" },
+    { "Recipes", "Profession windows you open" },
+    { "Guild ranks", "When an officer reads them" },
+  }
+  local xs2, ws2 = K.cols(bw, { 22, 200, "fr" })
+  for i, r in ipairs(rows) do
+    local ry = y + 1 + (i - 1) * 34
+    c:icon("on" .. i .. "Ic", xs2[1], ry + 10, 14, K.TEX.check, { noBorder = true, coord = { 0, 1, 0, 1 }, vertex = "ok" })
+    c:text("on" .. i, r[1], xs2[2], ry, { size = 13, mid = 33 })
+    c:text("on" .. i .. "R", r[2], xs2[3], ry, { size = 12, color = "ink3", mid = 33 })
+    c:hline("on" .. i .. "L", 0, ry + 33, bw)
+  end
+  y = y + 1 + #rows * 34 + 20
+
+  local _, ow = c:button("openSite", 0, y, "Open on the site", { onClick = function() st.urlPopup = true UI.redraw() end,
+    tip = function(tt) tt:SetText("Open on the site", 1, 1, 1) tt:AddLine("Shows the site's link page address to copy into your browser.", K.col("ink2"), true) end })
+  c:button("goRaids", ow + 10, y, "Go to Raids & Signups", { variant = "pri", onClick = function() UI.show("raids") end })
+  y = y + 36
+  c:button("relink", 0, y, "Relink this character...", { variant = "plain", size = 12,
+    onClick = function() st.relink, st.made = true, nil UI.redraw() end,
+    tip = function(tt) tt:SetText("Relink this character", 1, 1, 1) tt:AddLine("Get a new code on the site and link again. Making a new string replaces the old link once you paste it; until then uploads still use the old one.", K.col("ink2"), true) end })
 end
 
 -- ---------------------------------------------------------------- the link page's address (Open link page)
@@ -292,8 +334,7 @@ local function drawUrl(o, st, ow, oh)
   o:text("urlTitle", "The site's Link page", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
   local x = o:button("urlClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
     tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  x.label:SetFontObject(K.font(14, true))
-  x.label:SetTextColor(K.col("ink3"))
+  K.styleText(x.label, 14, false, "white")
   o:hline("urlTL", x0, y0 + 48, w)
   local cap = o:text("urlCap", hasSite and "Copy this address into your browser:" or "Add this to your guild site's address",
     ix, y0 + 62, { size = 12, color = "ink2", w = iw, wrap = true, spacing = 2 })
@@ -330,6 +371,7 @@ end
 function page.size(st)
   if st.tab == "link" then
     local v, refused = linkView(st)
+    if v == "done" then return 940, 760 end
     if v == "paste" and refused then return 940, 720 end
   end
   return 940, 640

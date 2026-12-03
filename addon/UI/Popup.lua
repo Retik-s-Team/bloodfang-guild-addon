@@ -62,7 +62,7 @@ end
 -- A timer bar and "0:12 left" (mockup .tline). Returns the height used.
 local function timeline(c, key, x, y, w, endsAt, secs)
   local l = left(endsAt)
-  local lbl = c:text(key .. "L", mmss(l) .. " left", x + w, y, { size = 14, narrow = true, color = "gold", right = true, mid = 18 })
+  local lbl = c:text(key .. "L", mmss(l) .. " left", x + w, y, { size = 14, color = "gold", right = true, mid = 18 })
   local bw = w - math.ceil(lbl:GetStringWidth()) - 18
   c:rect(key .. "T", x, y + 7, bw, 5, "muteBg", 1, "BORDER", 0)
   local frac = (secs and secs > 0) and math.min(1, l / secs) or 0
@@ -123,7 +123,7 @@ local function drawItem(c, st, it, y)
   c:icon("itIc", 12, y + 8, 34, it.icon or r.icon or K.TEX.question)
   local nm = c:text("itN", "[" .. (it.name or r.name or "?") .. "]", 56, y + 8, { size = 14, color = K.qualityHex(it.quality or r.quality), mid = 34, w = W - 56 - 150 })
   local nx = 56 + math.min(math.ceil(nm:GetStringWidth()), W - 56 - 150) + 10
-  c:text("itBind", bindText(st), nx, y + 8, { size = 12.5, narrow = true, color = "ink3", mid = 34 })
+  c:text("itBind", bindText(st), nx, y + 8, { size = 12.5, color = "ink3", mid = 34 })
   local p = st.prompt
   if p then
     c:chip("promptChip", W - 12, y + 8, "warn", "Prompt open · " .. mmss(left(p.endsAt)), { right = true, mid = 34 })
@@ -173,7 +173,7 @@ local function drawRound(c, st, p, y, iw)
     c:hline("pr" .. i .. "Line", x, ry + 31, iw)
   end
   y = y + math.min(#rows, 6) * 32 + 8
-  if #rows == 0 then c:text("prNone", "No answers yet.", x, y - 4, { size = 12, narrow = true, color = "ink3" }) y = y + 16 end
+  if #rows == 0 then c:text("prNone", "No answers yet.", x, y - 4, { size = 12, color = "ink3" }) y = y + 16 end
   y = y + timeline(c, "tl", x, y, iw, p.open and p.endsAt or 0, p.secs) + 6
   local help
   if p.kind == "R" then help = "Each of them got Roll / Pass. If nobody answers in time, that counts as Pass."
@@ -194,7 +194,7 @@ local function drawLine(c, st, y, iw)
     c:text("rk" .. i .. "N", tostring(rk.rank), x + 16, y, { size = 20, narrow = true, color = top and "gold" or "ink3", mid = 40 })
     names(c, "rk" .. i, x + 46, y, rk.raiders, 40, x + iw - 90)
     c:text("rk" .. i .. "C", top and #rk.raiders > 1 and (#rk.raiders .. " tied") or K.plural(#rk.raiders, "raider"), x + iw - 12, y,
-      { size = 12.5, narrow = true, color = "ink3", right = true, mid = 40 })
+      { size = 12.5, color = "ink3", right = true, mid = 40 })
     y = y + 46
   end
   local sk = skippedText(st.line)
@@ -208,7 +208,7 @@ local function drawLine(c, st, y, iw)
       api("ml", "give", k)
       UI.drawPopup()
     end })
-    c:text("rollSub", ("Rank %d · only one: no roll"):format(top.rank), x + c.w.rollBtn:GetWidth() + 14, y, { size = 12.5, narrow = true, color = "ink3", mid = 26 })
+    c:text("rollSub", ("Rank %d · only one: no roll"):format(top.rank), x + c.w.rollBtn:GetWidth() + 14, y, { size = 12.5, color = "ink3", mid = 26 })
   else
     local n = #top.raiders
     local busy = api("ml", "openPrompt") ~= nil
@@ -217,7 +217,7 @@ local function drawLine(c, st, y, iw)
       UI.drawPopup()
     end })
     c:text("rollSub", ("Prompts the %d (Roll or Pass) · %d s"):format(n, st.rollTime), x + c.w.rollBtn:GetWidth() + 14, y,
-      { size = 12.5, narrow = true, color = "ink3", mid = 26 })
+      { size = 12.5, color = "ink3", mid = 26 })
   end
   return y + 34
 end
@@ -251,7 +251,7 @@ local function drawMsOs(c, st, y, iw)
   local oneLine = K.textHeight("M", 12.5, true, lw)
   local fits = link and need <= oneLine and (iw - bw - 14 - 130) >= 0 and K.textHeight(label, 12.5, true, iw - bw - 14 - 130) <= oneLine
   if fits then lw = iw - bw - 14 - 130 end
-  local fs = c:text("msosSub", label, x + bw + 14, y + 5, { size = 12.5, narrow = true, color = "ink3", w = lw, wrap = true })
+  local fs = c:text("msosSub", label, x + bw + 14, y + 5, { size = 12.5, color = "ink3", w = lw, wrap = true })
   local th = math.max(26, math.ceil(fs:GetHeight()) + 10)
   if link then
     local ly = fits and (y + 4) or (y + th + 2)
@@ -361,11 +361,11 @@ local function drawOverride(st, y0, h)
     "Starting the roll now takes the item away from the rank roll.")
   y = y + bh + 12
   d:text("ovReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink2" })
-  d:text("ovReasonR", "Saved with this row and sent to the site", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+  d:text("ovReasonR", "Saved with this row and sent to the site", ix + iw, y, { size = 11.5, color = "ink3", right = true })
   y = y + 20
   local valid = api("ml", "reason", ovr.reason or "")
   local eb = d:edit("ovReason", ix, y, iw, 30, { maxLetters = 400, placeholder = "Why the roll starts before everyone listed passed", focusLook = true,
-    onChange = function(t, user) if user then ovr.reason = t local ok = api("ml", "reason", t) d.w.ovStart:SetEnabled(ok ~= nil) d.w.ovStart:SetAlpha(ok and 1 or .45) end end })
+    onChange = function(t, user) if user then ovr.reason = t local ok = api("ml", "reason", t) K.setButtonEnabled(d.w.ovStart, ok ~= nil) end end })
   if eb:GetText() ~= (ovr.reason or "") then eb:SetText(ovr.reason or "") end
   y = y + 36
   y = y + wrapText(d, "ovHelp", "3 to 200 characters. The reason shows in the loot tracker, on Review & send and in the public loot record on the website.", ix, y, iw) + 10
@@ -376,7 +376,8 @@ local function drawOverride(st, y0, h)
     UI.drawPopup()
   end })
   local _, w2 = d:button("ovCancel", ix + w1 + 8, y, "Cancel", { variant = "ghost", onClick = function() ovr = nil UI.drawPopup() end })
-  d:text("ovSub", "Start is off until a reason is typed", ix + w1 + w2 + 22, y, { size = 12, narrow = true, color = "ink3", mid = 26 })
+  d:text("ovSub", "Start is off until a reason is typed", ix + w1 + w2 + 22, y, { size = 11.5, color = "ink3", mid = 26,
+    w = iw - w1 - w2 - 22, wrap = true })
   y = y + 26 + 12
   d:box("ovBox", x0, y0, w, y - y0, "bg", "edge", { sub = -6 })
   d:hit("ovSwallow", x0, y0, w, y - y0, function() end)
@@ -414,7 +415,7 @@ function UI.drawPopup()
   c:rect("eyeBg", 0, y, W, eyeH + 16, "gold", .03, "BACKGROUND", -6)
   c:icon("eyeIc", 12, y + 8, 14, K.TEX.info, { noBorder = true, vertex = "gold" })
   c:text("eye", "Only you see this window: you are the master looter and the loot method is Master loot. Other raiders get a roll prompt or a one-line note.",
-    34, y + 8, { size = 12.5, narrow = true, color = "ink2", w = iw - 24, wrap = true })
+    34, y + 8, { size = 12.5, color = "ink2", w = iw - 24, wrap = true })
   y = y + eyeH + 16
   c:hline("eyeLine", 0, y, W)
   -- where the lists come from
@@ -429,7 +430,7 @@ function UI.drawPopup()
   end
   local srcH = K.textHeight(srcText, 12, true, iw - 24)
   c:icon("srcIc", 12, y + 7, 14, w and K.TEX.check or K.TEX.alert, { noBorder = true, vertex = w and "ok" or "warn" })
-  c:text("src", srcText, 34, y + 7, { size = 12, narrow = true, color = w and "ink3" or "warn", w = iw - 24, wrap = true })
+  c:text("src", srcText, 34, y + 7, { size = 12, color = w and "ink3" or "warn", w = iw - 24, wrap = true })
   y = y + srcH + 14
   c:hline("srcLine", 0, y, W)
   y = y + 1
@@ -470,7 +471,7 @@ function UI.drawPopup()
       c:icon(key .. "Ic", 12, y + 8, 22, it.icon or K.TEX.question)
       c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = iw - 42 - 150 })
       local _, ow = c:button(key .. "Open", W - 12, y + 6, "Open", { sm = true, right = true, onClick = function() sel = it.k ovr = nil UI.drawPopup() end })
-      c:text(key .. "Tag", queueTag(qst), W - 12 - ow - 8, y + 8, { size = 12, narrow = true, color = "ink3", right = true, mid = 22 })
+      c:text(key .. "Tag", queueTag(qst), W - 12 - ow - 8, y + 8, { size = 12, color = "ink3", right = true, mid = 22 })
       c:hline(key .. "Line", 0, y + 37, W)
       y = y + 38
     end
@@ -483,12 +484,12 @@ function UI.drawPopup()
     local giveable = r.wname and api("ml", "inRaid", r.wname)
     local _, gw = c:button(key .. "Give", W - 12, y + 6, giveable and ("Give to " .. r.wname) or "By hand", { sm = true, right = true, variant = giveable and "pri" or "ghost",
       disabled = not giveable, onClick = function() api("ml", "give", it.k) UI.drawPopup() end })
-    c:text(key .. "Tag", "Decided", W - 12 - gw - 8, y + 8, { size = 12, narrow = true, color = "ok", right = true, mid = 22 })
+    c:text(key .. "Tag", "Decided", W - 12 - gw - 8, y + 8, { size = 12, color = "ok", right = true, mid = 22 })
     if not giveable then c.w[key .. "Give"]:SetScript("OnClick", nil) end
     c:hline(key .. "Line", 0, y + 37, W)
     y = y + 38
   end
-  c:text("foot", "Only items that still need a decision are listed.", 12, y + 9, { size = 12, narrow = true, color = "ink3" })
+  c:text("foot", "Only items that still need a decision are listed.", 12, y + 9, { size = 12, color = "ink3" })
   c:button("tracker", W - 12, y + 8, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = function() UI.show("loot") end })
   y = y + 36
   c:rect("bg", 0, 0, W, y, "bg", 1, "BACKGROUND", -8)
@@ -544,12 +545,17 @@ local function drawMinimized(c, p)
   local nm = c:text("mN", "[" .. itemName(p) .. "]", 48, 8, { size = 12.5, color = K.qualityHex(itemQuality(p)), w = 150 })
   local nw = math.min(150, math.ceil(nm:GetStringWidth()))
   nm:SetWidth(nw)
-  c:text("mS", " · " .. kind .. (a and (" · " .. a) or ""), 48 + nw, 9, { size = 12, narrow = true, color = "ink3", w = w - 48 - 44 - nw })
+  -- up to the restore button (26 wide, 10 from the edge, 6 apart); the kind goes when the answer doesn't fit beside it
+  -- (the answer says it anyway)
+  local sw = w - 10 - 26 - 6 - 48 - nw
+  local sub = c:text("mS", " · " .. kind .. (a and (" · " .. a) or ""), 48 + nw, 9, { size = 11, color = "ink3" })
+  if a and sub:GetStringWidth() > sw then sub:SetText(" · " .. a) end
+  sub:SetWidth(sw)
   local l = left(p.endsAt)
   local bw = w - 48 - 44 - 56
   c:rect("mT", 48, 30, bw, 5, "muteBg", 1, "BORDER", 0)
   c:rect("mF", 48, 30, math.max(1, math.floor(bw * math.min(1, l / math.max(1, p.secs)))), 5, l <= 8 and "warn" or "gold", 1, "BORDER", 1)
-  c:text("mL", mmss(l), 48 + bw + 50, 24, { size = 14, narrow = true, color = "gold", right = true })
+  c:text("mL", mmss(l), 48 + bw + 50, 24, { size = 14, color = "gold", right = true })
   c:button("restore", w - 10, 12, "^", { variant = "ghost", w = 26, h = 26, right = true, onClick = function() api("ml", "minimize", p.id, false) end })
   return 46
 end
@@ -568,7 +574,7 @@ local function drawPrompt(c, p)
   y = y + 42
   local bind = p.kind ~= "R" and api("ml", "isBoe", p.item)
   if p.kind ~= "R" and bind ~= nil then
-    c:text("bind", bind and "Binds when equipped" or "Binds when picked up", 12, y - 4, { size = 12, narrow = true, color = "ink3" })
+    c:text("bind", bind and "Binds when equipped" or "Binds when picked up", 12, y - 4, { size = 12, color = "ink3" })
     y = y + 16
   end
   local me = UnitName and UnitName("player") or "You"
@@ -595,7 +601,7 @@ local function drawPrompt(c, p)
   end
   b("pass", "Pass", "ghost", "pass")
   local a = answered(p)
-  if a then c:text("answered", (a:gsub("^%l", string.upper)) .. ".", bx + 6, y, { size = 12.5, narrow = true, color = "ok", mid = 30 }) end
+  if a then c:text("answered", (a:gsub("^%l", string.upper)) .. ".", bx + 6, y, { size = 12.5, color = "ok", mid = 30 }) end
   y = y + 40
   local help
   if p.kind == "R" then
@@ -607,10 +613,11 @@ local function drawPrompt(c, p)
   return y
 end
 
--- One-line notes for raiders who are not prompted (e-raider): "[item] dropped" and the note.
+-- Notes for raiders who are not prompted (e-raider): "[item] dropped" and the note.
 local noteFrames = {}
 local function drawNotes(y0)
   local list = api("ml", "notes") or {}
+  local noteY = y0 -- notes stack down; a note's text wraps and its box grows to hold it
   for i = 1, math.max(#list, #noteFrames) do
     local n = list[i]
     local f = noteFrames[i]
@@ -630,12 +637,14 @@ local function drawNotes(y0)
       c:icon("ic", 38, 9, 20, itemIcon(p))
       local nm = c:text("item", "[" .. itemName(p) .. "]", 64, 9, { size = 13, color = K.qualityHex(itemQuality(p)), mid = 20, w = RW - 64 - 80 })
       c:text("dropped", "dropped", 64 + math.min(math.ceil(nm:GetStringWidth()), RW - 64 - 80) + 6, 9, { size = 13, color = "ink", mid = 20 })
-      c:text("note", n.text, 38, 34, { size = 12, narrow = true, color = "ink3", w = RW - 50 })
-      c:box("frame", 0, 0, RW, 58, "bg", "edge")
+      local note = c:text("note", n.text, 38, 34, { size = 12, color = "ink3", w = RW - 50, wrap = true })
+      local fh = math.max(58, 34 + math.ceil(note:GetHeight()) + 10)
+      c:box("frame", 0, 0, RW, fh, "bg", "edge")
       c:finish()
-      f:SetSize(RW, 58)
+      f:SetSize(RW, fh)
       f:ClearAllPoints()
-      f:SetPoint("TOP", UIParent, "TOP", 0, -(y0 + (i - 1) * 66))
+      f:SetPoint("TOP", UIParent, "TOP", 0, -noteY)
+      noteY = noteY + fh + 8
       f:Show()
     elseif f then
       f:Hide()
@@ -712,11 +721,11 @@ function UI.showToast(text, r)
     x = x + 23 + math.ceil(item:GetStringWidth())
     local bossW = 0
     if r.boss then
-      local boss = c:text("boss", r.boss, 0, 0, { size = 11, narrow = true, color = "ink3", right = true, mid = 36 })
+      local boss = c:text("boss", r.boss, 0, 0, { size = 11, color = "ink3", right = true, mid = 36 })
       bossW = math.ceil(boss:GetStringWidth()) + 12
     end
     W = math.max(W, x + bossW + 12)
-    if r.boss then c:text("boss", r.boss, W - 12, 0, { size = 11, narrow = true, color = "ink3", right = true, mid = 36 }) end
+    if r.boss then c:text("boss", r.boss, W - 12, 0, { size = 11, color = "ink3", right = true, mid = 36 }) end
   else
     local plain = c:text("plain", tostring(text or ""), x, 0, { size = 12.5, mid = 36 })
     W = math.max(W, x + math.ceil(plain:GetStringWidth()) + 12)

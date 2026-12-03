@@ -170,7 +170,7 @@ local function drawRaid(c, st, bw, bh)
   local nb = 0
   for _, r in ipairs(all) do if r.boss and not bosses[r.boss] then bosses[r.boss] = true nb = nb + 1 end end
   nb = math.max(nb, tonumber(s.bosses) or 0)
-  c:text("raidSub", ("%s · started %s · %s"):format(K.day(s.startedAt), K.time(s.startedAt), K.plural(nb, "boss", "bosses")), x, 0, { size = 12, narrow = true, color = "ink3", mid = 24 })
+  c:text("raidSub", ("%s · started %s · %s"):format(K.day(s.startedAt), K.time(s.startedAt), K.plural(nb, "boss", "bosses")), x, 0, { size = 12, color = "ink3", mid = 24 })
   st.filter = st.filter or "all"
   c:seg("filter", bw, 0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
     { right = true, onPick = function(v) st.filter, st.scroll = v, 0 UI.redraw() end })
@@ -197,7 +197,7 @@ local function drawRaid(c, st, bw, bh)
     local key = "r" .. i
     local ry = y + (i - 1) * 34
     if r.k == selK then c:box(key .. "Sel", 0, ry, bw, 33, "bg3", "edge2", { sub = -7 }) end
-    c:text(key .. "T", K.hm(r.at), xs[1], ry, { size = 12, narrow = true, color = "ink3", mid = 33 })
+    c:text(key .. "T", K.hm(r.at), xs[1], ry, { size = 12, color = "ink3", mid = 33 })
     c:text(key .. "B", r.boss or "", xs[2], ry, { size = 12, color = "ink3", mid = 33, w = ws[2] })
     itemCell(c, key .. "It", xs[3], ry, ws[3], r, 33)
     drawWinner(c, key .. "W", xs[4], ry, ws[4], r, 33)
@@ -207,7 +207,8 @@ local function drawRaid(c, st, bw, bh)
       c:icon(key .. "MI", mx, ry, 12, K.TEX.note, { mid = 33, noBorder = true })
       mx = mx + 16
     end
-    c:text(key .. "M", dt, mx, ry, { size = 12, narrow = true, color = gold and "gold" or "ink3", mid = 33, w = ws[5] - (mx - xs[5]) })
+    -- a long decision ("Override · was Testaxe") wraps to a second line in its 33 px row
+    c:text(key .. "M", dt, mx, ry, { size = 12, color = gold and "gold" or "ink3", mid = 33, w = ws[5] - (mx - xs[5]), wrap = true })
     if r.reason then
       local reason = r.reason
       c:hit(key .. "MTip", xs[5], ry, ws[5], 33, nil, function(tip) tip:AddLine("Reason", 1, .82, 0) tip:AddLine(reason, 1, 1, 1, true) end)
@@ -223,12 +224,12 @@ local function drawRaid(c, st, bw, bh)
     c:hline(key .. "L", 0, ry + 33, bw)
   end
   local ly = y + math.min(fit, #list - first) * 34 + 10
-  c:text("ml", mlLine(s), 0, ly, { size = 12, narrow = true, color = "ink3", w = bw - 260 })
+  c:text("ml", mlLine(s), 0, ly, { size = 12, color = "ink3", w = bw - 260 })
   local older = #list - first - fit
   if older > 0 then
     local names, seen = {}, {}
     for i = first + fit + 1, #list do local b = list[i].boss if b and not seen[b] then seen[b] = true names[#names + 1] = b end end
-    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, narrow = true, color = "ink3", right = true, w = 250 })
+    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true, w = 250 })
   end
 end
 
@@ -362,7 +363,7 @@ local function drawEdit(o, st)
     if mst and not mst.council and (not r.decision or p) then
       local right = (mst.top and not mst.allPassed) and "Listed raiders first" or (mst.allPassed and "Everyone listed passed" or "Nobody here has it on a locked list")
       o:text("edMsL", "MS / OS roll", ix, y, { size = 12.5, color = "ink" })
-      o:text("edMsR", right, ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+      o:text("edMsR", right, ix + iw, y, { size = 11.5, color = "ink3", right = true })
       y = y + 22
       if p then y = y + UI.timeline(o, "edTl", ix, y, iw, p.endsAt, p.secs) + 6 end
       local locked = mst.msosLocked or p ~= nil
@@ -373,17 +374,17 @@ local function drawEdit(o, st)
       end })
       local sub = running and ("Running · %d s"):format(p.secs) or (locked and "Listed raiders first" or
         (slotOf(r.k) and ("%d s window"):format(mst.rollTime) or "Loot window closed"))
-      o:text("edMsSub", sub, ix + bw2 + 10, y, { size = 12, narrow = true, color = "ink3", mid = 26, w = iw - bw2 - 10 })
+      o:text("edMsSub", sub, ix + bw2 + 10, y, { size = 12, color = "ink3", mid = 26, w = iw - bw2 - 10 })
       y = y + 30
       local hf = o:text("edMsHelp", "Every raider gets MS / OS / Pass, for the game's own roll time. Raiders without the addon get one line in raid chat.",
-        ix, y, { size = 11.5, narrow = true, color = "ink3", w = iw, wrap = true })
+        ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true })
       y = y + math.ceil(hf:GetHeight()) + 8
     end
     -- rolls heard, tagged MS / OS / Pass (Roll for rank rolls)
     local rolls = api("loot", "rollsFor", r.k) or r.rolls or {}
     if #rolls > 0 then
       o:text("edRollsL", "Rolls heard", ix, y, { size = 12.5, color = "ink" })
-      if p then o:text("edRollsT", "live", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true }) end
+      if p then o:text("edRollsT", "live", ix + iw, y, { size = 11.5, color = "ink3", right = true }) end
       y = y + 20
       for i, x in ipairs(rolls) do
         if i > 4 then break end
@@ -407,7 +408,7 @@ local function drawEdit(o, st)
       local lead = rolls[1]
       if lead and lead.kind ~= "Pass" and lead.roll then
         o:text("edRollsHelp", ("Any MS roll beats every OS roll. %s leads with %s %d."):format(lead.name, lead.kind == "Roll" and "a roll of" or lead.kind, lead.roll),
-          ix, y, { size = 11.5, narrow = true, color = "ink3", w = iw })
+          ix, y, { size = 11.5, color = "ink3", w = iw })
         y = y + 18
       end
       y = y + 6
@@ -436,7 +437,7 @@ local function drawEdit(o, st)
     o:box("edO" .. i, ix, ry, iw, 25, on and "bg3" or "bg", on and "edge" or "line", { sub = -5 })
     o:rect("edO" .. i .. "Dot", ix + 8, ry + 8, 9, 9, on and "gold" or "edge2", off and .4 or 1, "ARTWORK", 1)
     o:text("edO" .. i .. "L", opt[2], ix + 24, ry, { size = 12.5, color = on and "gold" or (off and "ink3" or "ink"), mid = 25 })
-    o:text("edO" .. i .. "D", why, ix + 112, ry, { size = 11.5, narrow = true, color = "ink3", mid = 25, w = iw - 118 })
+    o:text("edO" .. i .. "D", why, ix + 112, ry, { size = 11.5, color = "ink3", mid = 25, w = iw - 118 })
     o:hit("edO" .. i .. "H", ix, ry, iw, 25, (not off) and function()
       e.decision = id
       if id == "bank" then e.wname = mst and mst.banker elseif id == "disenchant" then e.wname = mst and mst.enchanter end
@@ -470,7 +471,7 @@ local function drawEdit(o, st)
   local reasonOk = not skip or api("ml", "reason", e.reason or "") ~= nil
   if skip then
     o:text("edReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
-    o:text("edReasonR", "Shown in the public loot record on the website", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+    o:text("edReasonR", "Shown in the public loot record on the website", ix + iw, y, { size = 11.5, color = "ink3", right = true })
     local rb = o:edit("edReason", ix, y + 20, iw, 30, { maxLetters = 400, focusLook = true,
       placeholder = skip == "rank" and "Why the best wishlist rank is skipped" or "Why the raiders listed are skipped",
       onChange = function(t, user)
@@ -479,7 +480,7 @@ local function drawEdit(o, st)
         local ok = api("ml", "reason", t) ~= nil
         for _, key in ipairs({ "edGive", "edSave" }) do
           local b = o.w[key]
-          if b then b:SetEnabled(ok) b:SetAlpha(ok and 1 or .45) end
+          K.setButtonEnabled(b, ok)
         end
       end })
     if rb:GetText() ~= (e.reason or "") then rb:SetText(e.reason or "") end
@@ -493,7 +494,7 @@ local function drawEdit(o, st)
       lead = ("Listed raiders come first: %s %s this on a list and %s passed."):format(table.concat(names, ", "), #names == 1 and "has" or "have", #names == 1 and "hasn't" or "haven't")
     end
     local fs = o:text("edReasonH", lead .. " Saving now is an override. 3 to 200 characters. The reason is kept with the row, shown in the tracker and Review & send, sent to the site with the upload and shown in the public loot record on the website.",
-      ix, y, { size = 11.5, narrow = true, color = "ink3", w = iw, wrap = true, spacing = 2 })
+      ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
     y = y + math.ceil(fs:GetHeight()) + 10
   end
   local function decided() return { decision = e.decision, name = e.wname, reason = skip and e.reason or nil } end
@@ -596,20 +597,19 @@ local function drawOverride(o, st)
   y = y + 20 + 28 + 8
   -- a destination without wishlist priority gets an ordinary item only as MS / OS
   if v.wname and api("ml", "isCouncil", r.item) ~= true and not api("ml", "hasPriority", v.wname) then
-    o:text("ovKindL", v.wname .. " has no wishlist priority: recorded as", ix, y, { size = 12, narrow = true, color = "warn", mid = 24 })
+    o:text("ovKindL", v.wname .. " has no wishlist priority: recorded as", ix, y, { size = 12, color = "warn", mid = 24 })
     o:seg("ovKind", ix + iw, y, { { "MS roll", nil, "ms" }, { "OS roll", nil, "os" } }, v.kind or "ms", { right = true, onPick = function(val) v.kind = val UI.redraw() end })
     y = y + 32
   end
   o:text("ovReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
-  o:text("ovReasonR", "Shown in the public loot record on the website", ix + iw, y, { size = 11.5, narrow = true, color = "ink3", right = true })
+  o:text("ovReasonR", "Shown in the public loot record on the website", ix + iw, y, { size = 11.5, color = "ink3", right = true })
   local valid = api("ml", "reason", v.reason or "") ~= nil and dest ~= nil
   local eb = o:edit("ovReason", ix, y + 20, iw, 30, { maxLetters = 400, placeholder = "Why the outcome changes", focusLook = true,
     onChange = function(t, user)
       if not user then return end
       v.reason = t
       local ok = api("ml", "reason", t) ~= nil and (v.wname or v.dest) ~= nil
-      o.w.ovSave:SetEnabled(ok)
-      o.w.ovSave:SetAlpha(ok and 1 or .45)
+      K.setButtonEnabled(o.w.ovSave, ok)
     end })
   if eb:GetText() ~= (v.reason or "") then eb:SetText(v.reason or "") end
   y = y + 20 + 30 + 10
@@ -623,10 +623,11 @@ local function drawOverride(o, st)
     UI.redraw()
   end })
   local _, w2 = o:button("ovCancel", ix + w1 + 8, y, "Cancel", { variant = "ghost", onClick = function() st.override = nil UI.redraw() end })
-  o:text("ovSub", "Save is off until a reason is typed", ix + w1 + w2 + 22, y, { size = 12, narrow = true, color = "ink3", mid = 26 })
+  o:text("ovSub", "Save is off until a reason is typed", ix + w1 + w2 + 22, y, { size = 11.5, color = "ink3", mid = 26,
+    w = iw - w1 - w2 - 22, wrap = true })
   y = y + 26 + 12
   local fs = o:text("ovHelp", "3 to 200 characters. The reason is kept with the row, shown in the tracker and Review & send, sent to the site with the upload and shown in the public loot record on the website. The site strikes through the entry of whoever the item is recorded for.",
-    ix, y, { size = 11.5, narrow = true, color = "ink3", w = iw, wrap = true, spacing = 2 })
+    ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
   y = y + math.ceil(fs:GetHeight()) + 14
   panelBox(o, x0, y0, w, y - y0)
 end
@@ -708,7 +709,7 @@ local function drawReview(c, st, bw, bh)
     y = y + 26
     for i, r in ipairs(needs) do
       if i > 3 then
-        c:text("needMore", ("%s more on This raid."):format(#needs - 3), 6, y + 4, { size = 12, narrow = true, color = "ink3" })
+        c:text("needMore", ("%s more on This raid."):format(#needs - 3), 6, y + 4, { size = 12, color = "ink3" })
         y = y + 20
         break
       end
@@ -716,7 +717,7 @@ local function drawReview(c, st, bw, bh)
       local why, fixes = missing(r)
       itemCell(c, key .. "It", xs[1] + 6, y, ws[1] - 12, r, 52)
       c:text(key .. "B", r.boss or "", xs[2], y, { size = 12.5, color = "ink3", mid = 52, w = ws[2] })
-      c:text(key .. "Why", why, xs[3], y + 6, { size = 12.5, narrow = true, color = "ink2", w = ws[3] })
+      c:text(key .. "Why", why, xs[3], y + 6, { size = 12.5, color = "ink2", w = ws[3] })
       local bx = xs[3]
       local k = r.k
       for j, f in ipairs(fixes) do
@@ -743,13 +744,13 @@ local function drawReview(c, st, bw, bh)
   end
   y = c:sec("ovSec", 0, y + 14, bw, "Overrides", "Your reason is sent with the upload and shown in the public loot record")
   if nOver == 0 then
-    c:text("ov0", "No overrides.", 0, y, { size = 12.5, narrow = true, color = "ink3" })
+    c:text("ov0", "No overrides.", 0, y, { size = 12.5, color = "ink3" })
     y = y + 22
   else
     c:hline("ovTop", 0, y, bw)
     for i, r in ipairs(rv.overrides) do
       if i > 2 then
-        c:text("ovMore", ("%s more on This raid."):format(nOver - 2), 6, y + 4, { size = 12, narrow = true, color = "ink3" })
+        c:text("ovMore", ("%s more on This raid."):format(nOver - 2), 6, y + 4, { size = 12, color = "ink3" })
         y = y + 20
         break
       end
@@ -762,14 +763,14 @@ local function drawReview(c, st, bw, bh)
       local tn = c:text(key .. "To", to, tx, y + 2, { size = 13, color = r.wname and K.classHex(cl) or "ink2", right = true, mid = 24 })
       tx = tx - math.ceil(tn:GetStringWidth()) - 6
       if from then
-        local ar = c:text(key .. "Arrow", "→", tx, y + 2, { size = 12, narrow = true, color = "ink3", right = true, mid = 24 })
+        local ar = c:text(key .. "Arrow", "→", tx, y + 2, { size = 12, color = "ink3", right = true, mid = 24 })
         tx = tx - math.ceil(ar:GetStringWidth()) - 6
         local _, fcl = api("loot", "member", from)
         c:text(key .. "From", from, tx, y + 2, { size = 13, color = K.classHex(fcl), right = true, mid = 24 })
       else
-        c:text(key .. "From", decisionText(r), tx, y + 2, { size = 12, narrow = true, color = "ink3", right = true, mid = 24 })
+        c:text(key .. "From", decisionText(r), tx, y + 2, { size = 12, color = "ink3", right = true, mid = 24 })
       end
-      local fs = c:text(key .. "R", "Reason: " .. r.reason, 6, y + 28, { size = 12.5, narrow = true, color = "ink2", w = bw - 12, wrap = true })
+      local fs = c:text(key .. "R", "Reason: " .. r.reason, 6, y + 28, { size = 12.5, color = "ink2", w = bw - 12, wrap = true })
       local h = 28 + math.ceil(fs:GetHeight()) + 8
       c:hline(key .. "L", 0, y + h, bw)
       y = y + h + 1
@@ -783,7 +784,7 @@ local function drawReview(c, st, bw, bh)
   end
   local decided = (rv.withWinner or 0)
   c:text("strike", ("The %s on This raid. After upload the site strikes each received item through on its destination's wishlist. Bank and Disenchant strike nothing."):format(
-    decided == 1 and "decided item is" or (decided .. " decided items are")), 0, y + 10, { size = 12, narrow = true, color = "ink3", w = bw, wrap = true })
+    decided == 1 and "decided item is" or (decided .. " decided items are")), 0, y + 10, { size = 12, color = "ink3", w = bw, wrap = true })
 end
 
 function page.foot(st)
@@ -822,7 +823,7 @@ local function drawHistory(c, st, bw, bh)
   for i = 1, math.min(fit, #list - first) do
     local r = list[first + i]
     local ry = y + (i - 1) * 34
-    c:text("h" .. i .. "D", K.dateShort(r.at), xs[1], ry, { size = 12, narrow = true, color = "ink3", mid = 33 })
+    c:text("h" .. i .. "D", K.dateShort(r.at), xs[1], ry, { size = 12, color = "ink3", mid = 33 })
     c:text("h" .. i .. "B", r.boss or "", xs[2], ry, { size = 12, color = "ink3", mid = 33, w = ws[2] })
     local q
     if GetItemInfo and r.item then local _, _, q2, _, _, _, _, _, _, ic = GetItemInfo(r.item) q = q2 r.icon = r.icon or ic end
@@ -830,7 +831,7 @@ local function drawHistory(c, st, bw, bh)
     local cl = K.charClass(r.winner)
     c:classIcon("h" .. i .. "WI", xs[4], ry, 16, cl, { mid = 33 })
     c:text("h" .. i .. "W", r.wname or K.charName(r.winner) or "?", xs[4] + 23, ry, { size = 13, color = K.classHex(cl), mid = 33, w = ws[4] - 23 })
-    c:text("h" .. i .. "M", METHOD_TEXT[r.method or ""] or "", xs[5], ry, { size = 12, narrow = true, color = "ink3", mid = 33 })
+    c:text("h" .. i .. "M", METHOD_TEXT[r.method or ""] or "", xs[5], ry, { size = 12, color = "ink3", mid = 33 })
     c:hline("h" .. i .. "L", 0, ry + 33, bw)
   end
 end

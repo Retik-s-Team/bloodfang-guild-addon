@@ -4,11 +4,51 @@ The release version comes from the `addon-v<version>` tag (see `.github/workflow
 source carries it. Pushing the tag publishes the release.
 
 ## Unreleased
+- Contrast and buttons (not verified in game):
+  - Every enabled button looks enabled: ghost buttons (Roster in the All raids table, Edit, Back to raids, Keep site,
+    Cancel, the window footer's Sync now, the close x) now have the default look, white text on a light edge; danger
+    buttons (Withdraw, Remove) get a red edge. Only disabled buttons are dim (Sign up when you can't sign up, Sync now in
+    combat).
+  - Higher contrast across the window, same dark and gold look: brighter body, secondary and muted text (muted text now
+    7:1 on the background, was 4.4:1), column headers, subtitles and unselected tabs, and more visible dividers, panel
+    and input edges. Done in the colour table, so every page follows.
+  - Characters: the Last upload column shows only a date and time in one style (for example Dec 3, 8:26 AM), or a dash, and is wider. It no longer says what was uploaded. Hovering a row (name, level, chip or
+    last upload) shows the full last upload (type, date, time, state). A character on your other WoW account shows a
+    dash, since the site data has no upload time for it; its tooltip says it is on another WoW account and its uploads
+    come from there.
+  - Characters: a correctly linked current character has no Relink button on its row. Relinking is a quiet "Relink this
+    character..." action on the Link this character tab. Link... still shows on the row when the character isn't linked.
+  - Raid cards and the roster counts line show tank, healer and dps. Dps is the feed's DPS count when present, otherwise melee + ranged. A static roster is not treated as having no roles.
+  - Sync: the Site data tile shows one time: "Received 5:26 PM." when the uploader on this PC wrote the data, else
+    "Updated 5:26 PM." (the newest site data). It no longer mixes the site's build time with another section's time.
+- UI polish (not verified in game):
+  - Buttons: a disabled button of any kind is dim (muted fill, grey edge and text), so a disabled crimson Sign up no
+    longer looks clickable. A button that turns on as you type (a reason) takes its normal colours at once. Default
+    buttons such as Roster have a light edge and white text, so they no longer look disabled.
+  - Static raids (officers set the roster) have no Sign up anywhere: Home tile and list, Raids cards and table, and the
+    roster's header. They show "Roster set by officers" in grey, or an "On roster" chip when one of your characters is
+    placed. Bench and pending chips are unchanged. The crimson Sign up and the Raids badge go to open raids only.
+  - Fonts: Friz Quadrata (the game's default) for headings, labels, body text, chips, button labels, and dates and times
+    in rows. Arial Narrow only for dense numbers: levels, role counts, "31/40", ranks, rolls, tab and badge counts, step
+    numbers, and code and address boxes. A few lines wrap or have a wider column to fit the wider font (page footer
+    text, override hints, raider loot notes, the loot tracker's Decision column). The minimized roll prompt drops the
+    roll kind when your answer doesn't fit beside it.
+  - Raid cards: the subtitle stays on one line. When "Raid 1 · 40 players · Open signups" doesn't fit, it shortens
+    (down to "40 · Static").
+  - Sync: the Site data tile reads "Fresh · updated 10 min ago" (also Aging and Stale, any duration). The table rows
+    keep the short chip beside their time column.
+  - The Link page's "Main character is set on the site" tick is green like the others. The Past raids tab has its own
+    subtitle ("Raids that have ended").
+  - The sidebar's status block (dot and "Synced 7:31 PM", then "Uploader on this PC") is centred across and down the
+    sidebar footer. A line too wide for the sidebar wraps, still centred.
+  - Raid cards show the role counts the site feed gives. For a static roster the site counts officer-placed
+    characters (no sign-up) as no role, so the counts read 0 with the right total. That needs a site change (no
+    addon change).
 - Window tabs have even padding (11 px) on both sides of the label; the underline and click area span it.
 - The Characters page lists every character on your site account (not verified in game). Characters from another WoW account
   that shares this addon folder (the site feed's `me.chars`) now show after this account's ones as Linked (Linked · main
-  for your main), with "Other WoW account" in the last-upload column and no Relink button, since linking needs that
-  character logged in. Rows of this WoW account, their link secrets and the Home page are unchanged.
+  for your main), with no Relink button, since linking needs that character logged in (their last-upload
+  column now shows a dash; see above). Rows of this WoW account, their link secrets and the Home page are unchanged.
 - Uploader app 0.1.6: the first release that fetches the site feed and writes `Feed.lua` into the addon folder (release tag `uploader-app-v0.1.6`).
 - Minimap button (not verified in game): the addon's icon on the minimap's edge, with the client's round border.
   Left-click opens or closes the window, right-click opens Settings, drag moves it around the edge (square minimaps
