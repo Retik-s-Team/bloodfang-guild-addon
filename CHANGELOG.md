@@ -4,6 +4,7 @@ The release version comes from the `addon-v<version>` tag (see `.github/workflow
 source carries it. Pushing the tag publishes the release.
 
 ## Unreleased
+- Uploader app 0.1.6: the first release that fetches the site feed and writes `Feed.lua` into the addon folder (release tag `uploader-app-v0.1.6`).
 - Release builds get the site's public key from the `ADDON_SITE_PUBKEY` repo variable, so they can check site data and
   pasted site strings (Q9). Without the variable set, a release still builds without the key, as before.
 - Master loot by the guild's loot rules (`contract/SPEC.md` §3.8; not verified in game). Only the master looter, and only
