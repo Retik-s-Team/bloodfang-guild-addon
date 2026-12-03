@@ -310,16 +310,18 @@ local function drawHead(p, st, W)
   x.label:SetFontObject(K.font(14, true))
   x.label:SetTextColor(K.col("ink3"))
   if tabs then
-    local tx = 24
+    local TAB_PAD = 11 -- even padding left and right of the label; the underline and the hit area span it
+    local tx = 24 - TAB_PAD
     st.tab = st.tab or tabs[1].id
     for i, t in ipairs(tabs) do
       local on = st.tab == t.id
-      local fs = c:text("tab" .. i, t.label, tx, 83, { size = 13, color = on and "gold" or "ink3" })
+      local fs = c:text("tab" .. i, t.label, tx + TAB_PAD, 83, { size = 13, color = on and "gold" or "ink3" })
       local tw = math.ceil(fs:GetStringWidth())
       if t.n then
-        local n = c:text("tab" .. i .. "N", tostring(t.n), tx + tw + 4, 85, { size = 11, narrow = true, color = "ink3" })
+        local n = c:text("tab" .. i .. "N", tostring(t.n), tx + TAB_PAD + tw + 4, 85, { size = 11, narrow = true, color = "ink3" })
         tw = tw + 4 + math.ceil(n:GetStringWidth())
       end
+      tw = tw + 2 * TAB_PAD
       if on then c:rect("tab" .. i .. "Bar", tx, 107, tw, 2, "gold", 1, "BORDER", 2) end
       local id = t.id
       local h = c:hit("tab" .. i .. "Hit", tx, 75, tw, 34, function()
@@ -328,7 +330,7 @@ local function drawHead(p, st, W)
         UI.redraw()
       end)
       h.tab = id
-      tx = tx + tw + 22
+      tx = tx + tw + 4
     end
     c:hline("tabLine", 0, 109, hw)
   end

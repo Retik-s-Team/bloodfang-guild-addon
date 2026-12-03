@@ -140,6 +140,10 @@ def t_chrome(label):
     click(tab2)
     check(ns.ui.pst.raids.tab == "mine", label, "tab click")
     check(shown(head(ns, "tab2Bar")) and not shown(head(ns, "tab1Bar")), label, "gold underline on the active tab")
+    # the tab's underline and hit area span the label plus 11 px of padding on each side
+    bar2, hit2, lab2 = rect(lua, head(ns, "tab2Bar")), rect(lua, head(ns, "tab2Hit")), rect(lua, head(ns, "tab2"))
+    check(abs(bar2[0] - hit2[0]) < .01 and abs(bar2[2] - hit2[2]) < .01, label, "underline spans the tab hit area", (bar2, hit2))
+    check(abs((lab2[0] - bar2[0]) - 11) < .6 and abs((bar2[0] + bar2[2]) - (lab2[0] + lab2[2]) - 11) < 1.6, label, "even tab padding", (bar2, lab2))
     # header right slot stays left of the close button
     fresh = head(ns, "fresh")
     close = head(ns, "close")

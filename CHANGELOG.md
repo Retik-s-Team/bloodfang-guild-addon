@@ -4,6 +4,7 @@ The release version comes from the `addon-v<version>` tag (see `.github/workflow
 source carries it. Pushing the tag publishes the release.
 
 ## Unreleased
+- Window tabs have even padding (11 px) on both sides of the label; the underline and click area span it.
 - The Characters page lists every character on your site account (not verified in game). Characters from another WoW account
   that shares this addon folder (the site feed's `me.chars`) now show after this account's ones as Linked (Linked · main
   for your main), with "Other WoW account" in the last-upload column and no Relink button, since linking needs that
