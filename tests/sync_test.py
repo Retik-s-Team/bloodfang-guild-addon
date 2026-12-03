@@ -176,13 +176,47 @@ def r13_signup_role(label):
     check(r(GOLD_GUID, 2, "Shadow", "", "DPS") == [True], label, "R13 set with role")
     e = entry()
     _, env = decoded(e.s)
-    check(env["p"] == {"group": 2, "op": "set", "spec": "Shadow", "level": 60, "role": "DPS"}, label, "R13 payload with role", env["p"])
+    check(env["p"] == {"group": 2, "op": "set", "spec": "Shadow", "level": 60, "role": "DPS", "dpsType": "ranged"}, label, "R13 payload with role and dpsType", env["p"])
     check(golden.sig_ok(env, harness.SECRET), label, "R13 signed")
     check(e.args.role == "DPS" and e.args.spec == "Shadow" and e.args.op == "set", label, "R13 role in outbox args")
     check(e.sub == "Testchar · Shadow · DPS", label, "R13 row sub", e.sub)
     check(r(GOLD_GUID, 2, "Holy", "Late", "TANK") == [True], label, "R13 any of the three")
     _, env = decoded(entry().s)
-    check(env["p"]["role"] == "TANK" and env["p"]["note"] == "Late" and env["p"]["spec"] == "Holy", label, "R13 role and note", env["p"])
+    check(env["p"]["role"] == "TANK" and env["p"]["note"] == "Late" and env["p"]["spec"] == "Holy" and env["p"].get("dpsType") is None,
+          label, "R13 role and note, no dpsType on a tank", env["p"])
+    # dpsType helper: only Druid and Shaman choose; Hunters are always ranged, including Survival
+    dt = lua.eval("function(ns, c, s) return ns.dpsType(c, s) end")
+    choice = lua.eval("function(ns, c) return ns.dpsTypeChoice(c) end")
+    for c, sp, want in [
+        ("DRUID", "Feral (Cat)", "melee"), ("DRUID", "Feral (Bear)", "melee"), ("DRUID", "Balance", "ranged"),
+        ("DRUID", "Restoration", "ranged"), ("SHAMAN", "Enhancement", "melee"), ("SHAMAN", "Elemental", "ranged"),
+        ("SHAMAN", "Restoration", "ranged"), ("HUNTER", "Survival", "ranged"), ("HUNTER", "Marksmanship", "ranged"),
+        ("HUNTER", "Beast Mastery", "ranged"), ("WARRIOR", "Fury", "melee"), ("WARRIOR", "Protection", "melee"),
+        ("PRIEST", "Shadow", "ranged"), ("PRIEST", "Holy", "ranged"), ("ROGUE", "Combat", "melee"),
+        ("MAGE", "Frost", "ranged"), ("PALADIN", "Retribution", "melee"),
+    ]:
+        check(dt(ns, c, sp) == want, label, "R13 dpsType", c, sp, dt(ns, c, sp), want)
+    check(choice(ns, "DRUID") is True and choice(ns, "SHAMAN") is True, label, "R13 dpsTypeChoice hybrids")
+    for c in ("HUNTER", "WARRIOR", "PRIEST", "MAGE", "ROGUE", "PALADIN", "WARLOCK", None):
+        check(not choice(ns, c), label, "R13 no dpsTypeChoice", c)
+    # Hunter stays ranged even if the feed labels Survival as MELEE
+    lua.eval("""function(ns)
+      ns.CLASS_SPECS.HUNTER = { { label = "Beast Mastery", role = "RANGED" }, { label = "Marksmanship", role = "RANGED" },
+        { label = "Survival", role = "MELEE" } }
+    end""")(ns)
+    check(dt(ns, "HUNTER", "Survival") == "ranged", label, "R13 Hunter Survival always ranged")
+    # explicit dpsType, refused values, and a hybrid override
+    check(r(GOLD_GUID, 2, "Shadow", "", "DPS", "melee") == [True], label, "R13 priest can still send a type")
+    _, env = decoded(entry().s)
+    check(env["p"]["dpsType"] == "melee", label, "R13 explicit dpsType", env["p"])
+    lua.execute("GuildaddonDB.outbox = {}")
+    check(r(GOLD_GUID, 2, "Shadow", "", "DPS", "MELEE") == [True], label, "R13 MELEE reads as melee")
+    _, env = decoded(entry().s)
+    check(env["p"]["dpsType"] == "melee", label, "R13 MELEE stored as melee", env["p"])
+    lua.execute("GuildaddonDB.outbox = {}")
+    for bad in ("DPS", "tank", "", 1, True):
+        check(r(GOLD_GUID, 2, "Shadow", "", "DPS", bad) == [None, "dpsType"], label, "R13 dpsType refused", repr(bad))
+    check(entry() is None, label, "R13 refused dpsType queues nothing")
     # anything else is refused with reason "role", nothing queued
     lua.execute("GuildaddonDB.outbox = {}")
     for bad in ("MELEE", "RANGED", "dps", "Tank", "", "NONE", 1, True):

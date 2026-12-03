@@ -87,10 +87,11 @@ def texts(d):
 
 
 # ---------------------------------------------------------------- every fixture
-SIZES = {"a": (940, 640), "a2": (940, 640), "b1": (940, 640), "b2": (940, 640), "b3": (940, 640), "b4": (940, 760), "b5": (940, 720),
-         "c1": (940, 680), "c2": (940, 680), "c3": (980, 680), "d1": (1000, 660), "d2": (1000, 660), "d3": (1000, 660),
-         "f1": (980, 620), "settings": (940, 640), "home-full": (940, 640), "b5-url": (940, 720), "f1-outbox": (980, 620),
-         "f1-log": (980, 620), "ml-d2": (1000, 660), "ml-d2-override": (1000, 660), "ml-d3": (1000, 660), "ml-settings-loot": (940, 640)}
+# One window size on every page and tab (owner, 2026-12-03). The grip still scales it; pages do not pick a size.
+WIN_SIZE = (940, 640)
+SIZES = {f: WIN_SIZE for f in (
+    "a", "a2", "b1", "b2", "b3", "b4", "b5", "c1", "c2", "c3", "d1", "d2", "d3", "f1", "settings",
+    "home-full", "b5-url", "f1-outbox", "f1-log", "ml-d2", "ml-d2-override", "ml-d3", "ml-settings-loot")}
 
 
 def t_fixtures(label):
@@ -115,6 +116,55 @@ def t_fixtures(label):
             check(abs(w - SIZES[f][0]) < 1 and abs(h - SIZES[f][1]) < 1, label, f, "window size px", w, h, SIZES[f])
             # default place: centred, 20 px above the middle (the mockups' (1080 - h) / 2 - 20)
             check(abs(x - (1920 - w) / 2) < 1 and abs(y - ((1080 - h) / 2 - 20)) < 1, label, f, "window position", x, y)
+
+
+def t_window_size_stable(label):
+    """The main window stays 940x640 on every page and sub-tab (owner, 2026-12-03). A new test; it does not replace t_fixtures."""
+    lua, ns = F.build(label, "a")
+    x, y, w0, h0 = win_px(lua, ns)
+    check(abs(w0 - 940) < 1 and abs(h0 - 640) < 1, label, "home is 940x640", w0, h0)
+    sizes = [("home", w0, h0)]
+
+    def visit(tag, fn):
+        fn()
+        _, _, w, h = win_px(lua, ns)
+        sizes.append((tag, w, h))
+        check(abs(w - w0) < 1 and abs(h - h0) < 1, label, tag, "window size changed", w, h, w0, h0)
+
+    # nav pages
+    for i, (pid, name) in enumerate((
+            ("home", "Home"), ("chars", "Characters"), ("raids", "Raids & Signups"),
+            ("loot", "Loot"), ("sync", "Sync"), ("set", "Settings")), start=1):
+        visit("nav " + name, lambda i=i: click(side(ns, "nav%d" % i)))
+        # every tab on that page
+        st = ns.ui.pst[pid] if pid in ns.ui.pst else ns.ui.state(pid)
+        page = ns.ui.pages[pid]
+        tabs = ev(lua, "function(ns, id) local p = ns.ui.pages[id] return p.tabs and p.tabs(ns.ui.pst[id] or {}) end", ns, pid)
+        if tabs:
+            n = ev(lua, "function(t) return #t end", tabs)
+            for ti in range(1, (n or 0) + 1):
+                hit = head(ns, "tab%dHit" % ti)
+                if hit is not None:
+                    visit("%s tab %d" % (name, ti), lambda hit=hit: click(hit))
+    # roster is a sub-view of Raids, with its own tabs
+    ev(lua, "function(ns) ns.ui.openRoster(1) end", ns)
+    visit("roster", lambda: None)
+    tabs = ev(lua, "function(ns) local p = ns.ui.pages.raids return p.tabs and p.tabs(ns.ui.pst.raids or {}) end", ns)
+    if tabs:
+        n = ev(lua, "function(t) return #t end", tabs)
+        for ti in range(1, (n or 0) + 1):
+            hit = head(ns, "tab%dHit" % ti)
+            if hit is not None:
+                visit("roster tab %d" % ti, lambda hit=hit: click(hit))
+    # Link tab's unlinked (paste) and refused views, from their fixtures
+    for fid, tag in (("b2", "link unlinked"), ("b4", "link done"), ("b5", "link refused"), ("b5-url", "link url popup"),
+                     ("f1-outbox", "sync outbox"), ("f1-log", "sync log"), ("settings", "settings"),
+                     ("ml-settings-loot", "settings loot"), ("c2", "signup dialog"), ("d2", "loot d2")):
+        lua2, ns2 = F.build(label, fid)
+        _, _, w, h = win_px(lua2, ns2)
+        check(abs(w - 940) < 1 and abs(h - 640) < 1, label, tag, "window size", w, h)
+        sizes.append((tag, w, h))
+    check(len(sizes) >= 12, label, "visited pages and tabs", len(sizes), sizes)
 
 
 # ---------------------------------------------------------------- chrome: sidebar, header, tabs, footer
@@ -666,7 +716,7 @@ def t_raids(label):
     check(e is not None and e.state == "Pending" and e.args.spec == "Shadow" and e.args.note == "Late on Tuesday", label, "signup in the outbox")
     # the string carries the spec and the raid role picked in the dialog (Shadow starts as DPS; signup v2 `role`, additive)
     p = ev(lua, "function(ns, s) local _, _, j = ns.decodeString(s) local t = {} for k in pairs(j.p) do t[#t + 1] = k end table.sort(t) return table.concat(t, ',') end", ns, e.s)
-    check(p == "group,level,note,op,role,spec", label, "signup payload fields (with role)", p)
+    check(p == "dpsType,group,level,note,op,role,spec", label, "signup payload fields (with role and dpsType)", p)
     st = ev(lua, "function(ns) return (ns.signup.status(2)) end", ns)
     check(st == "pending", label, "status pending")
     check(text(body(ns, "card2St").label).startswith("Pending"), label, "card shows Pending")
@@ -2143,6 +2193,111 @@ def t_signup_role_char(label):
     check(not errors(ns), label, "errors", errors(ns))
 
 
+def _hybrid_rt(label):
+    """Testchar (priest), Testdru (druid), Testsha (shaman) and Testhunt (hunter), all level 60 and linked."""
+    dru, sha, hun = F.guid(0x14), F.guid(0x15), F.guid(0x16)
+    toons = dict(F.TOONS)
+    toons[dru] = {"name": "Testdru", "realm": "Testrealm", "class": "DRUID", "level": 60, "guild": "Example Guild", "t": F.T0}
+    toons[sha] = {"name": "Testsha", "realm": "Testrealm", "class": "SHAMAN", "level": 60, "guild": "Example Guild", "t": F.T0}
+    toons[hun] = {"name": "Testhunt", "realm": "Testrealm", "class": "HUNTER", "level": 60, "guild": "Example Guild", "t": F.T0}
+    chars = {F.ME: {"secret": F.SECRET, "linkedAt": F.T0 - 2 * F.DAY}, dru: {"secret": F.SECRET}, sha: {"secret": F.SECRET},
+             hun: {"secret": F.SECRET}}
+    me = F.me_section(chars=[{"guid": F.ME, "name": "Testchar", "class": "PRIEST", "level": 60, "main": True},
+                             {"guid": dru, "name": "Testdru", "class": "DRUID", "level": 60, "main": False},
+                             {"guid": sha, "name": "Testsha", "class": "SHAMAN", "level": 60, "main": False},
+                             {"guid": hun, "name": "Testhunt", "class": "HUNTER", "level": 60, "main": False}])
+    lua, ns = F._runtime(label, toons=toons, chars=chars, feed_secs=F.feed(F.T0 - 540, F.T0 - 600, me=me))
+    F._show(lua, ns, "raids", tab="raids")
+    return lua, ns
+
+
+def t_signup_dps_type(label):
+    """Melee/Ranged sub-choice only for Druid and Shaman when DPS is picked; Hunters are always ranged and get no row
+    (owner, 2026-12-03). Other classes derive it automatically. The string carries dpsType."""
+    lua, ns = _hybrid_rt(label)
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    p = lambda: ns.ui.pst.raids.panel
+    typ = lambda: [dt for dt in ("melee", "ranged") if over(ns, "dps" + dt) is not None and shown(over(ns, "dps" + dt))]
+    # priest (the player): no row, even on DPS
+    check(getattr(p(), "class") == "PRIEST", label, "starts as the player")
+    click(over(ns, "roleDPS"))
+    check(p().role == "DPS" and typ() == [], label, "priest on DPS: no Melee/Ranged row", typ())
+    check(p().dpsType == "ranged", label, "priest Shadow/Holy as DPS is ranged", p().dpsType)
+    # Druid: row appears on DPS, defaults from spec
+    click(over(ns, "charDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testdru') end", ns))
+    check(p().name == "Testdru" and getattr(p(), "class") == "DRUID", label, "switched to Testdru")
+    # default first spec is Feral (Bear) (tank group first): role Tank, no row
+    check(p().spec == "Feral (Bear)" and p().role == "TANK" and typ() == [], label, "Feral (Bear) starts as Tank, no row", p().spec, p().role, typ())
+    click(over(ns, "roleDPS"))
+    check(typ() == ["melee", "ranged"] and p().dpsType == "melee", label, "Druid DPS: row shown, Feral defaults to melee", typ(), p().dpsType)
+    lab, hint = over(ns, "pnDtL"), over(ns, "pnDtH")
+    check(text(lab) == "Melee or ranged", label, "sub-choice label", text(lab))
+    check(text(hint) == "Starts as your spec. Change it for this raid only.", label, "sub-choice hint", text(hint))
+    lr, r0 = rect(lua, lab), rect(lua, over(ns, "dpsmelee"))
+    check(r0[1] - (lr[1] + lr[3]) >= 8, label, "clear gap between the label and the buttons", lr, r0)
+    # switching spec moves the type until picked by hand
+    click(over(ns, "specDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Balance') end", ns))
+    check(p().spec == "Balance" and p().dpsType == "ranged" and p().role == "DPS", label, "Balance defaults to ranged", p().dpsType)
+    click(over(ns, "dpsmelee"))
+    check(p().dpsType == "melee" and p().dpsTypeByHand, label, "pick melee by hand")
+    click(over(ns, "specDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Feral (Cat)') end", ns))
+    check(p().spec == "Feral (Cat)" and p().dpsType == "melee", label, "hand-picked melee kept on a spec change", p().dpsType)
+    # Sign up stays off without a type
+    ev(lua, "function(ns) ns.ui.pst.raids.panel.dpsType = nil ns.ui.redraw() end", ns)
+    sub = over(ns, "pnSubmit")
+    check(not sub.IsEnabled(sub) and typ() == ["melee", "ranged"], label, "Sign up disabled without a melee/ranged pick")
+    click(over(ns, "dpsranged"))
+    sub = over(ns, "pnSubmit")
+    check(sub.IsEnabled(sub), label, "Sign up enabled with a type")
+    # leaving DPS hides the row
+    click(over(ns, "roleHEALER"))
+    check(p().role == "HEALER" and typ() == [] and p().dpsType is None, label, "Healer hides the row", typ(), p().dpsType)
+    click(over(ns, "roleDPS"))
+    click(over(ns, "dpsmelee"))
+    click(over(ns, "pnSubmit"))
+    e = ns.db().outbox["signup:2"]
+    check(e is not None and e.args.role == "DPS" and e.args.dpsType == "melee", label, "outbox args carry dpsType", e and e.args)
+    j = ev(lua, "function(ns, s) local _, _, j = ns.decodeString(s) return j.p.role, j.p.dpsType end", ns, e.s)
+    check(list(j) == ["DPS", "melee"], label, "payload dpsType", j)
+    # Shaman Enhancement is melee; Elemental is ranged
+    ev(lua, "function(ns) ns.ui.openSignup(3) end", ns)
+    click(over(ns, "charDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testsha') end", ns))
+    click(over(ns, "specDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Enhancement') end", ns))
+    check(p().role == "DPS" and p().dpsType == "melee" and typ() == ["melee", "ranged"], label, "Enhancement defaults to melee", p().role, p().dpsType)
+    click(over(ns, "specDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Elemental') end", ns))
+    check(p().dpsType == "ranged", label, "Elemental defaults to ranged", p().dpsType)
+    click(over(ns, "pnCancel"))
+    # Hunter: always ranged, no row, including Survival
+    ev(lua, "function(ns) ns.ui.openSignup(4) end", ns)
+    click(over(ns, "charDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testhunt') end", ns))
+    click(over(ns, "specDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Survival') end", ns))
+    check(getattr(p(), "class") == "HUNTER" and p().spec == "Survival" and p().role == "DPS", label, "Hunter Survival is DPS", p().spec, p().role)
+    check(typ() == [] and p().dpsType == "ranged", label, "Hunter: no row, always ranged", typ(), p().dpsType)
+    click(over(ns, "pnSubmit"))
+    e = ns.db().outbox["signup:4"]
+    j = ev(lua, "function(ns, s) local _, _, j = ns.decodeString(s) return j.p.dpsType end", ns, e.s)
+    check(j == "ranged", label, "Hunter Survival payload is ranged", j)
+    # bright buttons on the sub-choice
+    ev(lua, "function(ns) ns.ui.openSignup(3) end", ns)
+    click(over(ns, "charDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testdru') end", ns))
+    click(over(ns, "roleDPS"))
+    dim = btn_style(lua, lua.eval('function(ns) local b = ns.ui.K.newButton(UIParent) ns.ui.K.styleButton(b, "X", { disabled = true }) return b end')(ns))
+    for dt in ("melee", "ranged"):
+        b = over(ns, "dps" + dt)
+        st = btn_style(lua, b)
+        check(not b.dim and st["enabled"] and st["text"] != dim["text"] and st["bg"] != dim["bg"], label, "dpsType button bright", dt, st)
+    check(not errors(ns), label, "errors", errors(ns))
+
+
 def t_roster_roles_dps(label):
     """An old four-way role on the roster (MELEE, RANGED) shows the DPS icon on the board and the Signups tab; the Signups
     tab never says Melee or Ranged."""
@@ -2264,9 +2419,9 @@ def t_contrast_tokens(label):
     check(ratios["btnEdge"] > ratios["ink3"], label, "enabled button edge brighter than muted text", ratios)
 
 
-TESTS = [t_fixtures,t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
+TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_role_counts, t_role_counts_golden, t_signup_role, t_signup_role_char, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_role_counts, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,

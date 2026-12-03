@@ -419,6 +419,7 @@ sign-up for the same raid replaces the old string.
 | `note` | string, at most 140 characters after trim | `set` only, optional; empty means no note (the addon leaves the field out). Only officers ever see it (3.7.4). A longer note is refused with reason `note`, not `bad_envelope` |
 | `level` | integer 1..60 | optional; the signing character's level. When higher than the site's `Character.level` the site stores it first |
 | `role` | `"TANK"`, `"HEALER"` or `"DPS"` | `set` only, optional: the raid role chosen for this raid; one of TANK, HEALER, DPS; a site that does not know it ignores it and uses the spec's role. The addon sends it from the sign-up dialog's Role row (it starts as the spec's role, collapsed to the three raid roles) and refuses any other value with reason `role` before signing; with no role it leaves the field out, so the payload is exactly the one without it. Additive: `SignupV2Payload` is passthrough, so an older site accepts the string and drops the field. To honour it the site must read it (its `raidSignupRole`: the picked role first, then the spec's) |
+| `dpsType` | `"melee"` or `"ranged"` | `set` only, optional: the melee/ranged type of a DPS sign-up, so the site can count melee vs ranged DPS. The addon sends it when `role` is DPS: Druid and Shaman pick it in the dialog (it starts as the spec: Feral and Enhancement are melee, Balance and Elemental are ranged); every other class is derived automatically; Hunters are always ranged (every spec, Survival included) and never get the choice. A site that does not know the field ignores it. The addon refuses any other value with reason `dpsType`. When `role` is not DPS, or no role is sent, the field is left out. Field name `dpsType` (values `melee` / `ranged`) is what this addon uses; it should match the site's ingest field once that exists |
 
 Golden: `contract/golden/strings/signup.v2.set.txt/.json`, `signup.v2.withdraw.txt/.json` (made by the site).
 
@@ -426,7 +427,7 @@ Golden: `contract/golden/strings/signup.v2.set.txt/.json`, `signup.v2.withdraw.t
 
 1. `verifyString(raw, "signup", poster, othersOk = true)` restricted to version 2; payload by schema `SignupV2Payload`, else `bad_envelope`.
 2. Actor = the character's owner. `op:"set"` runs `signUpForRaid(owner, { group, characterId, spec, note, role, replace: true })`
-   (`role` only when the string carries it, 3.5.1)
+   (`role` and `dpsType` only when the string carries them, 3.5.1)
    (SIGNUP permission = Members and Trials, level 60, open raid, not archived or ended, one character per raid, no clash in
    the same instance). `replace: true` because switching characters in the panel is "edit sign-up with another character".
    `op:"withdraw"` runs `withdrawSignup(owner, group)`.

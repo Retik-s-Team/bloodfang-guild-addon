@@ -32,7 +32,6 @@ local ERR = { reason = "Changing a recorded decision is an override: use Overrid
   locked = "Listed raiders come first: skipping them is an override. Type a reason." }
 
 function page.tabs() return TABS end
-function page.size() return 1000, 660 end
 function page.head(st)
   if st and st.tab == "review" then return "Loot", "Check before sending. Then send it to the site." end
   return "Loot", "Where each item went this raid. Check it here, then send it to the site."
@@ -175,7 +174,7 @@ local function drawRaid(c, st, bw, bh)
   c:seg("filter", bw, 0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
     { right = true, onPick = function(v) st.filter, st.scroll = v, 0 UI.redraw() end })
   local y = 36
-  local xs, ws = K.cols(bw, { 38, 66, "fr", 92, 138, 100, 22 })
+  local xs, ws = K.cols(bw, { 38, 66, "fr", 92, 80, 100, 22 })
   c:hline("tTop", 0, y, bw)
   local hd = { "Time", "Boss", "Item", "Destination", "Decision", "Status" }
   for i, t in ipairs(hd) do c:text("hd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
@@ -229,7 +228,7 @@ local function drawRaid(c, st, bw, bh)
   if older > 0 then
     local names, seen = {}, {}
     for i = first + fit + 1, #list do local b = list[i].boss if b and not seen[b] then seen[b] = true names[#names + 1] = b end end
-    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true, w = 250 })
+    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true, w = bw })
   end
 end
 
@@ -698,7 +697,7 @@ local function drawReview(c, st, bw, bh)
   y = y + 62
   y = c:sec("needSec", 0, y + 14, bw, "Needs a decision", "Sending unlocks when this list is empty")
   local needs = rv.needs or {}
-  local xs, ws = K.cols(bw, { "fr", 100, 380 })
+  local xs, ws = K.cols(bw, { "fr", 80, 352 })
   if #needs == 0 then
     local _, h = c:banner("need0", 0, y, bw, "ok", "Every item has a decision.", nil)
     y = y + h + 6
@@ -716,7 +715,7 @@ local function drawReview(c, st, bw, bh)
       local key = "nd" .. i
       local why, fixes = missing(r)
       itemCell(c, key .. "It", xs[1] + 6, y, ws[1] - 12, r, 52)
-      c:text(key .. "B", r.boss or "", xs[2], y, { size = 12.5, color = "ink3", mid = 52, w = ws[2] })
+      c:text(key .. "B", r.boss or "", xs[2], y, { size = 12.5, color = "ink3", mid = 52, w = ws[2], wrap = true })
       c:text(key .. "Why", why, xs[3], y + 6, { size = 12.5, color = "ink2", w = ws[3] })
       local bx = xs[3]
       local k = r.k

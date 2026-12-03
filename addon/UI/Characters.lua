@@ -82,8 +82,17 @@ local function drawList(c, st, bw, bh)
   local last = api("feed", "lastUpdate")
   local rows = K.accountChars()
   local fit = math.max(1, math.floor((bh - y) / 39))
-  for i, t in ipairs(rows) do
-    if i > fit then break end
+  local first = math.min(st.listScroll or 0, math.max(0, #rows - fit))
+  st.listScroll = first
+  local scroll = #rows > fit
+  if scroll then
+    local top, h = y, fit * 39
+    c:rect("listTrack", bw - 3, top, 3, h, "line", 1, "BACKGROUND", 1)
+    local th = math.max(18, math.floor(h * fit / #rows))
+    c:rect("listThumb", bw - 3, top + math.floor((h - th) * first / (#rows - fit)), 3, th, "gold2", 1, "BORDER", 1)
+  end
+  for i = 1, math.min(fit, #rows - first) do
+    local t = rows[first + i]
     local key = "r" .. i
     local ry = y + (i - 1) * 39
     c:classIcon(key .. "Icon", xs[1], ry, 16, t.class, { mid = 38 })
@@ -262,14 +271,14 @@ local function drawDone(c, st, bw)
   local chip = K.STATE[state] or K.STATE.linked
   local y = who(c, bw, chip[1], chip[2], chip[3])
   -- Keep the existing test hooks: "Name is linked" and the site account in okSub.
-  c:text("okTitle", (me.name or "?") .. " is linked", 0, y + 16, { size = 18, color = "ink" })
+  c:text("okTitle", (me.name or "?") .. " is linked", 0, y + 12, { size = 18, color = "ink" })
   local feedMe = api("feed", "get", "me")
   local display = feedMe and feedMe.user and feedMe.user.display
   local linkedAt
   for _, l in ipairs((feedMe and feedMe.links) or {}) do if l.guid == me.guid then linkedAt = l.at end end
   local account = display and (display .. "'s site account") or "your site account"
-  c:text("okSub", "on " .. account, 0, y + 42, { size = 12.5, color = "ink2" })
-  y = y + 70
+  c:text("okSub", "on " .. account, 0, y + 36, { size = 12.5, color = "ink2" })
+  y = y + 56
 
   y = c:sec("linkSec", 0, y, bw, "On the site")
   c:hline("linkTop", 0, y, bw)
@@ -281,12 +290,12 @@ local function drawDone(c, st, bw)
   }
   local xs, ws = K.cols(bw, { 200, "fr" })
   for i, r in ipairs(facts) do
-    local ry = y + 1 + (i - 1) * 34
-    c:text("fact" .. i .. "L", r[1], xs[1], ry, { size = 13, color = "ink3", mid = 33 })
-    c:text("fact" .. i, r[2], xs[2], ry, { size = 13, mid = 33 })
-    c:hline("fact" .. i .. "Line", 0, ry + 33, bw)
+    local ry = y + 1 + (i - 1) * 28
+    c:text("fact" .. i .. "L", r[1], xs[1], ry, { size = 13, color = "ink3", mid = 27 })
+    c:text("fact" .. i, r[2], xs[2], ry, { size = 13, mid = 27 })
+    c:hline("fact" .. i .. "Line", 0, ry + 27, bw)
   end
-  y = y + 1 + #facts * 34 + 18
+  y = y + 1 + #facts * 28 + 12
 
   y = c:sec("onSec", 0, y, bw, "What this character syncs")
   c:hline("onTop", 0, y, bw)
@@ -298,13 +307,13 @@ local function drawDone(c, st, bw)
   }
   local xs2, ws2 = K.cols(bw, { 22, 200, "fr" })
   for i, r in ipairs(rows) do
-    local ry = y + 1 + (i - 1) * 34
-    c:icon("on" .. i .. "Ic", xs2[1], ry + 10, 14, K.TEX.check, { noBorder = true, coord = { 0, 1, 0, 1 }, vertex = "ok" })
-    c:text("on" .. i, r[1], xs2[2], ry, { size = 13, mid = 33 })
-    c:text("on" .. i .. "R", r[2], xs2[3], ry, { size = 12, color = "ink3", mid = 33 })
-    c:hline("on" .. i .. "L", 0, ry + 33, bw)
+    local ry = y + 1 + (i - 1) * 28
+    c:icon("on" .. i .. "Ic", xs2[1], ry + 7, 14, K.TEX.check, { noBorder = true, coord = { 0, 1, 0, 1 }, vertex = "ok" })
+    c:text("on" .. i, r[1], xs2[2], ry, { size = 13, mid = 27 })
+    c:text("on" .. i .. "R", r[2], xs2[3], ry, { size = 12, color = "ink3", mid = 27 })
+    c:hline("on" .. i .. "L", 0, ry + 27, bw)
   end
-  y = y + 1 + #rows * 34 + 20
+  y = y + 1 + #rows * 28 + 12
 
   local _, ow = c:button("openSite", 0, y, "Open on the site", { onClick = function() st.urlPopup = true UI.redraw() end,
     tip = function(tt) tt:SetText("Open on the site", 1, 1, 1) tt:AddLine("Shows the site's link page address to copy into your browser.", K.col("ink2"), true) end })
@@ -368,16 +377,12 @@ local function linkView(st)
   if K.isLinked(state) and not st.relink then return "done" end
   return "paste"
 end
-function page.size(st)
-  if st.tab == "link" then
-    local v, refused = linkView(st)
-    if v == "done" then return 940, 760 end
-    if v == "paste" and refused then return 940, 720 end
-  end
-  return 940, 640
+function page.wheel(st, d)
+  -- The list of characters scrolls by rows; the Link tab uses the window body's scroll frame instead.
+  if st.tab == "link" then return false end
+  st.listScroll = math.max(0, (st.listScroll or 0) - d)
 end
-
-function page.onTab(st) st.urlPopup = nil end
+function page.onTab(st) st.urlPopup, st.listScroll, st.bodyScroll = nil, 0, 0 end
 function page.render(c, st, bw, bh, o, ow, oh)
   if st.tab == "link" then
     local v, refused = linkView(st)

@@ -16,6 +16,13 @@ source carries it. Pushing the tag publishes the release.
   - An old Melee or Ranged role from the site shows as DPS: in the sign-up dialog and as the DPS icon on roster rows and
     the Signups tab.
   - The golden feed sample now carries a DPS count; the addon shows that count (0 is 0, not melee + ranged).
+  - A DPS sign-up also carries `dpsType` (`melee` or `ranged`) so the site can count melee vs ranged DPS. Druid and Shaman
+    see a Melee or Ranged row under Role when DPS is picked, starting from the spec (Feral and Enhancement are melee,
+    Balance and Elemental are ranged). Every other class is derived automatically. Hunters are always ranged (every
+    spec, Survival included) and do not get the choice.
+- The main window stays one size on every page and tab (not verified in game): 940×640 (the user's scale still applies
+  if they drag the corner). The Link tab's linked view, and any other page taller than the pane, scroll inside the
+  window instead of growing it.
 - Contrast and buttons (not verified in game):
   - Every enabled button looks enabled: ghost buttons (Roster in the All raids table, Edit, Back to raids, Keep site,
     Cancel, the window footer's Sync now, the close x) now have the default look, white text on a light edge; danger

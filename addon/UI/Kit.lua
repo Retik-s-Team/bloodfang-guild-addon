@@ -273,6 +273,16 @@ function Comp:ClearAllPoints() for _, r in ipairs(self._parts) do r:ClearAllPoin
 local function main(c) return c.bg or c.label or c.frame or c._parts[1] end
 function Comp:IsShown() local p = main(self) return p ~= nil and p:IsShown() end
 function Comp:IsVisible() local p = main(self) return p ~= nil and p:IsVisible() end
+function Comp:GetBottom()
+  local lo
+  for _, r in ipairs(self._parts) do
+    if r.GetBottom and (not r.IsShown or r:IsShown()) then
+      local b = r:GetBottom()
+      if b and (not lo or b < lo) then lo = b end
+    end
+  end
+  return lo
+end
 local function comp(parts) local c = setmetatable({ _parts = {} }, Comp) for k, v in pairs(parts) do c[k] = v c._parts[#c._parts + 1] = v end return c end
 local function at(r, f, x, y, w, h)
   r:ClearAllPoints()
@@ -329,6 +339,20 @@ function Canvas:get(key, ctor)
   return w, fresh
 end
 function Canvas:has(key) return self.used[key] == true end
+-- The bottom of the lowest used widget, in this canvas's units: the height a scroll child needs to show everything.
+function Canvas:contentHeight()
+  local top = self.frame.GetTop and self.frame:GetTop()
+  if not top then return 0 end
+  local lo = top
+  for k in pairs(self.used) do
+    local w = self.w[k]
+    if w and (not w.IsShown or w:IsShown()) and w.GetBottom then
+      local b = w:GetBottom()
+      if b and b < lo then lo = b end
+    end
+  end
+  return math.max(0, top - lo)
+end
 
 -- A wrapped string gets an explicit height (its measured lines), so every line shows whether or not the renderer grows
 -- an unsized string to fit; an unwrapped one goes back to its natural height (0 = automatic).

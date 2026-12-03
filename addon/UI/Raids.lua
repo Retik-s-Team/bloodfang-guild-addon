@@ -17,7 +17,6 @@ end)() end
 local function modeText(r) return r.mode == "static" and "Static roster" or "Open signups" end
 
 function page.tabs(st) return st.view == "roster" and ROSTER_TABS or LIST_TABS end
-function page.size(st) if st.view == "roster" then return 980, 680 end return 940, 680 end
 function page.head(st)
   if st.view == "roster" then
     local r = raidOf(st.group) or {}
@@ -301,7 +300,7 @@ local function drawRoster(c, st, bw, bh)
     return
   end
   -- groups board
-  local poolW = 196
+  local poolW = 180
   local gw = bw - poolW - 14
   local colW = math.floor((gw - 24) / 4)
   local groups = math.max(1, math.ceil((tonumber(r.size) or 40) / 5))
@@ -368,6 +367,7 @@ end
 -- ---------------------------------------------------------------- c2: the sign-up panel
 local ERR = { group = "That raid isn't open for sign-ups.", char = "Pick one of your linked characters.", spec = "Pick a spec of this class.",
   role = "Pick a role: Tank, Healer or DPS.",
+  dpsType = "Pick Melee or Ranged.",
   note = "The note is longer than 140 characters.", ["not-linked"] = "This character isn't linked yet." }
 
 local function eligible()
@@ -397,6 +397,8 @@ local function roleOf(class, spec) return api(nil, "specRole", class, spec) end
 -- character's own default role first, then the spec's; the feed has no per-character default role yet. When it does
 -- (a `role` on me.chars[]), read it here first: ns.raidRole(charDefault) or ns.raidRole(roleOf(class, spec)).
 local function startRole(class, spec) return ns.raidRole(roleOf(class, spec)) end
+local function startDpsType(class, spec) return ns.dpsType(class, spec) end
+local function showDpsType(p) return p.role == "DPS" and ns.dpsTypeChoice(p.class) end
 
 function UI.openSignup(group)
   local st = UI.state("raids")
@@ -407,6 +409,7 @@ function UI.openSignup(group)
     -- the sign-up's own role (the pending change's, else the feed's, an old MELEE or RANGED read as DPS); an entry from an
     -- older addon has none: the spec's role below
     p.guid, p.spec, p.edit, p.role = d.guid, d.spec, true, ns.raidRole(d.role)
+    p.dpsType = ns.dpsTypeValue(d.dpsType) or (d.entry and d.entry.args and ns.dpsTypeValue(d.entry.args.dpsType))
     if d.entry and d.entry.args and d.entry.args.note then p.note = d.entry.args.note end
   else
     for _, e in ipairs(list) do if e.ok and e.guid == UnitGUID("player") then p.guid = e.guid end end
@@ -418,6 +421,9 @@ function UI.openSignup(group)
   -- so a spec change keeps it.
   p.role = p.role or startRole(p.class, p.spec)
   p.roleByHand = false
+  -- dpsType is only for DPS; a feed or pending value wins when present, else the spec (Hunters always ranged).
+  if p.role == "DPS" then p.dpsType = p.dpsType or startDpsType(p.class, p.spec) else p.dpsType = nil end
+  p.dpsTypeByHand = false
   st.panel = p
   UI.show("raids")
 end
@@ -431,7 +437,13 @@ local function drawPanel(o, st, ow, oh)
   local p = st.panel
   local r = raidOf(p.group) or { group = p.group }
   o:rect("veil", 0, 0, ow, oh, "veil", .66, "BACKGROUND", -8)
-  local x0, y0, w = 150, 30, 430
+  local x0, w = 150, 430
+  -- Height of the panel (independent of y0). The Melee/Ranged row must still fit in the
+  -- overlay above the window footer at the fixed 940x640 size.
+  local extra = showDpsType(p) and 76 or 0
+  local hEst = 375 + extra + (p.err and 24 or 0) + 8
+  local y0 = math.max(6, math.floor((oh - hEst) / 2))
+  if y0 + hEst > oh - 8 then y0 = 6 end
   local key = "pn"
   local function close() st.panel = nil UI.redraw() end
   -- Esc closes the dialog first (Window.lua UI.dialog); the window's close X stays for the window.
@@ -448,7 +460,7 @@ local function drawPanel(o, st, ow, oh)
   sub[#sub + 1] = modeText(r)
   o:text(key .. "Sub", table.concat(sub, " · "), x0 + 56, y0 + 35, { size = 11.5, color = "ink3", w = w - 56 - 18 - 28 })
   o:hline(key .. "TL", x0, y0 + 62, w)
-  local y = y0 + 63 + 14
+  local y = y0 + 63 + 8
   local ix, iw = x0 + 18, w - 36
   -- character
   o:text(key .. "CharL", "Character", ix, y, { size = 12, color = "ink2" })
@@ -465,10 +477,12 @@ local function drawPanel(o, st, ow, oh)
         p.guid, p.class, p.name, p.level, p.main = it.e.guid, it.e.class, it.e.name, it.e.level, it.e.main
         p.spec = defaultSpec(p.guid, p.class)
         p.role, p.roleByHand = startRole(p.class, p.spec), false
+        p.dpsType = p.role == "DPS" and startDpsType(p.class, p.spec) or nil
+        p.dpsTypeByHand = false
         UI.redraw()
       end)
     end })
-  y = y + 21 + 28 + 12
+  y = y + 21 + 28 + 8
   -- spec
   local active, pts
   if p.guid == UnitGUID("player") then active, pts = api(nil, "activeSpec", lastSpecFor(p.guid)) end
@@ -486,10 +500,15 @@ local function drawPanel(o, st, ow, oh)
       K.openMenu(self, items, function(v)
         p.spec = v
         if not p.roleByHand then p.role = startRole(p.class, v) end
+        if p.role == "DPS" then
+          if not p.dpsTypeByHand then p.dpsType = startDpsType(p.class, v) end
+        else
+          p.dpsType, p.dpsTypeByHand = nil, false
+        end
         UI.redraw()
       end)
     end })
-  y = y + 21 + 28 + 12
+  y = y + 21 + 28 + 8
   -- role: Tank, Healer, DPS as one segmented control (the chosen one crimson, the others bright default buttons)
   o:text(key .. "RoleL", "Role", ix, y, { size = 12, color = "ink2" })
   local roles = ns.RAID_ROLES
@@ -500,12 +519,39 @@ local function drawPanel(o, st, ow, oh)
     local bx = ix + (i - 1) * (segW - 1)
     local bwi = (i == #roles) and (ix + iw - bx) or segW
     local b = o:button("role" .. rr, bx, y + 24, ns.RAID_ROLE_LABEL[rr], { variant = on and "pri" or "default", role = rr, w = bwi, h = 28,
-      onClick = function() p.role, p.roleByHand = rr, true UI.redraw() end })
+      onClick = function()
+        p.role, p.roleByHand = rr, true
+        if rr == "DPS" then
+          if not p.dpsTypeByHand then p.dpsType = startDpsType(p.class, p.spec) end
+        else
+          p.dpsType, p.dpsTypeByHand = nil, false
+        end
+        UI.redraw()
+      end })
     b:SetFrameLevel(o.frame:GetFrameLevel() + (on and 3 or 2))
   end
-  y = y + 24 + 28 + 6
+  y = y + 24 + 28 + 4
   o:text(key .. "RoleH", "Starts as your spec's role. Change it for this raid only.", ix, y, { size = 11.5, color = "ink3", w = iw })
-  y = y + 16 + 12
+  y = y + 16 + 6
+  -- Melee/Ranged: only when DPS is picked and only for Druid and Shaman (owner, 2026-12-03). Other classes, Hunters
+  -- included, derive it automatically and do not see this row.
+  if showDpsType(p) then
+    o:text(key .. "DtL", "Melee or ranged", ix, y, { size = 12, color = "ink2" })
+    local types = ns.DPS_TYPES
+    local segW2 = math.floor(iw / #types)
+    for i, dt in ipairs(types) do
+      local on = p.dpsType == dt
+      local bx = ix + (i - 1) * (segW2 - 1)
+      local bwi = (i == #types) and (ix + iw - bx) or segW2
+      local icon = dt == "melee" and "MELEE" or "RANGED"
+      local b = o:button("dps" .. dt, bx, y + 24, ns.DPS_TYPE_LABEL[dt], { variant = on and "pri" or "default", role = icon, w = bwi, h = 28,
+        onClick = function() p.dpsType, p.dpsTypeByHand = dt, true UI.redraw() end })
+      b:SetFrameLevel(o.frame:GetFrameLevel() + (on and 3 or 2))
+    end
+    y = y + 24 + 28 + 4
+    o:text(key .. "DtH", "Starts as your spec. Change it for this raid only.", ix, y, { size = 11.5, color = "ink3", w = iw })
+    y = y + 16 + 6
+  end
   -- note
   o:text(key .. "NoteL", "Note " .. K.paint("ink3", "· optional, officers only"), ix, y, { size = 12, color = "ink2" })
   local count = o:text(key .. "NoteN", "0/140", ix + iw, y, { size = 11.5, color = "ink3", right = true })
@@ -513,19 +559,20 @@ local function drawPanel(o, st, ow, oh)
     onChange = function(text, user) if user then p.note = text end count:SetText(((select(2, text:gsub("[^\128-\191]", "")))) .. "/140") end })
   if eb:GetText() ~= (p.note or "") then eb:SetText(p.note or "") end
   count:SetText(((select(2, (p.note or ""):gsub("[^\128-\191]", "")))) .. "/140")
-  y = y + 21 + 30 + 5
+  y = y + 21 + 30 + 4
   local help = o:text(key .. "Help", "Sends on your next sync: the uploader on this PC, or a guildmate's relay.", ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
   y = y + math.max(16, help:GetHeight() + 2)
   if p.err then
     local err = o:text(key .. "Err", p.err, ix, y + 4, { size = 11.5, color = "bad", w = iw, wrap = true, spacing = 2 })
     y = y + math.max(20, err:GetHeight() + 6)
   end
-  y = y + 14
+  y = y + 8
   o:hline(key .. "FL", x0, y, w)
-  local fy = y + 12
-  local _, bw1 = o:button("pnSubmit", ix, fy, p.edit and "Save" or "Sign up", { variant = "pri", disabled = not (p.guid and p.spec and p.role),
+  local fy = y + 8
+  local needType = showDpsType(p)
+  local _, bw1 = o:button("pnSubmit", ix, fy, p.edit and "Save" or "Sign up", { variant = "pri", disabled = not (p.guid and p.spec and p.role and (not needType or p.dpsType)),
     onClick = function()
-      local ok, err = api("signup", "set", p.guid, p.group, p.spec, p.note, p.role)
+      local ok, err = api("signup", "set", p.guid, p.group, p.spec, p.note, p.role, p.role == "DPS" and p.dpsType or nil)
       if ok then st.panel = nil else p.err = ERR[err or ""] or ("The sign-up wasn't saved (" .. tostring(err) .. ").") end
       UI.redraw()
     end })
@@ -540,7 +587,7 @@ local function drawPanel(o, st, ow, oh)
   else
     o:text(key .. "One", "One character per raid", ix + iw, fy, { size = 11.5, color = "ink3", right = true, mid = 26 })
   end
-  local h = fy + 26 + 12 - y0
+  local h = fy + 26 + 8 - y0
   o:box(key .. "Box", x0, y0, w, h, "bg", "edge", { sub = -6 })
   -- swallow clicks on the veil
   o:hit("veilHit", 0, 0, ow, oh, function() end)

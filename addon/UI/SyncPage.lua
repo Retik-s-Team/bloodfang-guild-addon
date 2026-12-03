@@ -11,7 +11,6 @@ local page = { id = "sync", label = "Sync" }
 local TABS = { { label = "Status", id = "status" }, { label = "Outbox", id = "outbox" }, { label = "Log", id = "log" } }
 local WAITING = { Pending = true, Relayed = true, Sent = true, Conflict = true, Refused = true }
 function page.tabs() return TABS end
-function page.size() return 980, 620 end
 function page.head() return "Sync", "How site data reaches the addon and how your signups and loot reach the site" end
 
 -- Guildmates by their short name (no realm).
@@ -109,7 +108,7 @@ local function siteData(c, x, y, w)
   y = c:sec("dataSec", x, y, w, "Site data")
   c:hline("dataTop", x, y, w)
   -- Time ("12:59 PM") and chip ("Stale · 59 min") columns at their widest content, so the section names fit on one line.
-  local xs, ws = K.cols(w, { "fr", 52, 92 })
+  local xs, ws = K.cols(w, { "fr", 48, 76 })
   for i, s in ipairs(SECTIONS) do
     local ry = y + 1 + (i - 1) * 32
     local sec = api("feed", "section", s[1])
