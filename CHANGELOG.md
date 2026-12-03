@@ -4,6 +4,7 @@ The release version comes from the `addon-v<version>` tag (see `.github/workflow
 source carries it. Pushing the tag publishes the release.
 
 ## Unreleased
+- Uploader app 0.1.6: the first release that fetches the site feed and writes `Feed.lua` into the addon folder (release tag `uploader-app-v0.1.6`).
 - Minimap button (not verified in game): the addon's icon on the minimap's edge, with the client's round border.
   Left-click opens or closes the window, right-click opens Settings, drag moves it around the edge (square minimaps
   too). Its place is kept for the WoW account (`settings.minimap`, 215 degrees by default). Settings > General >
