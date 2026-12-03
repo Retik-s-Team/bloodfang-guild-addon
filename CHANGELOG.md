@@ -12,12 +12,13 @@ source carries it. Pushing the tag publishes the release.
   - Higher contrast across the window, same dark and gold look: brighter body, secondary and muted text (muted text now
     7:1 on the background, was 4.4:1), column headers, subtitles and unselected tabs, and more visible dividers, panel
     and input edges. Done in the colour table, so every page follows.
-  - Characters: the Last upload column shows only a time or a dash, and is wider. Hovering a row (name, level, chip or
+  - Characters: the Last upload column shows only a date and time in one style (for example Dec 3, 8:26 AM), or a dash, and is wider. It no longer says what was uploaded. Hovering a row (name, level, chip or
     last upload) shows the full last upload (type, date, time, state). A character on your other WoW account shows a
     dash, since the site data has no upload time for it; its tooltip says it is on another WoW account and its uploads
     come from there.
   - Characters: a correctly linked current character has no Relink button on its row. Relinking is a quiet "Relink this
     character..." action on the Link this character tab. Link... still shows on the row when the character isn't linked.
+  - Raid cards and the roster counts line show tank, healer and dps. Dps is the feed's DPS count when present, otherwise melee + ranged. A static roster is not treated as having no roles.
   - Sync: the Site data tile shows one time: "Received 5:26 PM." when the uploader on this PC wrote the data, else
     "Updated 5:26 PM." (the newest site data). It no longer mixes the site's build time with another section's time.
 - UI polish (not verified in game):

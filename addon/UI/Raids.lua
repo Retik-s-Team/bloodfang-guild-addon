@@ -70,9 +70,10 @@ function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
 -- ---------------------------------------------------------------- c1: cards and table
 local function roleCounts(c, key, xr, y, counts)
   local x = xr
-  for i = 4, 1, -1 do
-    local role = ns.ROLE_ORDER and ns.ROLE_ORDER[i] or ({ "TANK", "HEALER", "MELEE", "RANGED" })[i]
-    local fs = c:text(key .. role, tostring((counts and counts[role]) or 0), x, y, { size = 12, narrow = true, color = "ink3", right = true })
+  local roles = K.COUNT_ROLES
+  for i = #roles, 1, -1 do
+    local role = roles[i]
+    local fs = c:text(key .. role, tostring(K.roleCount(counts, role)), x, y, { size = 12, narrow = true, color = "ink3", right = true })
     x = x - math.ceil(fs:GetStringWidth()) - 3
     c:roleIcon(key .. role .. "I", x - 13, y, 13, role)
     x = x - 13 - 5
@@ -353,10 +354,10 @@ local function drawRoster(c, st, bw, bh)
   local ly = y + math.max(boardH, poolH) + 10
   local counts = r.counts or {}
   local x = 0
-  local words = { TANK = { "tank", "tanks" }, HEALER = { "healer", "healers" }, MELEE = { "melee", "melee" }, RANGED = { "ranged", "ranged" } }
-  for _, role in ipairs({ "TANK", "HEALER", "MELEE", "RANGED" }) do
+  local words = { TANK = { "tank", "tanks" }, HEALER = { "healer", "healers" }, DPS = { "dps", "dps" } }
+  for _, role in ipairs(K.COUNT_ROLES) do
     c:roleIcon("cnt" .. role .. "I", x, ly, 13, role)
-    local n = counts[role] or 0
+    local n = K.roleCount(counts, role)
     local fs = c:text("cnt" .. role, n .. " " .. (n == 1 and words[role][1] or words[role][2]), x + 17, ly, { size = 12, color = "ink3" })
     x = x + 17 + math.ceil(fs:GetStringWidth()) + 14
   end

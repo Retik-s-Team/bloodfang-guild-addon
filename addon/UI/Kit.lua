@@ -73,7 +73,26 @@ K.NAV_ICON = { home = "Interface\\Icons\\INV_Misc_Rune_01", chars = "Interface\\
   sync = "Interface\\Icons\\INV_Misc_Note_01", set = "Interface\\Icons\\INV_Misc_Gear_01" }
 -- Role glyphs: client spell icons (the mockup's shield / cross / sword / target).
 K.ROLE_ICON = { TANK = "Interface\\Icons\\Ability_Warrior_DefensiveStance", HEALER = "Interface\\Icons\\Spell_Holy_FlashHeal",
-  MELEE = "Interface\\Icons\\Ability_MeleeDamage", RANGED = "Interface\\Icons\\Ability_Marksmanship" }
+  MELEE = "Interface\\Icons\\Ability_MeleeDamage", RANGED = "Interface\\Icons\\Ability_Marksmanship",
+  DPS = "Interface\\Icons\\Ability_MeleeDamage" }
+-- Card/roster role counts: Tank, Healer, DPS. DPS is counts.DPS when the feed has it, otherwise MELEE+RANGED
+-- (SPEC 3.7.2). Static rosters are not treated as role-less; the numbers come from the feed as they are.
+K.COUNT_ROLES = { "TANK", "HEALER", "DPS" }
+function K.roleCount(counts, role)
+  if type(counts) ~= "table" then return 0 end
+  local function num(k)
+    local v = counts[k]
+    if v == nil and type(k) == "string" then
+      v = counts[string.upper(k)] or counts[string.lower(k)]
+    end
+    return tonumber(v) or 0
+  end
+  if role == "DPS" then
+    if counts.DPS ~= nil or counts.dps ~= nil then return num("DPS") end
+    return num("MELEE") + num("RANGED")
+  end
+  return num(role)
+end
 local INSTANCE_ICON = {
   ["Molten Core"] = "Interface\\Icons\\Spell_Fire_Incinerate", ["Blackwing Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_Black",
   ["Upper Blackrock Spire"] = "Interface\\Icons\\INV_Misc_Idol_03", ["Onyxia's Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
@@ -159,6 +178,8 @@ function K.hm(t) if not t then return "" end return clean(dateFn("%I:%M", t)) en
 function K.day(t) if not t then return "" end return dateFn("%a %b ", t) .. tonumber(dateFn("%d", t)) end
 function K.dayLong(t) if not t then return "" end return dateFn("%A, %b ", t) .. tonumber(dateFn("%d", t)) end
 function K.dateShort(t) if not t then return "" end return dateFn("%b ", t) .. tonumber(dateFn("%d", t)) end
+-- One consistent date+time, e.g. "Dec 3, 8:26 AM".
+function K.dateTime(t) if not t then return "" end return K.dateShort(t) .. ", " .. K.time(t) end
 function K.range(s, e) if not s then return "" end return K.time(s) .. (e and ("-" .. K.time(e)) or "") end
 -- A time that is today: "7:31 PM", else "Nov 22".
 function K.when(t)

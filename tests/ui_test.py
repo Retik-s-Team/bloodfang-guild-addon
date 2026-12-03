@@ -87,7 +87,7 @@ def texts(d):
 
 
 # ---------------------------------------------------------------- every fixture
-SIZES = {"a": (940, 640), "a2": (940, 640), "b1": (940, 640), "b2": (940, 640), "b3": (940, 640), "b4": (940, 640), "b5": (940, 720),
+SIZES = {"a": (940, 640), "a2": (940, 640), "b1": (940, 640), "b2": (940, 640), "b3": (940, 640), "b4": (940, 760), "b5": (940, 720),
          "c1": (940, 680), "c2": (940, 680), "c3": (980, 680), "d1": (1000, 660), "d2": (1000, 660), "d3": (1000, 660),
          "f1": (980, 620), "settings": (940, 640), "home-full": (940, 640), "b5-url": (940, 720), "f1-outbox": (980, 620),
          "f1-log": (980, 620), "ml-d2": (1000, 660), "ml-d2-override": (1000, 660), "ml-d3": (1000, 660), "ml-settings-loot": (940, 640)}
@@ -548,6 +548,10 @@ def t_link(label):
     lua, ns = F.build(label, "b4")
     check(text(body(ns, "okTitle")).endswith(" is linked"), label, "b4 title")
     check("Testuser" in text(body(ns, "okSub")), label, "b4 account name")
+    check(text(body(ns, "whoState").label) in ("Linked", "Linked · main"), label, "b4 Linked badge", text(body(ns, "whoState").label))
+    check(shown(body(ns, "openSite")) and text(body(ns, "openSite").label) == "Open on the site", label, "b4 Open on the site")
+    check(shown(body(ns, "relink")) and text(body(ns, "relink").label).startswith("Relink"), label, "b4 secondary Relink")
+    check(text(body(ns, "fact3")) in ("-",) or TIME_OR_DASH.match(text(body(ns, "fact3")) or ""), label, "b4 last upload fact", text(body(ns, "fact3")))
     check(body(ns, "done") is None or not shown(body(ns, "done")), label, "R3: no Done button on b4")
     click(body(ns, "goRaids"))
     check(ns.ui.current == "raids", label, "Go to Raids & Signups")
@@ -1922,12 +1926,36 @@ def t_bright_buttons(label):
     check(d["enabled"] and d["text"] == white, label, "Sync now bright again after combat", d)
 
 
-TIME_OR_DASH = __import__("re").compile(r"^(-|refused [A-Z][a-z]{2} \d{1,2}|[A-Z][a-z]{2} \d{1,2}|[A-Za-z ]+, \d{1,2}:\d{2} [AP]M)$")
+TIME_OR_DASH = __import__("re").compile(r"^(-|[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M)$")
 
 
 def tip_lines(lua):
     tip = lua.globals().GameTooltip
     return [text(tip.GetLine(tip, i)) for i in range(1, tip.NumLines(tip) + 1)]
+
+
+
+def t_role_counts(label):
+    """Raid cards and the roster counts line read tank/healer/dps generically. DPS is counts.DPS when present, else MELEE+RANGED. Static raids still show the feed's role counts."""
+    lua, ns = F.build(label, "c1")
+    # fixture Raid 1 counts are TANK 4, HEALER 8, MELEE 9, RANGED 10
+    check(body(ns, "card1RoleMELEE") is None or not shown(body(ns, "card1RoleMELEE")), label, "card has no MELEE cell")
+    check(shown(body(ns, "card1RoleDPS")), label, "card has a DPS cell")
+    check(text(body(ns, "card1RoleDPS")) == "19", label, "DPS falls back to MELEE+RANGED", text(body(ns, "card1RoleDPS")))
+    check(text(body(ns, "card1RoleTANK")) == "4", label, "TANK from counts")
+    check(text(body(ns, "card1RoleHEALER")) == "8", label, "HEALER from counts")
+    # an explicit DPS key wins over the sum; a static raid still shows those roles
+    lua2, ns2 = F.build(label, "c1")
+    ev(lua2, """function(ns)
+      local r = ns.ui.K.upcoming(1)[1].raid
+      r.mode = "static"
+      r.counts.DPS = 9
+      r.counts.TANK, r.counts.HEALER = 2, 3
+      r.counts.MELEE, r.counts.RANGED = 100, 100
+    end""", ns2)
+    ns2.ui.redraw()
+    check(text(body(ns2, "card1RoleDPS")) == "9", label, "explicit DPS wins, including on a static raid", text(body(ns2, "card1RoleDPS")))
+    check(text(body(ns2, "card1RoleTANK")) == "2" and text(body(ns2, "card1RoleHEALER")) == "3", label, "static raid still shows tank/healer")
 
 
 def t_characters_last_upload(label):
@@ -1958,7 +1986,8 @@ def t_characters_last_upload(label):
     lua, ns = F._runtime(label, outbox=outbox, feed_secs=F.feed(F.T0 - 540, F.T0 - 600))
     F._show(lua, ns, "chars", tab="list")
     last = body(ns, "r1Last")
-    check(text(last).startswith("Guild bank, ") and TIME_OR_DASH.match(text(last)), label, "local last upload", text(last))
+    want = ev(lua, "function(ns, t) return ns.ui.K.dateTime(t) end", ns, F.T0 - 1500)
+    check(text(last) == want and TIME_OR_DASH.match(text(last)), label, "local last upload is date and time only", text(last), want)
     check(last.GetStringWidth(last) <= rect(lua, last)[2] + EPS, label, "last upload fits its column", last.GetStringWidth(last), rect(lua, last))
     lua.globals().E2E_ENTER(body(ns, "r1Tip"))
     ls = tip_lines(lua)
@@ -2030,7 +2059,7 @@ def t_contrast_tokens(label):
 
 TESTS = [t_fixtures,t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_role_counts, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
