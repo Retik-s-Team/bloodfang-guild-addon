@@ -277,7 +277,7 @@ local function newAccountId()
 end
 ns.WINDOW_SCALE_MIN, ns.WINDOW_SCALE_MAX = 0.6, 1.4
 -- The settings this build uses (Settings page, Comms, the window's position).
-local SETTINGS = { location = true, toast = true, pos = true }
+local SETTINGS = { location = true, toast = true, pos = true, banker = true, enchanter = true }
 
 -- All saved data is account-wide (## SavedVariables, one file per WoW account); characters are keyed by GUID.
 ns.on("ADDON_LOADED", function(name)

@@ -29,9 +29,10 @@ pub use update::{latest_addon, latest_addon_any, latest_app, install_addon, inst
 
 /// Types the uploader may post to the site's uploader endpoint (contract/SPEC.md 3.1 and 4.3).
 pub const TYPES: &[&str] = &["gbank", "recipes", "ranks", "signup", "loot", "link"];
-/// The one version of each type in `TYPES` that the site's uploader path reads. `signup` v1 is for the
+/// The versions of each type in `TYPES` that the site's uploader path reads. `signup` v1 is for the
 /// calendar paste form only and `link` v1 needs the `link-ok` answer pasted back, so neither is posted.
-pub const VERSIONS: &[(&str, &str)] = &[("gbank", "1"), ("recipes", "1"), ("ranks", "1"), ("signup", "2"), ("loot", "1"), ("link", "2")];
+/// `loot` v1 and v2 are both posted (v2 adds the master-loot decision fields, contract/SPEC.md 3.8).
+pub const VERSIONS: &[(&str, &str)] = &[("gbank", "1"), ("recipes", "1"), ("ranks", "1"), ("signup", "2"), ("loot", "1"), ("loot", "2"), ("link", "2")];
 const BATCH: usize = 20;
 
 /// Whether the uploader posts `!BF:<ty>:v<ver>:` strings.
@@ -415,13 +416,15 @@ mod tests {
             "\t\t{ [\"s\"] = \"!BF:signup:v2:Sg2\" }, -- [3]\n",
             "\t\t{ [\"s\"] = \"!BF:signup:v20:Big\" }, -- [4]\n",
             "\t\t{ [\"s\"] = \"!BF:link-ok:v1:Ok1\" }, -- [5]\n",
+            "\t\t{ [\"s\"] = \"!BF:loot:v2:Lv2\" }, -- [6]\n",
+            "\t\t{ [\"s\"] = \"!BF:loot:v3:Lv3\" }, -- [7]\n",
             "\t},\n",
             "}\n",
         );
         let (got, skipped) = extract_counted(sv);
-        assert_eq!(got, vec!["!BF:signup:v2:Sg2", "!BF:link:v2:Lk2", "!BF:loot:v1:Lt1", "!BF:loot:v1:Rl9"]);
-        // link v1, signup v1, signup v20 and link-ok are passed over (and counted), never posted.
-        assert_eq!(skipped, 4);
+        assert_eq!(got, vec!["!BF:signup:v2:Sg2", "!BF:link:v2:Lk2", "!BF:loot:v1:Lt1", "!BF:loot:v1:Rl9", "!BF:loot:v2:Lv2"]);
+        // link v1, signup v1, signup v20, link-ok and loot v3 are passed over (and counted), never posted.
+        assert_eq!(skipped, 5);
         assert_eq!(extract(sv), got);
         for (ty, ver) in VERSIONS {
             assert!(TYPES.contains(ty), "{ty} is in TYPES");
@@ -429,6 +432,8 @@ mod tests {
         }
         assert!(!accepted_version("signup", "1") && !accepted_version("link", "1") && !accepted_version("gbank", "2"));
         assert!(!accepted_version("loot", "01"));
+        // loot v2 (master-loot decisions, contract/SPEC.md 3.8) is posted next to v1; v3 isn't.
+        assert!(accepted_version("loot", "1") && accepted_version("loot", "2") && !accepted_version("loot", "3"));
     }
 
     #[test]

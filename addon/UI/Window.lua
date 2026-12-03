@@ -416,6 +416,7 @@ function UI.draw()
   o:begin()
   K.closeMenu()
   dlgWanted = false
+  for _, f in pairs(UI.sidePanels or {}) do f:Hide() end -- a page shows its own side panel again while it draws
   p.render(c, st, bw, bh, o, W - SIDE_W, H - headH - FOOT_H)
   if not dlgWanted then dialogDone() end
   c:finish()

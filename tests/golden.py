@@ -8,13 +8,59 @@ import hashlib, hmac, json, os, re, zlib
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "contract", "golden")
 ALPHA = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789()"
-TYPES = {"link": [1, 2], "gbank": [1], "recipes": [1], "ranks": [1], "signup": [2], "loot": [1]}
+TYPES = {"link": [1, 2], "gbank": [1], "recipes": [1], "ranks": [1], "signup": [2], "loot": [1, 2]}
 # Made by the site (its addon sync golden generator), copied here unchanged (contract/SPEC.md 7). tests/sync_test.py proves
 # the addon makes the same envelopes and HMACs; run.py checks they are still here, byte for byte as listed in MANIFEST.json.
 VENDORED = ["strings/signup.v2.set.txt", "strings/signup.v2.set.json", "strings/signup.v2.withdraw.txt",
             "strings/signup.v2.withdraw.json", "strings/loot.v1.txt", "strings/loot.v1.json"]
 # Golden export strings: (file name base, version). The file is strings/<base>.v<version>.txt.
-STRINGS = [("link", 1), ("gbank", 1), ("gbank.no-guild", 1), ("recipes", 1), ("ranks", 1), ("link", 2)]
+STRINGS = [("link", 1), ("gbank", 1), ("gbank.no-guild", 1), ("recipes", 1), ("ranks", 1), ("link", 2), ("loot", 2)]
+
+# ---------- loot v2 (contract/SPEC.md 3.8.3), made by the addon (the site has no generator for it yet) ----------
+# The rows of a loot session (Loot.lua saved variables) and the payload SPEC 3.8.3 says they become. tests/ml_test.py R13
+# proves Loot.lua's payload() makes exactly LOOT_V2_P from LOOT_V2_ROWS; GEN signs LOOT_V2_P as strings/loot.v2.txt.
+LOOT_V2_ROWS = r'''function() return {
+  { k = "00000000000000a1", boss = "Ragnaros", enc = 672, item = 17107, name = "Dragon's Blood Cape", winner = "Player-4395-0ABCDEF2", wname = "Testwin",
+    method = "MS", decision = "rank-roll", rank = 1, copy = 1, tied = 3, roll = 94, at = 1764543600, ed = 1764543600, rolls = {} },
+  { k = "00000000000000a2", boss = "Ragnaros", enc = 672, item = 17182, name = "Sulfuras, Hand of Ragnaros", winner = "Player-4395-0ABCDEF3",
+    wname = "Testtotem", method = "COUNCIL", decision = "council", at = 1764543600, ed = 1764543660, rolls = {} },
+  { k = "00000000000000a3", boss = "Ragnaros", enc = 672, item = 16799, name = "Arcanist Bindings", winner = "Player-4395-0ABCDEF4", wname = "Teststorm",
+    method = "MS", decision = "ms-roll", roll = 88, reason = "  Testwin is away and said in raid chat he doesn't need it. ", at = 1764543600, ed = 1764543720, rolls = {} },
+  { k = "00000000000000a4", boss = "Golemagg the Incinerator", enc = 670, item = 18842, name = "Staff of Dominance", winner = "Player-4395-0ABCDEF5",
+    wname = "Testaxe", method = "MS", decision = "override", reason = "Testspark left the raid before the item was given.", overFrom = "Testspark",
+    roll = 61, at = 1764541800, ed = 1764542100, rolls = {} },
+  { k = "00000000000000a5", boss = "Golemagg the Incinerator", enc = 670, item = 18815, name = "Cauterizing Band", method = "DE", decision = "disenchant",
+    byHand = true, at = 1764541800, ed = 1764541900, rolls = {} },
+  { k = "00000000000000a6", boss = "Sulfuron Harbinger", enc = 669, item = 16800, name = "Arcanist Boots", winner = "Player-4395-0ABCDEF6", wname = "Testtide",
+    method = "BANK", decision = "bank", at = 1764540600, ed = 1764540600, rolls = {} },
+  { k = "00000000000000a7", boss = "Sulfuron Harbinger", enc = 669, item = 18872, name = "Manastorm Leggings", winner = "Player-4395-0ABCDEF7", wname = "Testrime",
+    method = "OS", decision = "os-roll", roll = 71, at = 1764540600, ed = 1764540600, rolls = {} },
+  { k = "00000000000000a8", boss = "Trash", item = 16922, name = "Leggings of Transcendence", winner = "Player-4395-0ABCDEF1", method = "TIER",
+    roll = 55, at = 1764540000, ed = 1764540000, rolls = {} },
+} end'''
+LOOT_V2_P = {"group": 2, "event": "cgoldenevent0000000000000", "items": [
+    {"k": "00000000000000a1", "boss": "Ragnaros", "enc": 672, "item": 17107, "name": "Dragon's Blood Cape", "winner": "Player-4395-0ABCDEF2",
+     "wname": "Testwin", "method": "MS", "decision": "rank-roll", "rank": 1, "copy": 1, "tied": 3, "roll": 94, "at": 1764543600, "ed": 1764543600},
+    {"k": "00000000000000a2", "boss": "Ragnaros", "enc": 672, "item": 17182, "name": "Sulfuras, Hand of Ragnaros", "winner": "Player-4395-0ABCDEF3",
+     "wname": "Testtotem", "method": "COUNCIL", "decision": "council", "at": 1764543600, "ed": 1764543660},
+    {"k": "00000000000000a3", "boss": "Ragnaros", "enc": 672, "item": 16799, "name": "Arcanist Bindings", "winner": "Player-4395-0ABCDEF4",
+     "wname": "Teststorm", "method": "MS", "decision": "ms-roll", "roll": 88, "reason": "Testwin is away and said in raid chat he doesn't need it.",
+     "at": 1764543600, "ed": 1764543720},
+    {"k": "00000000000000a4", "boss": "Golemagg the Incinerator", "enc": 670, "item": 18842, "name": "Staff of Dominance", "winner": "Player-4395-0ABCDEF5",
+     "wname": "Testaxe", "method": "MS", "decision": "override", "reason": "Testspark left the raid before the item was given.", "roll": 61,
+     "at": 1764541800, "ed": 1764542100},
+    {"k": "00000000000000a5", "boss": "Golemagg the Incinerator", "enc": 670, "item": 18815, "name": "Cauterizing Band", "method": "DE",
+     "decision": "disenchant", "at": 1764541800, "ed": 1764541900},
+    {"k": "00000000000000a6", "boss": "Sulfuron Harbinger", "enc": 669, "item": 16800, "name": "Arcanist Boots", "winner": "Player-4395-0ABCDEF6",
+     "wname": "Testtide", "method": "BANK", "decision": "bank", "at": 1764540600, "ed": 1764540600},
+    {"k": "00000000000000a7", "boss": "Sulfuron Harbinger", "enc": 669, "item": 18872, "name": "Manastorm Leggings", "winner": "Player-4395-0ABCDEF7",
+     "wname": "Testrime", "method": "OS", "decision": "os-roll", "roll": 71, "at": 1764540600, "ed": 1764540600},
+    {"k": "00000000000000a8", "boss": "Trash", "item": 16922, "name": "Leggings of Transcendence", "winner": "Player-4395-0ABCDEF1", "method": "TIER",
+     "at": 1764540000, "ed": 1764540000},
+]}
+LOOT_V2_FIELDS = {"k", "boss", "enc", "item", "name", "winner", "wname", "method", "note", "at", "ed", "was", "gone",
+                  "decision", "reason", "rank", "copy", "tied", "roll"}
+LOOT_V2_DECISIONS = {"rank-roll", "council", "ms-roll", "os-roll", "bank", "disenchant", "override"}
 
 # ---------- link v2 (contract/SPEC.md 3.3.2), written from the SPEC, independently of the Lua code ----------
 LINK_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -108,6 +154,9 @@ GEN = r'''function(ns)
   end
   ns.showCopy = showCopy
   GuildaddonDB.chars[E2E_GUID] = before
+  -- loot v2 (SPEC 3.8.3): the payload tests/ml_test.py R13 proves Loot.lua makes from LOOT_V2_ROWS.
+  E2E_SEED(20261202)
+  out["loot"] = ns.exportAs(E2E_GUID, "loot", 2, ns.jsonDecode(E2E_LOOT_V2_P))
   return out
 end'''
 
@@ -119,6 +168,7 @@ def make(lua, ns):
     g = lua.globals()
     g.E2E_LINK_CODE = LINK_TEST_CODE
     g.E2E_LINK_INPUTS = lua.table_from(LINK_INPUTS)
+    g.E2E_LOOT_V2_P = json.dumps(LOOT_V2_P)
     t = lua.eval(GEN)(ns)
     return {k: t[k] for k in list(t)}
 
@@ -172,6 +222,8 @@ def build(made, secret):
             errors.append(f"{name}: body is not canonical JSON")
         if (ty, v) == ("link", 2):
             errors += check_link_v2(a, b, env)
+        if (ty, v) == ("loot", 2):
+            errors += check_loot_v2(env)
         elif ty != "link" and not sig_ok(env, secret):
             errors.append(f"{name}: HMAC does not verify in Python")
         files[f"strings/{base}.v{v}.txt"] = a[name] + "\n"
@@ -199,7 +251,61 @@ def build(made, secret):
     expected["too-large"] = {"rule": "'!BF:gbank:v1:' followed by 262144 'a' characters (longer than MAX_STRING)",
                              "error": "too_large"}
     files["strings/bad/expected.json"] = json.dumps(expected, indent=2, sort_keys=True) + "\n"
+    files["feed/wishlists.v1.json"] = wishlists_file()
     return files, errors
+
+
+def check_loot_v2(env):
+    """The loot v2 string against SPEC 3.8.3, checked here in Python."""
+    errors = []
+    if env.get("p") != LOOT_V2_P:
+        errors.append("loot.v2: payload differs from LOOT_V2_P")
+    if "guild" in env:
+        errors.append("loot.v2: carries a guild block")
+    for e in env.get("p", {}).get("items", []):
+        if set(e) - LOOT_V2_FIELDS:
+            errors.append(f"loot.v2: unknown fields {sorted(set(e) - LOOT_V2_FIELDS)}")
+        d = e.get("decision")
+        if d is not None and d not in LOOT_V2_DECISIONS:
+            errors.append(f"loot.v2: decision {d!r}")
+        if "reason" in e and not 3 <= len(e["reason"].strip()) <= 200:
+            errors.append("loot.v2: reason length")
+        if d == "override" and "reason" not in e:
+            errors.append("loot.v2: override without a reason")
+        if "rank" in e and d != "rank-roll":
+            errors.append("loot.v2: rank outside rank-roll")
+        if "winner" not in e and d not in ("bank", "disenchant"):
+            errors.append("loot.v2: no winner")
+    return errors
+
+
+# ---------- wishlists feed section (contract/SPEC.md 3.8.5), made here: the site hasn't built it yet ----------
+WISHLISTS_T = 1764547200
+WISHLISTS_BODY = {
+    "phase": {"id": "phase1", "name": "Phase 1", "raids": [2], "lockAt": 1764460800},
+    "council": [17182],
+    "items": [{"id": 17107, "unique": False, "boe": False}, {"id": 16799, "unique": False, "boe": True},
+              {"id": 18842, "unique": True, "boe": False}, {"id": 17182, "unique": True, "boe": False}],
+    "lists": [
+        {"guid": "Player-1234-0ABCDEF2", "name": "Testwin", "class": "WARRIOR", "groups": [2], "lockedAt": 1764460800, "priority": True,
+         "entries": [[17107, 1, 1, 0], [18842, 3, 1, 0], [16799, 9, 1, 1]]},
+        {"guid": "Player-1234-0ABCDEF3", "name": "Testalt", "class": "MAGE", "groups": [2], "lockedAt": 1764460800, "priority": False,
+         "entries": [[17107, 2, 1, 0]]},
+        {"guid": "Player-1234-0ABCDEF1", "name": "Testchar", "class": "PRIEST", "groups": [2, 3], "lockedAt": 1764460800,
+         "entries": [[17107, 1, 1, 2], [17107, 4, 2, 0]]},
+        {"guid": "Player-1234-0ABCDEF4", "name": "Testempty", "class": "ROGUE", "groups": [2], "lockedAt": 1764460800, "entries": []},
+    ],
+}
+
+
+def wishlists_file():
+    """feed/wishlists.v1.json: one signed `wishlists` section (test key, SPEC 3.7.3) and the exact signed message."""
+    import signing  # noqa: E402 (signing imports this module)
+    sec = signing.section("wishlists", "guild", WISHLISTS_T, WISHLISTS_BODY)
+    msg = "BF-FEED-1\n%s\n%s\n%d\n%s" % (sec["name"], sec["scope"], sec["t"], sec["body"])
+    return json.dumps({"spec": "contract/SPEC.md 3.8.5", "section": sec, "signedMessage": msg,
+                       "rules": {"priority": "missing means true", "states": {"0": "wanted", "1": "struck through", "2": "received"}}},
+                      indent=2, ensure_ascii=False) + "\n"
 
 
 def check_link_v2(a, b, env):
@@ -313,7 +419,8 @@ def manifest(files):
                        "http/*.response.json": "written by hand from contract/SPEC.md section 4.2; checked by the site",
                        "strings/signup.v2.*, strings/loot.v1.*, feed/feed.v1.*.json, feed/feed.v1.msg.txt, feed/feed.v1.pub.hex":
                            "made by the site (npm run gen:addon-sync-golden), copied unchanged",
-                       "feed/feed.v1.lua": "tests/golden.py feed_lua (the uploader's Feed.lua rules), checked by the cargo golden test"},
+                       "feed/feed.v1.lua": "tests/golden.py feed_lua (the uploader's Feed.lua rules), checked by the cargo golden test",
+                       "strings/loot.v2.*, feed/wishlists.v1.json": "made by the addon repo (python tests/run.py --write-golden) until the site has a generator"},
         "pending": ["link-ok, signup v1, attendance, kills, signups strings: produced or read only by the site; added by a site PR",
                     "oauth-* http pairs: A5", "stale and bad-envelope strings: need the site's rules"],
         "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in sorted(entries.items())},

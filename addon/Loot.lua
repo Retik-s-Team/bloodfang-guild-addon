@@ -10,6 +10,8 @@ local QUALITY_MIN = 4      -- epic and better
 local MAX_ITEMS = 200      -- SPEC 3.6.1
 local SESSION_GAP = 12 * 3600
 local ROLL_WINDOW = 120
+local LOOT_VERSION = 2     -- `loot` v2 (SPEC 3.8); the site must accept it before a release produces it
+loot.VERSION = LOOT_VERSION
 loot.onChange, loot.onToast = {}, {}
 local lootOpen, inEncounter, lastBoss = false, false, nil
 local slotRow, givenSlot, recentRolls = {}, {}, {}
@@ -17,6 +19,7 @@ local slotRow, givenSlot, recentRolls = {}, {}, {}
 local function db() return ns.db() end
 local function now() return GetServerTime() end
 local function changed() for _, fn in ipairs(loot.onChange) do pcall(fn) end end
+loot.changed = changed
 local function call(fn, ...) if type(fn) ~= "function" then return nil end local r = { pcall(fn, ...) } if r[1] then return unpack(r, 2) end end
 local function store() local d = db() d.loot = d.loot or { sessions = {} } d.loot.sessions = d.loot.sessions or {} return d.loot end
 
@@ -154,7 +157,7 @@ end
 -- d1 status chips: "needs", "pending", "edited", "uploaded", "refused", "removed".
 function loot.status(r, s)
   if r.gone then return "removed" end
-  if not r.winner then return "needs" end
+  if not r.winner and not (r.decision == "bank" or r.decision == "disenchant") then return "needs" end
   s = s or select(2, loot.row(r.k))
   local e = s and ns.outbox.get("loot:" .. s.id)
   if r.sentAt and r.ed > r.sentAt then return "edited" end
@@ -168,7 +171,7 @@ end
 -- ---------- review and send (d3) ----------
 function loot.review(s)
   s = s or loot.current() or loot.sessions()[1]
-  local rv = { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, edited = 0, checks = {}, byBoss = {} }
+  local rv = { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, edited = 0, checks = {}, byBoss = {}, needs = {}, overrides = {} }
   if not s then return rv end
   local haveChars = ns.feed.get("chars") ~= nil
   local bosses = {}
@@ -178,7 +181,8 @@ function loot.review(s)
       local b = bosses[r.boss]
       if not b then b = { boss = r.boss, count = 0, winners = {} } bosses[r.boss] = b rv.byBoss[#rv.byBoss + 1] = b end
       b.count = b.count + 1
-      if r.winner then
+      if r.reason then rv.overrides[#rv.overrides + 1] = r end
+      if r.winner or r.decision == "bank" or r.decision == "disenchant" then
         rv.withWinner = rv.withWinner + 1
         b.winners[#b.winners + 1] = r.wname or "?"
         if haveChars and not ns.feed.linkedChar(r.winner) then
@@ -188,9 +192,10 @@ function loot.review(s)
         end
       else
         rv.needsWinner = rv.needsWinner + 1
+        rv.needs[#rv.needs + 1] = r
         b.winners[#b.winners + 1] = "—"
         table.insert(rv.checks, 1, { level = "error", k = r.k, code = "needs-winner", item = r.name,
-          text = ("%s has no winner."):format(r.name or ("Item " .. tostring(r.item))) })
+          text = ("%s needs a decision."):format(r.name or ("Item " .. tostring(r.item))) })
       end
       if r.edited then rv.edited = rv.edited + 1 end
     end
@@ -205,12 +210,23 @@ function loot.review(s)
   return rv
 end
 
--- The `loot` v1 payload for a session (SPEC 3.6.1). Rows without a winner are never in it.
+-- The `loot` v2 payload for a session (SPEC 3.8.3: the v1 entry of 3.6.1 plus the master-loot decision fields). Rows
+-- without a destination are never in it; Bank and Disenchant may go without a character (the master looter gave the
+-- item by hand to a banker or enchanter the addon didn't know).
+local function bounded(v, lo, hi) v = tonumber(v) if v and v == math.floor(v) and v >= lo and v <= hi then return v end end
 function loot.payload(s)
   local items = ns.array()
   for _, r in ipairs(s.rows) do
-    if r.winner and #items < MAX_ITEMS then
+    local byHand = not r.winner and (r.decision == "bank" or r.decision == "disenchant")
+    if (r.winner or byHand) and #items < MAX_ITEMS then
       local e = { k = r.k, boss = r.boss, item = r.item, winner = r.winner, method = r.method or "MS", at = r.at, ed = math.max(r.ed or r.at, r.at) }
+      if r.decision and ns.ml and ns.ml.DECISIONS[r.decision] then
+        e.decision = r.decision
+        local reason = r.reason and ns.ml.reason(r.reason)
+        if reason then e.reason = reason end
+        if r.decision == "rank-roll" then e.rank, e.copy, e.tied = bounded(r.rank, 1, 1000), bounded(r.copy, 1, 20), bounded(r.tied, 1, 40) end
+        if r.decision ~= "bank" and r.decision ~= "disenchant" then e.roll = bounded(r.roll, 1, 100) end
+      end
       if r.enc then e.enc = r.enc end
       if r.name and r.name ~= "" then e.name = r.name end
       if r.wname and r.wname ~= "" then e.wname = r.wname end
@@ -239,7 +255,7 @@ function loot.markReady(s)
   if loot.isML() then s.ml = UnitGUID("player") end
   local p = loot.payload(s)
   if #p.items == 0 then return nil, "empty" end
-  local str, id = ns.exportAs(UnitGUID("player"), "loot", 1, p)
+  local str, id = ns.exportAs(UnitGUID("player"), "loot", LOOT_VERSION, p)
   if not str then return nil, id end
   local t = now()
   ns.outbox.put("loot:" .. s.id, "loot", str, { label = ("Loot · %s, %s"):format(s.instance or s.raid or "Raid", date("%b %d", s.startedAt or t)),
@@ -339,6 +355,7 @@ ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
   end
 end)
 function loot.inEncounter() return inEncounter end
+function loot.slotRow(slot) if lootOpen and not givenSlot[slot] then return slotRow[slot] end end
 
 ns.on("LOOT_OPENED", function()
   lootOpen = true
@@ -377,6 +394,7 @@ ns.on("CHAT_MSG_SYSTEM", function(msg)
   if type(msg) ~= "string" then return end
   local who, roll, lo, hi = loot.parseRoll(msg)
   if not who then return end
+  if ns.ml and ns.ml.onRoll(who, roll, lo, hi) then return end -- a roll for the master looter's open prompt
   local guid = loot.member(who)
   local x = { name = who, guid = guid, roll = roll, min = lo, max = hi, at = now(), kind = rollKind(hi) }
   local r = activeRow(session())

@@ -1,0 +1,20 @@
+{
+  "spec": "contract/SPEC.md 3.8.5",
+  "section": {
+    "name": "wishlists",
+    "scope": "guild",
+    "rev": "9b93866cec1ed2e6",
+    "t": 1764547200,
+    "body": "{\"council\":[17182],\"items\":[{\"boe\":false,\"id\":17107,\"unique\":false},{\"boe\":true,\"id\":16799,\"unique\":false},{\"boe\":false,\"id\":18842,\"unique\":true},{\"boe\":false,\"id\":17182,\"unique\":true}],\"lists\":[{\"class\":\"WARRIOR\",\"entries\":[[17107,1,1,0],[18842,3,1,0],[16799,9,1,1]],\"groups\":[2],\"guid\":\"Player-1234-0ABCDEF2\",\"lockedAt\":1764460800,\"name\":\"Testwin\",\"priority\":true},{\"class\":\"MAGE\",\"entries\":[[17107,2,1,0]],\"groups\":[2],\"guid\":\"Player-1234-0ABCDEF3\",\"lockedAt\":1764460800,\"name\":\"Testalt\",\"priority\":false},{\"class\":\"PRIEST\",\"entries\":[[17107,1,1,2],[17107,4,2,0]],\"groups\":[2,3],\"guid\":\"Player-1234-0ABCDEF1\",\"lockedAt\":1764460800,\"name\":\"Testchar\"},{\"class\":\"ROGUE\",\"entries\":[],\"groups\":[2],\"guid\":\"Player-1234-0ABCDEF4\",\"lockedAt\":1764460800,\"name\":\"Testempty\"}],\"phase\":{\"id\":\"phase1\",\"lockAt\":1764460800,\"name\":\"Phase 1\",\"raids\":[2]}}",
+    "sig": "56e3a9ccfca6ceaa0b0983526e206676a48e29251988408f18e6137a8d54b5e4260efe0b7d6b4893dc1b4fcc2947fb767926461edf86b10447d91640b189db0c"
+  },
+  "signedMessage": "BF-FEED-1\nwishlists\nguild\n1764547200\n{\"council\":[17182],\"items\":[{\"boe\":false,\"id\":17107,\"unique\":false},{\"boe\":true,\"id\":16799,\"unique\":false},{\"boe\":false,\"id\":18842,\"unique\":true},{\"boe\":false,\"id\":17182,\"unique\":true}],\"lists\":[{\"class\":\"WARRIOR\",\"entries\":[[17107,1,1,0],[18842,3,1,0],[16799,9,1,1]],\"groups\":[2],\"guid\":\"Player-1234-0ABCDEF2\",\"lockedAt\":1764460800,\"name\":\"Testwin\",\"priority\":true},{\"class\":\"MAGE\",\"entries\":[[17107,2,1,0]],\"groups\":[2],\"guid\":\"Player-1234-0ABCDEF3\",\"lockedAt\":1764460800,\"name\":\"Testalt\",\"priority\":false},{\"class\":\"PRIEST\",\"entries\":[[17107,1,1,2],[17107,4,2,0]],\"groups\":[2,3],\"guid\":\"Player-1234-0ABCDEF1\",\"lockedAt\":1764460800,\"name\":\"Testchar\"},{\"class\":\"ROGUE\",\"entries\":[],\"groups\":[2],\"guid\":\"Player-1234-0ABCDEF4\",\"lockedAt\":1764460800,\"name\":\"Testempty\"}],\"phase\":{\"id\":\"phase1\",\"lockAt\":1764460800,\"name\":\"Phase 1\",\"raids\":[2]}}",
+  "rules": {
+    "priority": "missing means true",
+    "states": {
+      "0": "wanted",
+      "1": "struck through",
+      "2": "received"
+    }
+  }
+}

@@ -1,4 +1,5 @@
--- In-game addon messages (contract/SPEC.md, Addon messages): VER/VREQ version checks and LOC location sharing.
+-- In-game addon messages (contract/SPEC.md, Addon messages): VER/VREQ version checks and LOC location sharing on GUILD;
+-- on RAID / PARTY, the master-loot messages (SPEC 3.8.6) go to the handlers MasterLoot.lua registers in ns.comms.handlers.
 local _, ns = ...
 local CT = C_ChatInfo
 local lastVer, vreqSent, warned, replyPending = 0, false, false, false
@@ -6,6 +7,15 @@ local higher = {} -- version -> { [sender] = true }
 ns.roster = {}    -- sender -> { zone, sub, x, y, t } for "<cmd> where"
 
 local function send(msg) if IsInGuild() then CT.SendAddonMessage(ns.prefix, msg, "GUILD") end end
+-- Group messages: `<TYPE>:<version>:<fields>`, at most 255 bytes, to the raid (or the party outside a raid).
+ns.comms = ns.comms or {}
+ns.comms.handlers = ns.comms.handlers or {}
+function ns.comms.group(msg)
+  if type(msg) ~= "string" or #msg > 255 then return false end
+  local ch = (IsInRaid and IsInRaid()) and "RAID" or ((IsInGroup and IsInGroup()) and "PARTY") or nil
+  if not ch then return false end
+  return pcall(CT.SendAddonMessage, ns.prefix, msg, ch) and true or false
+end
 local function parse(v) local a, b, c = (v or ""):match("^(%d+)%.(%d+)%.(%d+)$") if a then return tonumber(a), tonumber(b), tonumber(c) end end
 
 -- Pure: is `theirs` a plausible version newer than `ours`?
@@ -47,9 +57,15 @@ local function locMsg()
 end
 
 ns.on("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
-  if prefix ~= ns.prefix or channel ~= "GUILD" then return end
+  if prefix ~= ns.prefix or type(msg) ~= "string" then return end
   local me = ns.me() if sender == me.name .. "-" .. me.realm or sender == me.name then return end
   local cmd, rest = msg:match("^(%u+):?(.*)$")
+  if channel == "RAID" or channel == "PARTY" then
+    local h = cmd and ns.comms.handlers[cmd]
+    if h then pcall(h, sender, rest or "", channel) end
+    return
+  end
+  if channel ~= "GUILD" then return end
   if cmd == "VER" then onVer(sender, rest)
   elseif cmd == "VREQ" and not replyPending then
     replyPending = true

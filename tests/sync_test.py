@@ -1,7 +1,8 @@
 """A14 addon sync requirement tests (contract/SPEC.md 3.3.9-3.7; mockups README "Sync design"). Both runtimes.
 
 R1  signup v2 strings match the site's golden files (decoded canonical envelope and HMAC).
-R2  loot v1 strings match the site's golden file.
+R2  loot strings carry the site's v1 golden envelope unchanged (a list without master-loot decisions); since the master-loot
+    task they go out as `loot` v2 (contract/SPEC.md 3.8), whose envelope has no version, so only the header differs.
 R3  signup v2 rules: spec of the character's class, note <= 140 characters, withdraw, one entry per raid.
 R4  feed reader: Feed.lua sections verified before use; kid, rev, scope, newest-t and bad-signature rules; no key = nothing.
 R5  feed verification is sliced over frames, verified once per (name, rev) and cached for the right character only.
@@ -105,7 +106,7 @@ def r2_loot_golden(label):
     ok = lua.eval("function(ns, s) return ns.loot.markReady(s) end")(ns, s)
     check(ok is True, label, "R2 markReady", ok)
     out = lua.eval("function() return GuildaddonDB.outbox['loot:s1'].s end")()
-    check(out.startswith("!BF:loot:v1:"), label, "R2", out[:20])
+    check(out.startswith("!BF:loot:v2:"), label, "R2", out[:20])
     _, _, _, genv = gold("loot.v1")
     text, env = decoded(out)
     check(env == genv, label, "R2 envelope differs", json.dumps(env, sort_keys=True), json.dumps(genv, sort_keys=True))

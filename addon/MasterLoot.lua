@@ -1,0 +1,826 @@
+-- Master loot by the guild's loot rules (contract/SPEC.md 3.8; rules sections 8-11; mockups addon-loot-v1 e, e2, e-pass*,
+-- e-raider, d2*, d3). The master looter's addon works out who is in line for each item from the signed `wishlists` feed
+-- section, prompts the raiders over addon messages (raid chat for raiders without the addon), reads their /roll lines and
+-- records the decision on the loot tracker's row, which goes to the site in a `loot` v2 string (Loot.lua).
+--
+-- Award order per item: a council item goes to the loot council's choice of any present raid member; else the best
+-- (lowest) open wishlist rank among present raid members with wishlist priority (one raider: no roll; two or more: Roll /
+-- Pass, /roll 1-100, ties at the top roll again); pass or no answer drops a raider and the next rank is prompted; MS / OS
+-- (/roll 100 beats every /roll 99) opens when nobody present is listed, everyone listed passed, or the master looter
+-- overrides with a reason; Bank (bind-on-equip only) and Disenchant give to the characters set in Settings > Loot.
+-- A character without wishlist priority gets an ordinary item only as MS / OS. Every game call is guarded.
+local _, ns = ...
+local ml = {}
+ns.ml = ml
+local loot = ns.loot
+
+ml.REASON_MIN, ml.REASON_MAX = 3, 200
+ml.DEFAULT_ROLL_TIME = 60 -- the Classic group-loot (Need/Greed) roll time, used until START_LOOT_ROLL reports one
+ml.MSG = { hello = "MLV", here = "MLY", prompt = "MLP", answer = "MLA", ended = "MLE", drop = "MLD" }
+local V = "1" -- version field of every master-loot addon message (SPEC 3.8.6)
+local DECISIONS = { ["rank-roll"] = true, council = true, ["ms-roll"] = true, ["os-roll"] = true, bank = true, disenchant = true, override = true }
+ml.DECISIONS = DECISIONS
+-- The `loot` v1 method each decision is sent with (SPEC 3.8.3): the site's older readers keep working.
+local METHOD = { ["rank-roll"] = "MS", council = "COUNCIL", ["ms-roll"] = "MS", ["os-roll"] = "OS", bank = "BANK", disenchant = "DE", override = "MS" }
+ml.METHOD = METHOD
+
+local items = {}   -- row k -> { passed = { name = true }, prompt = pid, allPassed, nobody, early = reason }
+local prompts = {} -- pid -> a prompt round (master looter side)
+local inbox = {}   -- pid -> a prompt this client received (raider side, the master looter's own included)
+local notes = {}   -- one-line drop notes for raiders who are not prompted
+local hasAddon = {} -- short name -> true: answered the presence check
+local helloAt = -1e9
+
+local function db() return ns.db() end
+local function now() return GetServerTime() end
+local function clock() return GetTime and GetTime() or now() end
+local function pass(ok, ...) if ok then return ... end end
+local function call(fn, ...) if type(fn) ~= "function" then return nil end return pass(pcall(fn, ...)) end -- keeps every return value, nils too
+local function short(n) if type(n) ~= "string" or n == "" then return nil end return n:match("^([^%-]+)") or n end
+local function lower(n) return n and n:lower() or nil end
+local function changed() if loot.changed then loot.changed() end end
+local function utf8len(s) local _, n = s:gsub("[^\128-\191]", "") return n end
+local function me() return short(call(UnitName, "player")) end
+local function store() local d = db() d.loot = d.loot or { sessions = {} } return d.loot end
+
+-- ---------- reasons and roll time ----------
+-- A reason: free text, 3 to 200 characters after trimming (control characters count as spaces). Returns it trimmed, or
+-- nil and "reason".
+function ml.reason(s)
+  if type(s) ~= "string" then return nil, "reason" end
+  local t = s:gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  local n = utf8len(t)
+  if n < ml.REASON_MIN or n > ml.REASON_MAX then return nil, "reason" end
+  return t
+end
+
+-- Seconds raiders have to answer: the client's own group-loot roll time when the addon has seen a START_LOOT_ROLL (kept
+-- in the account's saved variables), else 60 s.
+function ml.rollTime()
+  local t = tonumber(store().rollTime)
+  if t and t >= 5 and t <= 600 then return t end
+  return ml.DEFAULT_ROLL_TIME
+end
+ns.on("START_LOOT_ROLL", function(_, rollTime)
+  local t = tonumber(rollTime)
+  if not t then return end
+  if t > 1000 then t = t / 1000 end -- the client reports milliseconds
+  t = math.floor(t + 0.5)
+  if t >= 5 and t <= 600 then store().rollTime = t end
+end)
+
+-- ---------- who is who ----------
+function ml.mlName()
+  local method, party, raid = call(GetLootMethod)
+  if method ~= "master" then return nil end
+  if party == 0 then return me() end
+  if raid then return short(call(UnitName, "raid" .. raid)) end
+  if party then return short(call(UnitName, "party" .. party)) end
+end
+function ml.isMasterLoot() return call(GetLootMethod) == "master" end
+local function fromML(sender) local m = ml.mlName() return m ~= nil and lower(short(sender)) == lower(m) end
+
+-- Characters in the group now: { name, guid, class, unit }.
+function ml.roster()
+  local out = {}
+  if call(IsInRaid) then
+    for i = 1, call(GetNumGroupMembers) or 0 do
+      local name, _, _, _, _, class = call(GetRaidRosterInfo, i)
+      if name then out[#out + 1] = { name = short(name), guid = call(UnitGUID, "raid" .. i), class = class, unit = "raid" .. i } end
+    end
+  else
+    local _, c = call(UnitClass, "player")
+    out[1] = { name = me(), guid = call(UnitGUID, "player"), class = c, unit = "player" }
+    for i = 1, 4 do
+      local n = call(UnitName, "party" .. i)
+      if n then local _, pc = call(UnitClass, "party" .. i) out[#out + 1] = { name = short(n), guid = call(UnitGUID, "party" .. i), class = pc, unit = "party" .. i } end
+    end
+  end
+  return out
+end
+function ml.inRaid(name)
+  local n = lower(short(name))
+  if not n then return nil end
+  for _, m in ipairs(ml.roster()) do if lower(m.name) == n then return m end end
+end
+-- The raid group of tonight's raid on the site (the loot session's, else the feed's schedule).
+function ml.group()
+  local s = loot.current()
+  if s and s.group then return s.group end
+  local r = ns.feed.raidAt(now())
+  return r and r.group
+end
+
+-- ---------- wishlists (feed section `wishlists`, SPEC 3.8.5) ----------
+function ml.wishlists()
+  local w = ns.feed.get("wishlists")
+  if type(w) == "table" and type(w.lists) == "table" then return w end
+end
+-- Council item: true / false, nil without wishlist data.
+function ml.isCouncil(item)
+  local w = ml.wishlists()
+  if not w then return nil end
+  for _, id in ipairs(w.council or {}) do if id == item then return true end end
+  return false
+end
+-- Bind on equip: the feed's items[].boe, else the client's item info (bindType 2), else nil (unknown: Bank stays off).
+function ml.isBoe(item)
+  local w = ml.wishlists()
+  for _, it in ipairs((w and w.items) or {}) do
+    if it.id == item and it.boe ~= nil then return it.boe == true end
+  end
+  local bind = select(14, call(GetItemInfo, item))
+  if type(bind) == "number" then return bind == 2 end
+  return nil
+end
+function ml.isUnique(item)
+  local w = ml.wishlists()
+  for _, it in ipairs((w and w.items) or {}) do if it.id == item then return it.unique == true end end
+  return false
+end
+local function listOf(w, guid, name)
+  if not w then return nil end
+  if guid then for _, l in ipairs(w.lists) do if l.guid == guid then return l end end end
+  local n = lower(short(name))
+  if n then for _, l in ipairs(w.lists) do if type(l.name) == "string" and l.name:lower() == n then return l end end end
+end
+function ml.listFor(name, guid) return listOf(ml.wishlists(), guid, name) end
+-- Wishlist priority this phase (rules section 6): a list with at least one entry and `priority` not false.
+function ml.hasPriority(name, guid)
+  local l = ml.listFor(name, guid)
+  return l ~= nil and l.priority ~= false and type(l.entries) == "table" and #l.entries > 0
+end
+local function inGroup(l, g)
+  if not g then return true end -- no raid on the site tonight: the group check is off (docs/workflow/01-decisions.md AD16)
+  for _, x in ipairs(l.groups or {}) do if x == g then return true end end
+  return false
+end
+-- A list's best open copy of an item, and whether it holds received or struck copies.
+local function entryFor(l, item)
+  local best, received, struck
+  for _, e in ipairs(l.entries or {}) do
+    if type(e) == "table" and e[1] == item then
+      local st = e[4] or 0
+      if st == 0 then
+        if not best or (e[2] or 0) < (best[2] or 0) then best = e end
+      elseif st == 2 then received = true
+      else struck = true end
+    end
+  end
+  return best, received, struck
+end
+
+-- Who is in line for an item: { ranks = { { rank, raiders = { { name, guid, class, rank, copy } } } }, skipped = { { name,
+-- rank, why } } }, best rank first. why: "absent" (not in the raid), "group" (in the raid but the list isn't for this
+-- raid's group), "no-priority", "received", "struck", "passed". nil without wishlist data.
+function ml.line(item, passed)
+  local w = ml.wishlists()
+  if not w then return nil end
+  passed = passed or {}
+  local g = ml.group()
+  local roster = {}
+  for _, m in ipairs(ml.roster()) do roster[lower(m.name)] = m if m.guid then roster[m.guid] = m end end
+  local byRank, skipped = {}, {}
+  for _, l in ipairs(w.lists) do
+    local best, received, struck = entryFor(l, item)
+    local m = (l.guid and roster[l.guid]) or roster[lower(l.name) or ""]
+    local name = (m and m.name) or l.name
+    if best then
+      local why
+      if not m then why = "absent"
+      elseif not inGroup(l, g) then why = "group"
+      elseif not (l.priority ~= false and #(l.entries or {}) > 0) then why = "no-priority"
+      elseif passed[lower(name)] then why = "passed" end
+      if why then
+        skipped[#skipped + 1] = { name = name, rank = best[2], why = why }
+      else
+        local r = best[2] or 0
+        byRank[r] = byRank[r] or {}
+        table.insert(byRank[r], { name = name, guid = m.guid or l.guid, class = m.class or l.class, rank = r, copy = best[3] })
+      end
+    elseif received or struck then
+      skipped[#skipped + 1] = { name = name, why = received and "received" or "struck" }
+    end
+  end
+  local ranks = {}
+  for r, list in pairs(byRank) do
+    table.sort(list, function(a, b) return a.name < b.name end)
+    ranks[#ranks + 1] = { rank = r, raiders = list }
+  end
+  table.sort(ranks, function(a, b) return a.rank < b.rank end)
+  table.sort(skipped, function(a, b) return (a.rank or 1e9) < (b.rank or 1e9) or ((a.rank or 1e9) == (b.rank or 1e9) and a.name < b.name) end)
+  return { ranks = ranks, skipped = skipped }
+end
+
+-- ---------- per-item state ----------
+local function itemOf(k) items[k] = items[k] or { passed = {} } return items[k] end
+local function settings() return db().settings or {} end
+function ml.banker() local n = settings().banker return (type(n) == "string" and n ~= "") and n or nil end
+function ml.enchanter() local n = settings().enchanter return (type(n) == "string" and n ~= "") and n or nil end
+function ml.prompt(pid) return prompts[pid] end
+function ml.openPrompt()
+  for _, p in pairs(prompts) do if p.open then return p end end
+end
+
+-- Everything the popup and the tracker show for a row.
+function ml.state(k)
+  local r = loot.row(k)
+  if not r then return nil end
+  local it = itemOf(k)
+  local st = { k = k, item = r.item, name = r.name, quality = r.quality, icon = r.icon, row = r, data = ml.wishlists() ~= nil,
+    council = ml.isCouncil(r.item), boe = ml.isBoe(r.item), group = ml.group(), passed = it.passed, decision = r.decision,
+    allPassed = it.allPassed, nobody = it.nobody, banker = ml.banker(), enchanter = ml.enchanter(), rollTime = ml.rollTime() }
+  st.bankerHere = st.banker and ml.inRaid(st.banker) ~= nil or false
+  st.enchanterHere = st.enchanter and ml.inRaid(st.enchanter) ~= nil or false
+  st.line = ml.line(r.item, it.passed)
+  local p = it.prompt and prompts[it.prompt]
+  st.prompt = (p and p.open) and p or nil
+  st.last = st.prompt or (it.last and prompts[it.last]) or nil -- the round on show: the open one, else the last one
+  -- Present listed raiders with priority who haven't passed: while any is left, MS / OS needs an override (rules 8.2).
+  local left = {}
+  if st.line and not st.council then for _, rk in ipairs(st.line.ranks) do for _, x in ipairs(rk.raiders) do left[#left + 1] = x.name end end end
+  st.left = left
+  st.msosLocked = #left > 0
+  st.top = st.line and st.line.ranks[1]
+  return st
+end
+-- Rows of the session that still need a decision (the popup and Review & send list only these).
+function ml.undecided(s)
+  local out = {}
+  s = s or loot.current()
+  for _, r in ipairs((s and s.rows) or {}) do
+    if not r.gone and not r.decision and not r.winner then out[#out + 1] = r end
+  end
+  return out
+end
+
+-- ---------- recording a decision ----------
+-- The checks every decision passes (rules 8 and 9): returns true or nil and a reason code.
+--   "decision" unknown, "council" (council decision on an ordinary item, or an ordinary decision on a council item),
+--   "absent" (council: not a present raid member), "no-priority" (ordinary item, character without wishlist priority,
+--   decision other than MS / OS), "not-listed" (rank-roll for someone not in line), "boe" (Bank on an item that doesn't
+--   bind on equip), "reason".
+function ml.check(k, decision, name, reason)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if not DECISIONS[decision] then return nil, "decision" end
+  local council = ml.isCouncil(r.item)
+  if decision == "council" then
+    if council ~= true then return nil, "council" end
+    if not ml.inRaid(name) then return nil, "absent" end
+    return true
+  end
+  if decision == "bank" then if ml.isBoe(r.item) ~= true then return nil, "boe" end return true end
+  if decision == "disenchant" then return true end
+  if decision == "override" and not ml.reason(reason or "") then return nil, "reason" end
+  if council == true then
+    if decision == "override" then if not ml.inRaid(name) then return nil, "absent" end return true end
+    return nil, "council"
+  end
+  if decision == "ms-roll" or decision == "os-roll" then return true end
+  -- rank-roll and override: only a character with wishlist priority (rules 6 and 8)
+  if not ml.hasPriority(name, select(1, loot.member(name))) then return nil, "no-priority" end
+  if decision == "rank-roll" then
+    local line = ml.line(r.item, {})
+    for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if lower(x.name) == lower(short(name)) then return true end end end
+    return nil, "not-listed"
+  end
+  return true
+end
+
+local function apply(k, f)
+  local r = loot.row(k)
+  r.decision, r.reason = f.decision, f.reason
+  r.rank, r.copy, r.tied, r.roll = f.rank, f.copy, f.tied, f.roll
+  r.method = METHOD[f.decision]
+  r.byHand = nil
+  local name = f.name
+  if f.decision == "bank" then name = ml.banker() elseif f.decision == "disenchant" then name = ml.enchanter() end
+  if name then
+    local guid, _, n = loot.member(name)
+    if r.winner and guid ~= r.winner and r.sentAt and not r.was then r.was = r.winner end
+    r.winner, r.wname = guid, n or short(name)
+  else
+    if r.winner and r.sentAt and not r.was then r.was = r.winner end
+    r.winner, r.wname = nil, nil
+  end
+  if (f.decision == "bank" or f.decision == "disenchant") and not (name and ml.inRaid(name)) then r.byHand = true end
+  r.ed = math.max(now(), r.at or 0)
+  if r.sentAt then r.edited = true end
+  local it = itemOf(k)
+  it.done = true
+  changed()
+  return true
+end
+
+-- Records a decision from the popup or the tracker. f = { decision, name, reason, rank, copy, tied, roll, kind }.
+-- Changing an earlier decision is an override and needs a reason (ml.override). Returns true or nil and a reason code.
+function ml.record(k, f)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.decision and (f.decision ~= r.decision or lower(short(f.name)) ~= lower(r.wname)) then
+    return ml.override(k, f.name or f.decision, f.reason, f.decision == "os-roll" and "os" or nil)
+  end
+  local ok, err = ml.check(k, f.decision, f.name, f.reason)
+  if not ok then return nil, err end
+  if f.reason ~= nil and f.reason ~= "" then
+    local rs = ml.reason(f.reason)
+    if not rs then return nil, "reason" end
+    f.reason = rs
+  else
+    f.reason = nil
+  end
+  if f.decision == "rank-roll" and not f.rank then
+    local line = ml.line(r.item, {})
+    for _, rk in ipairs((line and line.ranks) or {}) do
+      for _, x in ipairs(rk.raiders) do if lower(x.name) == lower(short(f.name)) then f.rank, f.copy, f.tied = rk.rank, x.copy, #rk.raiders end end
+    end
+  end
+  if (f.decision == "ms-roll" or f.decision == "os-roll") and not f.roll then
+    local want = f.decision == "ms-roll" and "MS" or "OS"
+    for _, x in ipairs(r.rolls or {}) do if lower(x.name) == lower(short(f.name)) and x.kind == want then f.roll = x.roll end end
+  end
+  return apply(k, f)
+end
+
+-- Changes the outcome after a rank or roll decision (rules 9): dest = a character name, "bank" or "disenchant"; the
+-- reason is required. A character without wishlist priority gets an ordinary item only as MS / OS (kind "os" for OS).
+function ml.override(k, dest, reason, kind)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  local rs = ml.reason(reason or "")
+  if not rs then return nil, "reason" end
+  if not (r.decision or r.winner) then return nil, "nothing" end
+  local from = r.wname or (r.decision == "bank" and "Bank") or (r.decision == "disenchant" and "Disenchant") or nil
+  local f = { reason = rs }
+  if dest == "bank" or dest == "disenchant" then
+    f.decision = dest
+  else
+    f.name = dest
+    if ml.isCouncil(r.item) == true then f.decision = "override"
+    elseif ml.hasPriority(dest, select(1, loot.member(dest))) then f.decision = "override"
+    else f.decision = (kind == "os") and "os-roll" or "ms-roll" end
+  end
+  local ok, err = ml.check(k, f.decision, f.name, rs)
+  if not ok then return nil, err end
+  if f.decision == "ms-roll" or f.decision == "os-roll" then
+    local want = f.decision == "ms-roll" and "MS" or "OS"
+    for _, x in ipairs(r.rolls or {}) do if lower(x.name) == lower(short(f.name)) and x.kind == want then f.roll = x.roll end end
+  end
+  apply(k, f)
+  r.overFrom = from
+  changed()
+  return true
+end
+
+-- Council item: the loot council's choice of any present raid member (priority or not).
+function ml.council(k, name) return ml.record(k, { decision = "council", name = name }) end
+
+-- ---------- chat and addon messages ----------
+local function chat(msg)
+  if #msg > 255 then msg = msg:sub(1, 252) .. "..." end
+  if SendChatMessage then pcall(SendChatMessage, msg, call(IsInRaid) and "RAID" or "PARTY") end
+  ml.lastChat = msg
+  return msg
+end
+local function send(msg) if ns.comms and ns.comms.group then ns.comms.group(msg) end end
+local function hello()
+  if clock() - helloAt < 300 then return end
+  helloAt = clock()
+  send(ml.MSG.hello .. ":" .. V)
+end
+ml.hello = hello
+function ml.hasAddon(name) return name and (hasAddon[lower(short(name))] or lower(short(name)) == lower(me())) or false end
+
+local function itemText(p)
+  return p.link or ("[" .. (p.iname or ("Item " .. tostring(p.item))) .. "]")
+end
+local function joinNames(list)
+  if #list <= 1 then return list[1] or "" end
+  return table.concat(list, ", ", 1, #list - 1) .. " and " .. list[#list]
+end
+
+-- ---------- prompt rounds (master looter side) ----------
+local function slotLink(k)
+  for slot = 1, call(GetNumLootItems) or 0 do
+    if loot.slotRow and loot.slotRow(slot) == k then return call(GetLootSlotLink, slot) end
+  end
+end
+local function receive(p) -- the master looter's own copy of a prompt (rules 8: the same prompt as everyone else)
+  ml.receivePrompt(p.id, p.kind, p.item, p.secs, p.rank, p.tied, p.all and "*" or table.concat(p.names, ","), p.iname)
+end
+
+local function sendPrompt(p)
+  local head = table.concat({ ml.MSG.prompt, V, p.id, p.kind, tostring(p.item), tostring(p.secs), tostring(p.rank or 0), tostring(p.tied or 0) }, ":") .. ":"
+  if p.all then
+    send(head .. "*")
+  else
+    local chunk = {}
+    local function flush() if #chunk > 0 then send(head .. table.concat(chunk, ",")) chunk = {} end end
+    for _, n in ipairs(p.names) do
+      if #head + #table.concat(chunk, ",") + #n + 1 > 250 then flush() end
+      chunk[#chunk + 1] = n
+    end
+    flush()
+  end
+  if p.set[lower(me())] then receive(p) end
+  -- Raiders without the addon: one raid-chat line for this round, naming them and what to type.
+  local noAddon = {}
+  for _, n in ipairs(p.names) do if not ml.hasAddon(n) then noAddon[#noAddon + 1] = n end end
+  if #noAddon > 0 and not p.chatted then
+    p.chatted = true
+    local what
+    if p.kind == "R" then what = "type /roll, or pass in raid chat"
+    elseif p.kind == "B" then what = "MS /roll 100, OS /roll 99, or pass in raid chat"
+    elseif p.kind == "M" then what = "roll again with /roll 100, or pass in raid chat"
+    else what = "roll again with /roll 99, or pass in raid chat" end
+    local lead = p.kind == "R" and (" rank %d"):format(p.rank or 0) or (p.kind == "B" and "" or " tie")
+    local tail = (": %s · %d s"):format(what, p.secs)
+    local head = itemText(p) .. lead .. ": "
+    -- the names that fit in one chat line (255 bytes) with the instructions, then "and N more"
+    local names, shown = joinNames(noAddon), #noAddon
+    while #head + #names + #tail > 255 and shown > 1 do
+      shown = shown - 1
+      names = table.concat(noAddon, ", ", 1, shown) .. (" and %d more"):format(#noAddon - shown)
+    end
+    chat(head .. names .. tail)
+  end
+end
+
+local finish
+local function open(k, kind, names, f)
+  local r = loot.row(k)
+  local it = itemOf(k)
+  local p = { id = ns.randomHex(3), k = k, item = r.item, iname = r.name, kind = kind, names = names, set = {}, answers = {}, rolls = {},
+    secs = ml.rollTime(), rank = f.rank, tied = f.tied, round = f.round or 1, all = f.all, open = true, link = slotLink(k) }
+  for _, n in ipairs(names) do p.set[lower(n)] = n end
+  p.endsAt = clock() + p.secs
+  prompts[p.id] = p
+  it.prompt = p.id
+  sendPrompt(p)
+  local id = p.id
+  if C_Timer and C_Timer.After then C_Timer.After(p.secs, function() finish(id) end) end
+  changed()
+  return p
+end
+
+local function namesOf(raiders) local out = {} for _, x in ipairs(raiders) do out[#out + 1] = x.name end return out end
+local function copyOf(k, name)
+  local r = loot.row(k)
+  local line = ml.line(r.item, {})
+  for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if lower(x.name) == lower(name) then return x.copy end end end
+end
+
+-- The best rank: one raider gets it (no roll), two or more get a Roll / Pass prompt. Returns true and "single" /
+-- "prompt", or nil and "decided", "council", "open" (a prompt is running), "none" (nobody listed is left), "busy".
+local function nextRank(k)
+  local r = loot.row(k)
+  local it = itemOf(k)
+  local line = ml.line(r.item, it.passed)
+  local top = line and line.ranks[1]
+  if not top then it.allPassed = true changed() return nil, "none" end
+  if #top.raiders == 1 then
+    local x = top.raiders[1]
+    apply(k, { decision = "rank-roll", name = x.name, rank = top.rank, copy = x.copy, tied = 1 })
+    return true, "single"
+  end
+  open(k, "R", namesOf(top.raiders), { rank = top.rank, tied = #top.raiders })
+  return true, "prompt"
+end
+function ml.rankStart(k)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.decision then return nil, "decided" end
+  if ml.isCouncil(r.item) ~= false then return nil, ml.wishlists() and "council" or "no-data" end
+  local it = itemOf(k)
+  if it.prompt and prompts[it.prompt] and prompts[it.prompt].open then return nil, "open" end
+  if ml.openPrompt() then return nil, "busy" end
+  hello()
+  return nextRank(k)
+end
+
+-- MS / OS for every raider present. Locked while a present listed raider with priority hasn't passed, unless a reason is
+-- given (the override, rules 9). Returns true, or nil and "decided", "council", "busy", "locked" or "reason".
+function ml.msosStart(k, reason)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.decision then return nil, "decided" end
+  if ml.isCouncil(r.item) == true then return nil, "council" end
+  local st = ml.state(k)
+  local early
+  if st.msosLocked or st.prompt then
+    if reason == nil or reason == "" then return nil, "locked" end
+    early = ml.reason(reason)
+    if not early then return nil, "reason" end
+  end
+  local busy = ml.openPrompt()
+  if busy and busy.k ~= k then return nil, "busy" end
+  if busy then -- the override takes the item away from the open rank round
+    busy.open = false
+    itemOf(k).prompt = nil
+    send(table.concat({ ml.MSG.ended, V, busy.id }, ":"))
+    ml.endPrompt(busy.id)
+  end
+  hello()
+  local it = itemOf(k)
+  it.early = early
+  open(k, "B", namesOf(ml.roster()), { all = true })
+  return true
+end
+
+local function result(p, text) if not p.resulted then p.resulted = true chat(itemText(p) .. " " .. text) end end
+
+-- Highest roll among rolls of the wanted kind (nil = any): best value and every name that rolled it.
+local function top(p, kind)
+  local best, tied = nil, {}
+  for n, x in pairs(p.rolls) do
+    if kind == nil or x.kind == kind then
+      if not best or x.roll > best then best, tied = x.roll, { n } elseif x.roll == best then tied[#tied + 1] = n end
+    end
+  end
+  table.sort(tied)
+  return best, tied
+end
+
+finish = function(pid)
+  local p = prompts[pid]
+  if not p or not p.open then return end
+  p.open = false
+  for _, n in ipairs(p.names) do if not p.answers[lower(n)] then p.answers[lower(n)] = "timeout" end end
+  send(table.concat({ ml.MSG.ended, V, p.id }, ":"))
+  ml.endPrompt(p.id)
+  local it = itemOf(p.k)
+  if it.prompt == p.id then it.prompt = nil end
+  it.last = p.id
+  local r = loot.row(p.k)
+  if not r or r.decision then changed() return end
+  if p.kind == "R" then
+    for n, a in pairs(p.answers) do if a ~= "roll" then it.passed[n] = true end end
+    local best, tied = top(p)
+    if not best then
+      local line = ml.line(r.item, it.passed)
+      local nxt = line and line.ranks[1]
+      if nxt then
+        result(p, ("rank %d: everyone passed. Rank %d is next."):format(p.rank or 0, nxt.rank))
+        nextRank(p.k)
+      else
+        it.allPassed = true
+        result(p, "everyone listed passed. MS / OS can open.")
+      end
+    elseif #tied > 1 then
+      result(p, ("rank %d: %s tied at %d and roll again."):format(p.rank or 0, joinNames(tied), best))
+      local names = {}
+      for _, n in ipairs(tied) do names[#names + 1] = p.set[n] end
+      open(p.k, "R", names, { rank = p.rank, tied = p.tied, round = p.round + 1 })
+    else
+      local who = p.set[tied[1]]
+      apply(p.k, { decision = "rank-roll", name = who, rank = p.rank, copy = copyOf(p.k, who), tied = p.tied, roll = best })
+      result(p, ("goes to %s (rank %d roll %d)."):format(who, p.rank or 0, best))
+    end
+  else
+    local kind = (p.kind == "O") and "OS" or ((p.kind == "M") and "MS" or nil)
+    local best, tied = top(p, kind or "MS")
+    if not best and kind == nil then kind = "OS" best, tied = top(p, "OS") else kind = kind or "MS" end
+    if not best then
+      it.nobody = true
+      result(p, "nobody rolled. Bank or Disenchant it.")
+    elseif #tied > 1 then
+      result(p, ("%s tied at %s %d and roll again."):format(joinNames(tied), kind, best))
+      local names = {}
+      for _, n in ipairs(tied) do names[#names + 1] = p.set[n] end
+      open(p.k, kind == "MS" and "M" or "O", names, { round = p.round + 1 })
+    else
+      local who = p.set[tied[1]]
+      apply(p.k, { decision = kind == "MS" and "ms-roll" or "os-roll", name = who, roll = best, reason = it.early })
+      result(p, ("goes to %s (%s %d)."):format(who, kind, best))
+    end
+  end
+  changed()
+end
+ml.finish = finish
+
+local function allAnswered(p)
+  for _, n in ipairs(p.names) do if not p.answers[lower(n)] then return false end end
+  return true
+end
+local function addRoll(p, name, x)
+  local r = loot.row(p.k)
+  if not r then return end
+  r.rolls = r.rolls or {}
+  r.rolls[#r.rolls + 1] = x
+end
+
+-- A /roll line (CHAT_MSG_SYSTEM). Returns true when it belongs to the open prompt round (so the tracker doesn't also file
+-- it under another row). Only a prompted raider's first roll of the right range in a round counts.
+function ml.onRoll(who, roll, lo, hi)
+  -- this raider's own roll, for the minimized prompt ("you rolled MS 88")
+  local mine = ml.myPrompt and ml.myPrompt()
+  if mine and not mine.myRoll and lower(short(who)) == lower(me()) and lo == 1 and (hi == 100 or hi == 99) then
+    mine.myRoll = { roll = roll, kind = hi == 99 and "OS" or (mine.kind == "R" and "Roll" or "MS") }
+    changed()
+  end
+  local p = ml.openPrompt()
+  if not p then return false end
+  local n = lower(short(who))
+  if not (n and p.set[n]) then return false end
+  if p.answers[n] then return true end
+  local kind
+  if lo == 1 and hi == 100 then kind = (p.kind == "R") and "Roll" or ((p.kind == "B" or p.kind == "M") and "MS" or nil)
+  elseif lo == 1 and hi == 99 then kind = (p.kind == "B" or p.kind == "O") and "OS" or nil end
+  if not kind then return true end -- wrong range: doesn't count; the raider may still roll the right one
+  p.answers[n] = "roll"
+  p.rolls[n] = { roll = roll, kind = kind }
+  addRoll(p, n, { name = p.set[n], guid = select(1, loot.member(p.set[n])), roll = roll, min = lo, max = hi, kind = kind, at = now(), round = p.round })
+  changed()
+  if allAnswered(p) then finish(p.id) end
+  return true
+end
+-- Pass: the raider's addon (MLA) or "pass" in raid chat.
+function ml.onPass(who)
+  local p = ml.openPrompt()
+  if not p then return false end
+  local n = lower(short(who))
+  if not (n and p.set[n]) or p.answers[n] then return false end
+  p.answers[n] = "pass"
+  addRoll(p, n, { name = p.set[n], kind = "Pass", at = now(), round = p.round })
+  changed()
+  if allAnswered(p) then finish(p.id) end
+  return true
+end
+
+-- ---------- bank and disenchant ----------
+-- Records Bank (bind-on-equip only) or Disenchant; gives the item when the banker / enchanter is in the raid and the
+-- item is in the open loot window. Returns true and "given" or "by-hand", or nil and a reason.
+local function toChar(k, decision, reason)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.decision then return ml.override(k, decision, reason) end
+  local ok, err = ml.check(k, decision)
+  if not ok then return nil, err end
+  apply(k, { decision = decision, reason = reason and ml.reason(reason) or nil })
+  local who = decision == "bank" and ml.banker() or ml.enchanter()
+  if who and ml.inRaid(who) then
+    for slot = 1, call(GetNumLootItems) or 0 do
+      if loot.slotRow and loot.slotRow(slot) == k and loot.give(slot, who) then return true, "given" end
+    end
+  end
+  return true, "by-hand"
+end
+function ml.bank(k, reason) return toChar(k, "bank", reason) end
+function ml.disenchant(k, reason) return toChar(k, "disenchant", reason) end
+
+-- Gives the decided item to its destination while it is in the open loot window.
+function ml.give(k)
+  local r = loot.row(k)
+  if not (r and r.wname) then return false end
+  for slot = 1, call(GetNumLootItems) or 0 do
+    if loot.slotRow and loot.slotRow(slot) == k then return loot.give(slot, r.wname) end
+  end
+  return false
+end
+
+-- ---------- raider side ----------
+-- A prompt from the master looter (or the master looter's own copy). names: "*" (every raider) or a comma list; split
+-- prompts with the same id add names.
+function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
+  local mine = names == "*"
+  local list = {}
+  for n in tostring(names):gmatch("[^,]+") do list[#list + 1] = n if lower(n) == lower(me()) then mine = true end end
+  local p = inbox[pid]
+  if not p then
+    p = { id = pid, kind = kind, item = item, secs = secs, rank = rank, tied = tied, names = {}, endsAt = clock() + secs, mine = false,
+      iname = iname or select(1, call(GetItemInfo, item)) }
+    inbox[pid] = p
+    if C_Timer and C_Timer.After then C_Timer.After(secs, function() ml.endPrompt(pid) end) end
+  end
+  for _, n in ipairs(list) do p.names[#p.names + 1] = n end
+  if mine then p.mine = true end
+  if not p.mine and kind == "R" then ml.note(item, "R", rank, tied) end
+  changed()
+  return p
+end
+function ml.endPrompt(pid)
+  local p = inbox[pid]
+  if p and not p.done then p.done = true changed() end
+end
+-- The prompt this raider answers now (newest open one), or nil.
+function ml.myPrompt()
+  local best
+  for _, p in pairs(inbox) do
+    if p.mine and not p.done and p.endsAt > clock() and (not best or p.endsAt > best.endsAt) then best = p end
+  end
+  return best
+end
+function ml.minimize(pid, on) local p = inbox[pid] if p then p.min = on and true or false changed() end end
+-- Roll / MS / OS / Pass from the dialog: /roll through RandomRoll and an MLA message (Pass counts at once).
+function ml.answer(pid, what)
+  local p = inbox[pid]
+  if not p or p.done or p.answered then return nil end
+  p.answered = what
+  local code = ({ pass = "P", roll = "R", ms = "M", os = "O" })[what]
+  if not code then return nil end
+  if what == "pass" then
+    if ml.mlName() == me() then ml.onPass(me()) end
+  else
+    local hi = (what == "os") and 99 or 100
+    p.rolled = hi
+    if RandomRoll then pcall(RandomRoll, 1, hi) end
+  end
+  send(table.concat({ ml.MSG.answer, V, pid, code }, ":"))
+  changed()
+  return true
+end
+
+local function raiders(n) return n .. (n == 1 and " raider" or " raiders") end
+-- One-line notes for raiders who are not prompted (mockup e-raider): council, the rank rolling first, not listed.
+function ml.note(item, kind, rank, count)
+  local text
+  if kind == "C" then text = "Council item · the loot council decides."
+  elseif kind == "R" then
+    local l = ml.listFor(me(), call(UnitGUID, "player"))
+    local best = l and entryFor(l, item)
+    if best then
+      if best[2] == rank then return end -- this raider is in that round: the prompt says it
+      text = ("Your rank: %d · rank %d (%s) rolls first."):format(best[2], rank or 0, raiders(count or 0))
+    else
+      text = "Not on your wishlist. The master looter may ask for MS / OS rolls."
+    end
+  else
+    text = "Not on your wishlist. The master looter may ask for MS / OS rolls."
+  end
+  for _, n in ipairs(notes) do if n.item == item and n.text == text then return end end
+  notes[#notes + 1] = { item = item, text = text, at = clock() }
+  while #notes > 3 do table.remove(notes, 1) end
+  changed()
+end
+function ml.notes()
+  local out = {}
+  for _, n in ipairs(notes) do if clock() - n.at < 120 then out[#out + 1] = n end end -- while the boss's loot is handed out
+  return out
+end
+
+-- ---------- wiring ----------
+local function handlers()
+  if not (ns.comms and ns.comms.handlers) then return end
+  local H = ns.comms.handlers
+  H[ml.MSG.hello] = function(sender) if fromML(sender) then send(ml.MSG.here .. ":" .. V) end end
+  H[ml.MSG.here] = function(sender) local n = lower(short(sender)) if n then hasAddon[n] = true end end
+  H[ml.MSG.prompt] = function(sender, rest)
+    if not fromML(sender) then return end -- never trust a prompt that doesn't come from the current master looter
+    local v, pid, kind, item, secs, rank, tied, names = rest:match("^(%d+):(%w+):([RBMO]):(%d+):(%d+):(%d+):(%d+):(.+)$")
+    if v ~= V then return end
+    secs = math.max(5, math.min(600, tonumber(secs)))
+    ml.receivePrompt(pid, kind, tonumber(item), secs, tonumber(rank), tonumber(tied), names)
+  end
+  H[ml.MSG.ended] = function(sender, rest)
+    if not fromML(sender) then return end
+    local v, pid = rest:match("^(%d+):(%w+)$")
+    if v == V then ml.endPrompt(pid) end
+  end
+  H[ml.MSG.drop] = function(sender, rest)
+    if not fromML(sender) then return end
+    local v, item, kind, rank, count = rest:match("^(%d+):(%d+):([CRN]):(%d+):(%d+)$")
+    if v == V then ml.note(tonumber(item), kind, tonumber(rank), tonumber(count)) end
+  end
+  H[ml.MSG.answer] = function(sender, rest)
+    local v, pid, code = rest:match("^(%d+):(%w+):([PRMO])$")
+    if v ~= V then return end
+    local p = prompts[pid]
+    if p and p.open and code == "P" then ml.onPass(sender) end
+  end
+end
+handlers()
+
+-- Raid chat "pass" from a prompted raider counts as Pass.
+local function onChat(msg, sender)
+  if type(msg) ~= "string" or not ml.openPrompt() then return end
+  if msg:lower():gsub("^%s+", ""):gsub("%s+$", "") == "pass" then ml.onPass(sender) end
+end
+ns.on("CHAT_MSG_RAID", onChat)
+ns.on("CHAT_MSG_RAID_LEADER", onChat)
+ns.on("CHAT_MSG_PARTY", onChat)
+ns.on("CHAT_MSG_PARTY_LEADER", onChat)
+
+-- The master looter opens the loot window: ask who has the addon, and tell every raider what each item is.
+ns.on("LOOT_OPENED", function()
+  if not (loot.isML() and ml.isMasterLoot()) then return end
+  hello()
+  for slot = 1, call(GetNumLootItems) or 0 do
+    local k = loot.slotRow and loot.slotRow(slot)
+    local r = k and loot.row(k)
+    if r and not r.decision and not r.dropSent then
+      r.dropSent = true
+      local kind, rank, count = "N", 0, 0
+      if ml.isCouncil(r.item) == true then kind = "C"
+      else
+        local line = ml.line(r.item, itemOf(k).passed)
+        local t = line and line.ranks[1]
+        if t then kind, rank, count = "R", t.rank, #t.raiders end
+      end
+      send(table.concat({ ml.MSG.drop, V, tostring(r.item), kind, tostring(rank), tostring(count) }, ":"))
+    end
+  end
+end)
+
+-- Test hook: forget every prompt and note (a new raid night, or a test).
+function ml.reset() items, prompts, inbox, notes, hasAddon, helloAt = {}, {}, {}, {}, {}, -1e9 end

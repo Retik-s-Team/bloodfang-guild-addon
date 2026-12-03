@@ -8,7 +8,8 @@
       2
     ],
     "loot": [
-      1
+      1,
+      2
     ],
     "ranks": [
       1
@@ -26,7 +27,8 @@
     "http/*.request.json": "WRITE_GOLDEN=1 cargo test -p guild-uploader-core golden",
     "http/*.response.json": "written by hand from contract/SPEC.md section 4.2; checked by the site",
     "strings/signup.v2.*, strings/loot.v1.*, feed/feed.v1.*.json, feed/feed.v1.msg.txt, feed/feed.v1.pub.hex": "made by the site (npm run gen:addon-sync-golden), copied unchanged",
-    "feed/feed.v1.lua": "tests/golden.py feed_lua (the uploader's Feed.lua rules), checked by the cargo golden test"
+    "feed/feed.v1.lua": "tests/golden.py feed_lua (the uploader's Feed.lua rules), checked by the cargo golden test",
+    "strings/loot.v2.*, feed/wishlists.v1.json": "made by the addon repo (python tests/run.py --write-golden) until the site has a generator"
   },
   "pending": [
     "link-ok, signup v1, attendance, kills, signups strings: produced or read only by the site; added by a site PR",
@@ -40,6 +42,7 @@
     "feed/feed.v1.lua": "12838f66c92f25e70ba4ee0fb7dd1a561cc1eaf6a0efd86632cd981987c80d42",
     "feed/feed.v1.msg.txt": "8d7f5368824e5c1c906f2da2bfe0fc0b048f80420aa701733a273ef4c9f6fc6b",
     "feed/feed.v1.pub.hex": "ef5d759f7608f49322bcb47de61380c1e69890140bd298a3d594a569cd11d195",
+    "feed/wishlists.v1.json": "bb5f404a91c2cb3676ae88c73024df12d53a94bc1a88f7ab1ca7009152e06079",
     "http/addon-latest/not-published.request.json": "20a13df8466e51929bd2f642f284b40e68fa155db031c7c8e063a0e3ffb686fb",
     "http/addon-latest/not-published.response.json": "97cfff46952d3fec79055bf829bec6a4f447c016ed8ef5683729cb2e88500354",
     "http/addon-latest/ok.request.json": "20a13df8466e51929bd2f642f284b40e68fa155db031c7c8e063a0e3ffb686fb",
@@ -111,6 +114,8 @@
     "strings/link.v2.txt": "fcaec944e0782dc4d9629fb90b3dce4ef9723db473addd10c64c961abd49d73c",
     "strings/loot.v1.json": "9f51c2a027686d971e0af8fe7c4431a9ac72f50b98b7e7d71e755fb3a5df6a4c",
     "strings/loot.v1.txt": "5ffa6eb35e2f1b526e995b9789016557fa5256b71c6f42d7b965e6b7b2b7727b",
+    "strings/loot.v2.json": "d7fa65ffb2ea292b525f7a5c9417e8ced2b32a54cb6b5c57840044e10e741508",
+    "strings/loot.v2.txt": "ab3ee3fcb1a736fb28357b9db74a20ceac2900ba8e3f332090928f817ac277cc",
     "strings/ranks.v1.json": "7d1a34804229a732ae349bd30d1c8cde76a0b03de92ae6835149f0d0592856cc",
     "strings/ranks.v1.txt": "0ca627147fabaa9be2dc7e1bfa20b6ec87dcbb89fe40bc723199a12e72f87825",
     "strings/recipes.v1.json": "eb78359fe4220f4d1277be21b0418adff8749a3af0e5b0c002877723849f78e1",

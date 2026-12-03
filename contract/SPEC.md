@@ -2,7 +2,9 @@
 
 Status: describes the code as it is today. It is not a redesign. Addon sync (plan A14, 2026-12-01): `signup` v2, `loot` v1,
 `link` v2 by the uploader and the site feed (3.3.9-3.7) come from the site's addon sync contract v1 (site plan P6.3), which
-the site built first and which this file now holds; the site side is live.
+the site built first and which this file now holds; the site side is live. Master loot (2026-12-02): `loot` v2, the
+`wishlists` feed section and the master-loot addon messages (3.8) are this repo's proposal; **the site has not built them yet**
+and must accept `loot` v2 before an addon release produces it (3.8.1).
 This file replaces `export-format.md`, which many files cite but which never existed (see Gap 1).
 
 Path notation:
@@ -140,12 +142,13 @@ The site does not verify the received bytes. It parses the JSON, removes `sig`, 
 | `ranks` | 1 | addon to site (uploader only) | `addon/Guild.lua:72` | `site:src/lib/uploader.ts:77-86` | `{ranks:[1]}` | refused unless source is UPLOADER |
 | `signup` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:31-47` | calendar paste form only | accepted, never produced |
 | `signup` | 2 | addon to site (uploader, own or relayed) | `addon/Signup.lua` | `/api/uploader/ingest` (3.5) | ingest only (`ACCEPTED_VERSIONS.signup = [1, 2]`, `PATH_VERSIONS` narrows) | signed as the chosen character; site acts as its owner |
-| `loot` | 1 | addon to site (uploader, own or relayed) | `addon/Loot.lua` | `/api/uploader/ingest` (3.6) | `{loot:[1]}` | ML / raid lead / officer; merged by (event, boss, item, winner) |
+| `loot` | 1 | addon to site (uploader, own or relayed) | `addon/Loot.lua` until the master-loot release | `/api/uploader/ingest` (3.6) | `{loot:[1]}` | ML / raid lead / officer; merged by (event, boss, item, winner) |
+| `loot` | 2 | addon to site (uploader, own or relayed) | `addon/Loot.lua` (master loot, 3.8) | `/api/uploader/ingest` (3.8.4), **not built on the site yet** | must become `{loot:[1,2]}` before an addon release makes v2 | v1 entry plus the decision, its reason and the rank / roll it came from |
 | `attendance` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:158-182`, `site:src/lib/raids.ts:67` | `{attendance:[1]}` | accepted, never produced |
 | `kills` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:158-182`, `site:src/lib/raids.ts:105` | `{kills:[1]}` | accepted, never produced |
 | `signups` | 1 | site to addon (paste) | `site:src/app/calendar/[id]/page.tsx:59-62` | `addon/Core.lua` `import`: signature checked, count noted; the raid list itself comes from the feed | - | Ed25519, checked by the addon (A9) |
 
-The site keeps one accepted-versions map (`ACCEPTED_VERSIONS`) narrowed per reader (`PATH_VERSIONS`, site `contract-schemas.ts`). The uploader extracts exactly the type and version pairs ingest takes (`uploader/core/src/lib.rs` `TYPES`, `VERSIONS`): `gbank` v1, `recipes` v1, `ranks` v1, `signup` v2, `loot` v1, `link` v2, from the outbox and from `relay[]`, and logs how many other `!BF:` strings it skipped.
+The site keeps one accepted-versions map (`ACCEPTED_VERSIONS`) narrowed per reader (`PATH_VERSIONS`, site `contract-schemas.ts`). The uploader extracts exactly the type and version pairs ingest takes (`uploader/core/src/lib.rs` `TYPES`, `VERSIONS`): `gbank` v1, `recipes` v1, `ranks` v1, `signup` v2, `loot` v1 and v2, `link` v2, from the outbox and from `relay[]`, and logs how many other `!BF:` strings it skipped.
 
 ### 3.2 Payloads (`p`)
 
@@ -384,7 +387,7 @@ relay can carry a string but cannot change it: the string is HMAC-signed with th
 |---|---|---|
 | `gbank`, `recipes`, `ranks` | the token's user (the signer must be theirs) | no |
 | `signup` v2 | the **signing character's owner** | yes |
-| `loot` v1 | the **signing character's owner** | yes |
+| `loot` v1 and v2 | the **signing character's owner** | yes |
 | `link` v2 | the token's user (the code must be theirs, 3.3.4) | no (3.3.9) |
 
 For `signup` and `loot` the site checks the HMAC, the time window and the envelope-id dedupe as for every type
@@ -557,6 +560,7 @@ seconds, ids are site ids, GUIDs are `Player-...`.
 | `receipts` | guild | `{ receipts: [{ id, type, ok, error?, reason?, applied?, entries?, at }] }` every `signup` and `loot` envelope that verified in the last 7 days, accepted or refused (3.4), newest first; `at` = when the site read it |
 | `me` | chars | `{ user: { display }, chars: [{ guid, name, class, level, main }], signups: [{ group, guid, spec, role, at }], links: [{ guid, at }] }`; `signups` in active raids with `at` = the member's last sign-up change (3.5.3); `links` = links of the last 7 days. Left out when the caller has no linked character with a GUID |
 | `officer` | chars | only for callers with `ASSIGN` or `LOOT_IMPORT`: `{ notes: [{ group, guid, note }], lootNotes: [{ event, boss, item, winner, note }] }` |
+| `wishlists` | guild | the current phase's locked wishlists, council items and item bindings for the master looter's addon: 3.8.5. **Proposed, not built on the site yet** |
 
 `rev` = the first 16 lower-hex characters of SHA-256(`body`): it changes only when the data changes. `t` = when the site made
 the section. The response stays under 256 KiB; the site trims `loot`, then `receipts`, oldest first, and signs what it keeps.
@@ -639,7 +643,7 @@ Rules: every message is at most 255 bytes; bulk data goes only by WHISPER; one b
 ChatThrottleLib when another addon loaded it, and through the addon's own cap of 600 bytes per second (burst 600); bulk
 pauses in combat and during boss encounters; a partial transfer is dropped 30 s after its last chunk. A receiver verifies
 every section (3.7.3) before using or caching it, and refuses a relayed `chars:` section. A relay keeps strings unchanged in
-`<Addon>DB.relay = { { s, type, id, from, t } }` (only `signup` v2 and `loot` v1, at most 200, 7 days); its uploader extracts
+`<Addon>DB.relay = { { s, type, id, from, t } }` (only `signup` v2 and `loot` v1 / v2, at most 200, 7 days); its uploader extracts
 them like outbox strings. Never relayed: `chars:` sections (so no notes and no `me`), link strings, anything unsigned.
 
 #### 3.7.7 Outbox states (addon)
@@ -648,6 +652,161 @@ them like outbox strings. Never relayed: `chars:` sections (so no notes and no `
 after the string was saved) -> Accepted / Refused (a receipt with `ok` / an error and reason) or Conflict (receipt
 `superseded`), and Expired (no receipt within 7 days). Answered and expired entries are removed 7 days later. Links have no
 receipts: the feed's `me.links` confirms them. `gbank`, `recipes` and `ranks` entries show only Pending and Sent.
+
+### 3.8 Master loot: `loot` v2, the `wishlists` section and the raid messages
+
+Rules: the guild's loot rules, sections 6 and 8 to 11 (wishlist priority, award order, master looter overrides, bank and
+enchanting, received items). Producer: `addon/MasterLoot.lua` (rules, prompts) and `addon/Loot.lua` (the list), mockups
+addon-loot-v1 (e, e2, e-pass, e-pass-done, e-pass-override, e-raider, d2, d2-raider, d2-raider-min, d2-override, d3,
+settings-loot). Not verified in game.
+
+#### 3.8.1 Compatibility and rollout
+
+- **The site must accept `loot` v2 before an addon release produces it.** From the master-loot release on, "Mark ready to
+  send" makes `loot` v2 only. The site keeps reading v1 (older addons and strings already in outboxes and relays).
+- A v2 list whose entries carry no decision field is the v1 list with a new header: the envelope has no version field
+  (2.4), so a v2 string of such a list has the same envelope and HMAC as the v1 string (`tests/sync_test.py` R2 checks it
+  against the v1 golden file).
+- The uploader extracts and posts both versions (`uploader/core/src/lib.rs` `VERSIONS`); relays keep both (3.7.6,
+  `addon/Relay.lua` `TYPES`).
+- Until the site serves the `wishlists` section (3.8.5) the addon has no wishlist data: the popup says so, no item is a
+  council item, nobody has wishlist priority, and the master looter decides by MS / OS, Bank or Disenchant only.
+
+#### 3.8.2 Award rules (what the addon enforces and records)
+
+A **present raid member** is a character in the raid now whose wishlist `groups` hold tonight's raid group (the loot
+session's `group`, from the feed's raid schedule; when no raid on the site matches tonight, being in the raid is enough).
+**Wishlist priority**: the character has a list in the section with at least one entry and `priority` not `false` (rules
+section 6; an empty list or `priority: false` means none). For each item, the first matching step:
+
+1. **Council item** (`council` holds its id): no rank line. The master looter records the loot council's choice of any
+   present raid member, with or without priority. Decision `council`.
+2. **Wishlist rank**: among present raid members with priority whose list has an entry for the item in state 0, the best
+   (lowest) rank. Ranks are fixed with gaps; a raider's rank is their best state-0 copy (`copy` = its copy number).
+   Received copies (state 2) and struck-through ones (state 1) are not in line. One raider at that rank: they get it, no
+   roll. Two or more: each gets Roll / Pass; Roll is `/roll` 1-100; the highest roll wins; a tie at the top rolls again
+   among the tied only until one is the sole highest. Pass or no answer when the time is up drops that raider from the
+   item; when everyone at a rank has dropped out, the next best rank is prompted, and so on. Decision `rank-roll` with
+   `rank`, `copy`, `tied` (how many held that rank when its first round started) and `roll` (the winning roll; absent for
+   a single raider).
+3. **MS / OS**: opens when no present raider has priority for the item, when every present listed raider has passed, or
+   when the master looter overrides with a reason. Every present raider may answer MS (`/roll 100`), OS (`/roll 99`) or
+   Pass. Any MS roll beats every OS roll; the highest MS wins, else the highest OS; a tie at the top rolls again on the same
+   type among the tied only. Decision `ms-roll` / `os-roll` with `roll`.
+4. **Bank** (bind-on-equip only: `items[].boe`, else the client's item info) gives to the master looter's Banker;
+   **Disenchant** gives to the Enchanter (Settings > Loot, picked from guild members). When that character is not in the
+   raid or the setting is empty, the decision is still recorded and the master looter gives the item by hand; the entry
+   then has no `winner` (3.8.3). Decisions `bank` / `disenchant`; they strike nothing through on the site.
+
+Rolls are read from the client's `/roll` system lines: only a prompted raider's first roll of the right range in a round
+counts (1-100 for rank rolls and MS, 1-99 for OS). The roll window is the game's own Need/Greed roll time: the `rollTime`
+the client reported in its last `START_LOOT_ROLL` (kept in saved variables), else 60 s, the Classic group-loot roll time
+(not verified in game).
+
+**Priority rule.** A character without wishlist priority can be recorded for an ordinary (non-council) item only as
+`ms-roll` or `os-roll`. The addon refuses `rank-roll` and `override` to them; an outcome override to them is recorded as
+`ms-roll` / `os-roll`.
+
+**Reason rule.** A reason is free text, 3 to 200 characters after trimming (control characters count as spaces). It is
+required, and the addon sends it, when the master looter overrode: decision `override` (a different recipient after a
+rank or roll decision), an `ms-roll` / `os-roll` whose roll started before every present listed raider had passed, and
+any other change of an earlier decision's destination (for example a rank winner changed to Bank, or to a character
+without priority, recorded as MS / OS). The reason is public: the addon shows it in its loot tracker and Review & send,
+and the site shows it in the public loot record.
+
+#### 3.8.3 `loot` v2 payload `p`
+
+`p` is the v1 payload (3.6.1: `group`, `event`, `ml`, `items` 1..200). Each entry is the v1 entry plus these optional
+fields; v1 rules apply to the v1 fields except where stated.
+
+| Field | Type | Rule |
+|---|---|---|
+| `decision` | `"rank-roll"`, `"council"`, `"ms-roll"`, `"os-roll"`, `"bank"`, `"disenchant"`, `"override"` | how the item was decided (3.8.2). Absent on entries recorded without the master-loot rules (they read as v1) |
+| `reason` | string, 3..200 characters after trimming | required when the master looter overrode (3.8.2 reason rule); otherwise absent |
+| `rank` | integer 1..1000 | `rank-roll` only: the wishlist rank that won |
+| `copy` | integer 1..20 | `rank-roll` only: the copy number of that wishlist entry |
+| `tied` | integer 1..40 | `rank-roll` only: raiders at that rank when its first round started (1 = no roll) |
+| `roll` | integer 1..100 | the winning roll (`rank-roll` after a roll, `ms-roll`, `os-roll`, and an `override` that keeps the new recipient's roll); never on `bank` / `disenchant` |
+| `winner` | string GUID | as v1, except **optional when `decision` is `bank` or `disenchant`** (the banker or enchanter the addon couldn't name; `wname` may still name them) |
+
+`method` stays, so v1 readers keep working: `rank-roll` -> `MS`, `council` -> `COUNCIL`, `ms-roll` -> `MS`, `os-roll` ->
+`OS`, `bank` -> `BANK`, `disenchant` -> `DE`, `override` -> `MS`. Golden: `contract/golden/strings/loot.v2.txt/.json` (made
+by the addon, 3.8.7).
+
+#### 3.8.4 Site rules for `loot` v2 (for the site's follow-up PR)
+
+1. Accept `loot` v2 on ingest (`ACCEPTED_VERSIONS.loot = [1, 2]`), with every v1 rule (who may send, event, merge, 3.6.2-3.6.4).
+2. Validate the new fields as in 3.8.3. An entry with an unknown `decision`, a field out of range, `rank` / `copy` /
+   `tied` outside `rank-roll`, or no `reason` where 3.8.2 requires one, is refused per entry (`bad_entry`).
+3. **Priority rule**: an entry for an ordinary (non-council) item whose recipient has no wishlist priority in that phase
+   and whose `decision` is anything but `ms-roll` / `os-roll` is refused per entry with the new error `no_priority`
+   (`{ k, error: "no_priority" }`). The rest of the list still applies. An officer recording an award by hand on the site
+   follows the same rule.
+4. Store `decision` and `reason` with the award and show the reason in the **public loot record** on the website (not
+   only to officers); also `rank`, `copy`, `tied` and `roll` for the record's detail.
+5. `bank` / `disenchant` without `winner`: an award to the guild bank or to disenchanting with no recipient; merge key
+   (event, boss, item, decision); nothing is struck through. With a `winner` (the banker or enchanter) nothing is struck
+   through either.
+6. Every other decision marks the recipient's highest-ranked open copy of the item received (rules section 11), a council
+   award too when the item is on an older locked list. A changed recipient (v1 `was`, or a new entry for the same item
+   from the same boss with a newer `ed`) is an award correction: un-strike the old recipient's copy, strike the new one's.
+7. List `no_priority` entries in the receipt's `entries` like the other per-entry errors (3.7.2): the addon then shows
+   that row as Refused on This raid, and the uploader counts it with the other refused entries of the list.
+
+#### 3.8.5 Feed section `wishlists` (guild scope)
+
+Signed and read like every section (3.7.3). Body:
+
+```json
+{ "phase": { "id": "phase1", "name": "Phase 1", "raids": [2], "lockAt": 1764460800 },
+  "council": [17182],
+  "items": [ { "id": 17107, "unique": false, "boe": false } ],
+  "lists": [ { "guid": "Player-1234-0ABCDEF2", "name": "Testwin", "class": "WARRIOR", "groups": [2], "lockedAt": 1764460800,
+               "priority": true, "entries": [ [17107, 1, 1, 0] ] } ] }
+```
+
+- `phase`: the current phase (the newest with a deadline): id, name, the raid groups it covers, `lockAt` (Unix s).
+- `council`: item ids reserved for the loot council (never on a list).
+- `items`: per listed or council item, `unique` (unique-equipped) and `boe` (binds when equipped). An item not here takes its
+  binding from the client's item info; unknown means Bank stays off.
+- `lists`: one per character with a locked list this phase: `groups` = the raid groups the character belongs to,
+  `lockedAt`, `priority` (**new**: `false` = this character has no wishlist priority this phase, rules section 6; a
+  missing `priority` means `true`), `entries` = `[itemId, rank, copyNumber, state]`, state 0 wanted, 1 struck through by
+  the player, 2 received. Ranks are fixed with gaps. The addon uses only state-0 entries for the rank line.
+- Only locked lists are sent (rules section 5: lists are hidden until the deadline or until a late list is locked).
+- A feed without this section means no wishlist data (3.8.1). Golden: `contract/golden/feed/wishlists.v1.json` (a section
+  signed with the test key, and its exact signed message; made by this repo, 3.8.7).
+
+#### 3.8.6 Master-loot addon messages (RAID, this repo only)
+
+Addon messages on the RAID channel (PARTY outside a raid), prefix as in 3.7.6, each at most 255 bytes, form
+`<TYPE>:<version>:<fields>`; version 1 below. A receiver ignores a version it doesn't know and never trusts `MLP`, `MLE`
+or `MLD` from anyone but the current master looter (`GetLootMethod()`'s master looter, by name). `addon/Comms.lua` frames
+and dispatches them; `addon/MasterLoot.lua` handles them.
+
+| Message | Sender | Meaning |
+|---|---|---|
+| `MLV:1` | master looter | presence check, when the master looter opens a loot window (at most every 5 min) |
+| `MLY:1` | every raider with the addon | answer to `MLV`; raiders who don't answer are prompted in raid chat |
+| `MLD:1:<item>:<C\|R\|N>:<rank>:<count>` | master looter | an item dropped: `C` council item, `R` rank `<rank>` (`<count>` raiders) rolls first, `N` nobody present has it listed. Raiders who are not prompted show a one-line note |
+| `MLP:1:<id>:<kind>:<item>:<secs>:<rank>:<tied>:<names>` | master looter | a prompt round: `id` 6 hex, `kind` `R` (Roll / Pass at `rank`, `tied` raiders), `B` (MS / OS / Pass), `M` (MS tie, roll again), `O` (OS tie); `secs` the roll time; `names` a comma list of the prompted raiders, or `*` for every raider. A long list is split over several `MLP` with the same id |
+| `MLA:1:<id>:<P\|R\|M\|O>` | prompted raider | the raider's answer: `P` Pass counts at once; `R` / `M` / `O` say a roll is coming (the roll itself is read from the `/roll` system line) |
+| `MLE:1:<id>` | master looter | the round ended (time up, everyone answered, or the master looter started MS / OS over it): raiders close the prompt, minimized or not |
+
+Raid chat (`SendChatMessage`, RAID), at most one line per prompt round and one per result: the round's line names the
+prompted raiders without the addon and what to type (`/roll`, `/roll 100`, `/roll 99`, or `pass` in raid chat), capped to
+255 bytes with "and N more"; a prompted raider's `pass` in raid chat counts as Pass; when the round ends the result is one
+line (`[item] goes to X (rank 1 roll 87).`, `... tied at 87 and roll again.`, `... everyone passed. Rank 2 is next.`).
+The master looter's own client handles a prompt that names the master looter like everyone else's (rules section 8).
+
+#### 3.8.7 Golden files made by this repo
+
+`contract/golden/README.md` says the site makes the addon sync strings. The site has no generator for `loot` v2 or the
+`wishlists` section yet, so this repo makes them, add-only, with `python tests/run.py --write-golden`
+(`tests/golden.py` `LOOT_V2_P`, `WISHLISTS_BODY`): `strings/loot.v2.txt/.json` (signed with the test secret as
+`Player-4395-0ABCDEF1`; `tests/ml_test.py` R13 proves `Loot.lua` makes exactly this payload from the rows in
+`tests/golden.py` `LOOT_V2_ROWS`) and `feed/wishlists.v1.json`. When the site builds its own generator it adds its files
+next to these (new names), and `MANIFEST.json` lists both.
 
 ---
 
@@ -753,6 +912,8 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
    no new version; a changed meaning needs `feed: 2` and `BF-FEED-2`, served side by side for one addon release. A new
    section name needs no new version (old addons ignore it).
 8. `signup` v2 is a new version of `signup` because the payload changed meaning (a raid group, not a calendar event).
+9. `loot` v2 is a new version because `winner` becomes optional for Bank and Disenchant and new entries may be refused
+   (`no_priority`, a missing `reason`), which a v1 reader would get wrong (3.8).
 
 ---
 
@@ -782,8 +943,10 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
     the addon and the same loot later imported from TMB are separate rows until TMB is retired; R-C feed bodies list every
     linked character's GUID, name, class and level to every member; R-D a relay can delay or drop strings it carries (it
     can't change them); the receipts section shows what arrived.
-22. **The master looter's Bank / DE buttons only set the method.** The addon has no setting for the banker or enchanter, so
-    the item is still given with Give (mockup e). A setting would need its own mockup.
+22. ~~**The master looter's Bank / DE buttons only set the method.**~~ Fixed by the master-loot task (2026-12-02): Settings >
+    Loot has a Banker and an Enchanter picked from guild members (mockup settings-loot, 3.8.2).
+23. **Master loot is proposed, not built on the site** (3.8): `loot` v2, the `wishlists` section, the `no_priority` entry
+    error and showing reasons in the public loot record. Until then an addon release must not make `loot` v2.
 
 ---
 
@@ -807,6 +970,7 @@ Export strings (`contract/golden/strings/`), each a `.txt` (the string) plus `.j
 - `signup.v2.set.txt/.json`, `signup.v2.withdraw.txt/.json`, `loot.v1.txt/.json`: made by the site (deflate stored blocks,
   so compare decoded canonical envelopes and HMACs, not body bytes); `tests/sync_test.py` R1/R2 make the same envelopes and
   signatures in Lua
+- `loot.v2.txt/.json`: made by this repo until the site has a generator (3.8.7)
 - `canonical.v1.json` (input object and expected canonical text, including non-ASCII and control chars)
 - `secret.v1.hex` (the test HMAC secret)
 
@@ -817,7 +981,8 @@ Negative strings (`contract/golden/strings/bad/`):
 Feed (`contract/golden/feed/`): `feed.v1.json` (a whole officer's feed made by the site, every section signed with the test
 key whose seed is the bytes 00..1f), `feed.v1.pub.hex` (its raw public key), `feed.v1.msg.txt` (the `raids` section's exact
 signed bytes), `feed.v1.bad-sig.json` (the `raids` signature changed), `SITE-README.md` (the site's notes), and
-`feed.v1.lua` (the Feed.lua the uploader writes for `feed.v1.json`, 3.7.5).
+`feed.v1.lua` (the Feed.lua the uploader writes for `feed.v1.json`, 3.7.5), and `wishlists.v1.json` (one signed `wishlists`
+section and its signed message, made by this repo, 3.8.5 and 3.8.7).
 
 HTTP pairs (`contract/golden/http/<endpoint>/<case>.request.json` and `.response.json`):
 
