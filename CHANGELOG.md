@@ -3,7 +3,7 @@
 The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
 source carries it. Pushing the tag publishes the release.
 
-## Unreleased
+## 0.3.0 (Dec 4, 2026)
 - Raid roles are Tank, Healer and DPS, as on the site (not verified in game):
   - The sign-up dialog has a Role row under Spec: Tank, Healer and DPS buttons with their icons. The chosen one is
     crimson; the other two are normal bright buttons. A new sign-up starts with the spec's role (Shadow is DPS, Holy is
