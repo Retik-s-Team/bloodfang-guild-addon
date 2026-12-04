@@ -333,7 +333,7 @@ def t_home(label):
     check(r[0][0] + r[0][2] < r[1][0], label, "tiles don't overlap")
     check(text(body(ns, "tile1Title")) == "Next raid: Molten Core", label, "next raid tile", text(body(ns, "tile1Title")))
     check(body(ns, "tile2Chip") is None or not shown(body(ns, "tile2Chip")), label, "loot tile: no chip when not recording")
-    check(text(body(ns, "tile2Text")).startswith("Not recording, starts in a raid"), label, "loot tile idle text", text(body(ns, "tile2Text")))
+    check(text(body(ns, "tile2Text")).startswith("Not recording\nStarts in a raid"), label, "loot tile idle text", text(body(ns, "tile2Text")))
     check("Kalimdor" not in text(body(ns, "tile2Text")) and "Eastern Kingdoms" not in text(body(ns, "tile2Text")), label, "loot tile shows no continent")
     names = [text(body(ns, "up%dName" % i)) for i in (1, 2, 3)]
     check(names == ["Molten Core", "Blackwing Lair", "Upper Blackrock Spire"], label, "next 3 raids", names)
@@ -344,7 +344,7 @@ def t_home(label):
     check(shown(sign) and text(sign.label) == "Sign up", label, "Sign up button for BWL")
     check(text(body(ns, "up3St").label) == "Static roster · on Bench", label, "bench chip")
     check(text(body(ns, "ch1Note")) == "playing now", label, "characters list")
-    check(text(body(ns, "chSecR")) == "This WoW account: 5 characters", label, "quiet account label", text(body(ns, "chSecR")))
+    check(text(body(ns, "chSecR")) == "2 linked characters", label, "quiet account label", text(body(ns, "chSecR")))
     click(sign)
     check(ns.ui.current == "raids" and ns.ui.pst.raids.panel is not None and ns.ui.pst.raids.panel.group == 2, label, "Sign up opens the panel")
 
@@ -416,7 +416,7 @@ def t_first_run(label):
 def t_home_full(label):
     """R3 (item 8): 50 linked characters on one WoW account: the list scrolls inside the window."""
     lua, ns = F.build(label, "home-full")
-    check(text(body(ns, "chSecR")) == "This WoW account: 50 characters", label, "account label", text(body(ns, "chSecR")))
+    check(text(body(ns, "chSecR")) == "50 linked characters", label, "account label", text(body(ns, "chSecR")))
     bx, by, bw_, bh_ = rect(lua, ns.ui.win.body)
     vis = lambda: [i for i in range(1, 51) if body(ns, "ch%dName" % i) is not None and shown(body(ns, "ch%dName" % i))]
     rows = vis()
@@ -1656,7 +1656,7 @@ def t_small_text(label):
     lua, ns = F.build(label, "f1")
     t3 = text(body(ns, "tile3C").label)
     import re
-    check(re.match(r"^(Fresh|Aging|Stale) · updated \d+ (min|h|days?) ago$", t3) is not None, label, "sync tile freshness", t3)
+    check(re.match(r"^(Fresh|Aging|Stale) · \d+ (min|h|days?) ago$", t3) is not None, label, "sync tile freshness", t3)
     for i in range(1, 6):
         c = text(body(ns, "d%dC" % i).label)
         check("updated" not in c, label, "site data table keeps the short chip", c)
@@ -2653,7 +2653,7 @@ def t_loot_raid_instance(label):
     check(ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "boss kill in the open world starts nothing")
     F._show(lua, ns, "home")
     txt = text(body(ns, "tile2Text"))
-    check(txt.startswith("Not recording, starts in a raid"), label, "home: not recording in the open world", txt)
+    check(txt.startswith("Not recording\nStarts in a raid"), label, "home: not recording in the open world", txt)
     check(body(ns, "tile2Chip") is None or not shown(body(ns, "tile2Chip")), label, "home: no red chip in the open world")
     check("Kalimdor" not in txt and "Eastern Kingdoms" not in (txt or ""), label, "home: no continent on the card", txt)
     # The Loot page likewise
@@ -2697,7 +2697,7 @@ def t_loot_raid_instance(label):
     check(left[0] == sid and left[1] == 0 and left[2] == 0 and left[3] == 1, label, "leave instance: same list, idle", left)
     F._show(lua, ns, "home")
     txt = text(body(ns, "tile2Text"))
-    check("Not recording, starts in a raid" in txt and "1 item in the last list" in txt, label, "home idle with last items", txt)
+    check(txt.startswith("Not recording\nStarts in a raid") and "1 item in the last list" in txt and "\n1 item in the last list" in txt, label, "home idle with last items", txt)
     check("Molten Core" not in txt and "Eastern Kingdoms" not in txt and "Kalimdor" not in txt, label, "home idle: no location", txt)
     check(body(ns, "tile2Chip") is None or not shown(body(ns, "tile2Chip")) or text(body(ns, "tile2Chip").label) != "Recording",
           label, "home idle: no red chip")
@@ -2755,14 +2755,76 @@ def t_loot_raid_instance(label):
           label, "MC list with items idles in the open world and keeps its instance for a resume", kept)
     F._show(lua2, ns2, "home")
     txt = text(body(ns2, "tile2Text"))
-    check("Not recording, starts in a raid" in txt and "1 item" in txt, label, "home after load: idle with items, no location shown anyway", txt)
+    check("Not recording\nStarts in a raid" in txt and "1 item" in txt, label, "home after load: idle with items, no location shown anyway", txt)
     check("Molten Core" not in txt and "Eastern Kingdoms" not in txt, label, "home after load: no location", txt)
     # typ missing but map id 409 still counts as a raid instance
     ev(lua2, "function() E2E_INSTANCE = { name = 'Molten Core', typ = nil, mapId = 409, max = 40 } end")
     check(ev(lua2, "function(ns) return ns.loot.inRaidInstance() end", ns2) is True, label, "known raid map id is enough")
 
 
-TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
+
+def t_instance_icons(label):
+    """Every instance on the site's raid list has a mapped icon; Hyjal Summit is not the question mark."""
+    lua, ns = F.build(label, "a")
+    names = [
+        "Molten Core", "Onyxia's Lair", "Onyxia\N{RIGHT SINGLE QUOTATION MARK}s Lair", "Blackwing Lair", "Zul'Gurub",
+        "Ruins of Ahn'Qiraj", "Temple of Ahn'Qiraj", "Naxxramas", "Upper Blackrock Spire",
+        "Hyjal Summit", "Barrow Deeps",
+    ]
+    question = ev(lua, "function(ns) return ns.ui.K.TEX.question end", ns)
+    for name in names:
+        got = ev(lua, "function(ns, n) return ns.ui.K.instanceIcon(n) end", ns, name)
+        check(got and got != question, label, "icon for " + repr(name), got, question)
+    check(ev(lua, "function(ns) return ns.ui.K.instanceIcon('Unknown Raid') end", ns) == question, label, "unknown still the question mark")
+
+
+def t_roleless_flag(label):
+    """A seated member with no role is flagged as N without a role; a Warrior is not guessed as melee or tank."""
+    lua, ns = F.build(label, "c1")
+    ev(lua, """function(ns)
+      ns.feed.roster = function() return { { name = "Rotton", class = "WARRIOR", party = 1, slot = 1 } } end
+      local r = ns.ui.K.upcoming(1)[1].raid
+      r.mode = "static"
+      r.counts = { TANK = 0, HEALER = 0, DPS = 0, MELEE = 0, RANGED = 0, none = 1, total = 1 }
+    end""", ns)
+    ns.ui.redraw()
+    check(cells(lua, ns, ev(lua, "function(ns) return ns.ui.K.upcoming(1)[1].raid end", ns)) == [("TANK", 0), ("HEALER", 0), ("MELEE", 0), ("RANGED", 0)],
+          label, "role-less warrior is not guessed", cells(lua, ns, ev(lua, "function(ns) return ns.ui.K.upcoming(1)[1].raid end", ns)))
+    check(text(body(ns, "card1None")) == "1 without a role", label, "card flags a seat with no role", text(body(ns, "card1None")))
+    check(ev(lua, "function(ns) return ns.ui.K.rolelessCount(ns.ui.K.upcoming(1)[1].raid) end", ns) == 1, label, "rolelessCount is 1")
+
+
+def t_sync_fresh_chip_padding(label):
+    """The Site data 'Fresh · updated N min ago' chip keeps 12 px of padding from the card edge."""
+    lua, ns = F.build(label, "f1")
+    tile, chip = body(ns, "tile3"), body(ns, "tile3C")
+    check(tile is not None and chip is not None and shown(chip), label, "site data chip shown")
+    tx, ty, tw, th = rect(lua, tile.bg)
+    cx, cy, cw, ch = rect(lua, chip.bg)
+    check(cx + cw <= tx + tw - 12 + EPS, label, "chip right edge 12 px inside the card", cx, cw, tx, tw)
+
+
+def t_review_stat_padding(label):
+    """Review & send stat boxes share 12 px inner padding, including the long fourth label."""
+    lua, ns = F.build(label, "d3")
+    F._show(lua, ns, "loot", tab="review")
+    for i in (1, 2, 3, 4):
+        box, lab = body(ns, "st%d" % i), body(ns, "st%dL" % i)
+        check(box is not None and lab is not None, label, "stat %d present" % i)
+        bx, by, bw_, bh_ = rect(lua, box.bg)
+        lx, ly, lw, lh = rect(lua, lab)
+        check(lx >= bx + 12 - EPS, label, "stat %d label left padding" % i, lx, bx)
+        check(lx + lw <= bx + bw_ - 12 + EPS, label, "stat %d label right padding" % i, lx, lw, bx, bw_)
+    check(text(body(ns, "st4L")) == "overridden, with a reason", label, "fourth label copy", text(body(ns, "st4L")))
+
+
+def t_home_next_raid_count_line(label):
+    """The Home Next raid tile puts the signup count on its own line under the date and time."""
+    lua, ns = F.build(label, "a")
+    txt = text(body(ns, "tile1Text"))
+    check("\n" in txt and txt.split("\n")[-1].endswith("signed up"), label, "signup count on its own line", txt)
+
+TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,

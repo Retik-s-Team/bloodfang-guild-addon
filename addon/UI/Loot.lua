@@ -710,13 +710,15 @@ local function drawReview(c, st, bw, bh)
   local nOver = #(rv.overrides or {})
   local stats = { { rv.total or 0, "items recorded", "ink" }, { rv.withWinner or 0, "decided", "ink" },
     { rv.needsWinner or 0, (rv.needsWinner == 1) and "needs a decision" or "need a decision", "warn" }, { nOver, "overridden, with a reason", "gold" } }
+  local boxH = 72
   for i, t in ipairs(stats) do
     local x = (i - 1) * (tw + 10)
-    c:box("st" .. i, x, y, tw, 62, "bg2", "line")
+    c:box("st" .. i, x, y, tw, boxH, "bg2", "line")
     c:text("st" .. i .. "N", tostring(t[1]), x + 12, y + 9, { size = 22, narrow = true, color = (t[1] > 0 or i < 3) and t[3] or "ink" })
-    c:text("st" .. i .. "L", t[2], x + 12, y + 38, { size = 12, color = "ink3" })
+    -- 12 px inner padding on both sides, same on all four boxes, so a long label does not run to the edge.
+    c:text("st" .. i .. "L", t[2], x + 12, y + 38, { size = 12, color = "ink3", w = tw - 24, wrap = true, spacing = 1 })
   end
-  y = y + 62
+  y = y + boxH
   y = c:sec("needSec", 0, y + 14, bw, "Needs a decision", "Sending unlocks when this list is empty")
   local needs = rv.needs or {}
   local xs, ws = K.cols(bw, { "fr", 80, 352 })
