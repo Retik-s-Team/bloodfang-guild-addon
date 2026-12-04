@@ -140,10 +140,23 @@ local function hex(s) return (s:gsub(".", function(c) return string.format("%02x
 local function unhex(h) return (h:gsub("..", function(x) return string.char(tonumber(x, 16)) end)) end
 function E2E_TAKE_SENT() local out = {} for i, m in ipairs(E2E_SENT) do out[i] = { prefix = m.prefix, hex = hex(m.msg), channel = m.channel, target = m.target } end E2E_SENT = {} return out end
 function E2E_DELIVER_HEX(prefix, h, channel, sender) E2E_DELIVER(prefix, unhex(h), channel, sender) end
-GetRealZoneText = function() return "Zone" end
+GetRealZoneText = function() return (E2E_INSTANCE and E2E_INSTANCE.zone) or "Eastern Kingdoms" end
 GetSubZoneText = function() return "" end
 InCombatLockdown = function() return E2E_COMBAT == true end
-IsInInstance = function() return false, "none" end
+-- E2E_INSTANCE = { name, typ ("raid"|"none"|...), mapId, max, zone }. typ "none" or unset is the open world:
+-- GetInstanceInfo still returns the continent name, as the client does.
+IsInInstance = function()
+  local i = E2E_INSTANCE
+  if i and i.typ and i.typ ~= "none" then return true, i.typ end
+  return false, "none"
+end
+GetInstanceInfo = function()
+  local i = E2E_INSTANCE
+  if i and i.typ and i.typ ~= "none" then
+    return i.name, i.typ, 0, "", i.max or 40, 0, false, i.mapId
+  end
+  return (i and i.name) or "Eastern Kingdoms", "none", 0, "", 0, 0, false, (i and i.mapId) or 0
+end
 IsInRaid = function() return E2E_RAID ~= nil end
 IsInGroup = function() return E2E_RAID ~= nil end
 GetNumGroupMembers = function() return E2E_RAID and #E2E_RAID or 0 end
@@ -262,6 +275,20 @@ def new(label="luajit", guid=GUID, t0=T0, pubkey=FEED_PUB, feed_lua=None, db=Non
     ns.E2E_MISSING = lua.table_from(missing)
     return lua, ns
 
+
+
+def enter_raid(lua, name="Molten Core", map_id=409, typ="raid"):
+    """Stand the player in a raid instance (or typ="none" for the open world). Does not fire events."""
+    lua.eval("function(name, typ, id) E2E_INSTANCE = { name = name, typ = typ, mapId = id, max = 40 } end")(name, typ, map_id)
+
+def leave_instance(lua, name="Eastern Kingdoms", map_id=0):
+    """Stand the player in the open world. GetInstanceInfo returns the continent name with typ none."""
+    enter_raid(lua, name, map_id, typ="none")
+    lua.eval("function(z) if E2E_INSTANCE then E2E_INSTANCE.zone = z end end")(name)
+
+def zone_change(lua):
+    """Fire PLAYER_ENTERING_WORLD as the client does when zoning, so loot.syncPlace runs."""
+    lua.globals().E2E_FIRE("PLAYER_ENTERING_WORLD", False, False)
 
 def login(lua):
     """ADDON_LOADED for this addon, then PLAYER_LOGIN and PLAYER_ENTERING_WORLD, as the client does."""

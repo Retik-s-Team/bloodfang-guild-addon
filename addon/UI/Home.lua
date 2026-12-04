@@ -64,10 +64,17 @@ local function drawTiles(c, bw)
   else
     t1 = { K.instanceIcon(nil), "Next raid", K.hasFeed() and "No raid nights on the site yet." or "Raids show up after your first sync." }
   end
-  -- 2: loot tracker
+  -- 2: loot tracker. The place is only the raid instance, and only while recording; a continent or zone is never shown.
   local s, n, waiting = sessionInfo()
-  local t2 = { K.TEX.bag, "Loot tracker", s and s.recording and (("%s · %s so far."):format(s.instance or s.raid or "Raid", K.plural(n, "item")))
-    or "Starts by itself at the first boss kill when you lead or master loot." }
+  local recording = s and api("loot", "isRecording", s)
+  local place = recording and api("loot", "instanceLabel", s)
+  local t2text
+  if recording then
+    t2text = (place and (place .. " · ") or "") .. (K.plural(n, "item") .. " so far.")
+  else
+    t2text = "Not recording, starts in a raid" .. (n and n > 0 and (" · " .. K.plural(n, "item") .. " in the last list.") or ".")
+  end
+  local t2 = { K.TEX.bag, "Loot tracker", t2text }
   -- 3: sync
   local last = api("feed", "lastUpdate")
   local wait = api("outbox", "waiting") or 0
@@ -98,9 +105,9 @@ local function drawTiles(c, bw)
         onClick = function() UI.openSignup(up.raid.group) end })
     end
   end
-  if s and s.recording then c:chip("tile2Chip", xs[2] + x, chipY, "red", "Recording")
+  if recording then c:chip("tile2Chip", xs[2] + x, chipY, "red", "Recording")
   elseif waiting and waiting > 0 then c:chip("tile2Chip", xs[2] + x, chipY, "warn", waiting .. " pending upload")
-  else c:chip("tile2Chip", xs[2] + x, chipY, "mute", "Idle") end
+  end
   local fr = api("feed", "freshness", "raids") or "none"
   if wait > 0 then c:chip("tile3Chip", xs[3] + x, chipY, "warn", wait .. " waiting")
   elseif not last then c:chip("tile3Chip", xs[3] + x, chipY, "mute", "No site data")
@@ -224,9 +231,7 @@ local function drawSiteUrl(o, st, ow, oh)
   local x0, y0 = math.floor((ow - w) / 2), 90
   local ix, iw = x0 + 18, w - 36
   o:text("getTitle", "Get the uploader", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
-  local x = o:button("getClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
-    tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  K.styleText(x.label, 14, false, "white")
+  o:button("getClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, close = true, onClick = close })
   o:hline("getTL", x0, y0 + 48, w)
   local cap = o:text("getCap", "Copy this address into your browser:",
     ix, y0 + 62, { size = 12, color = "ink2", w = iw, wrap = true, spacing = 2 })
@@ -245,7 +250,7 @@ local function drawSiteUrl(o, st, ow, oh)
     ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
   y = y + math.ceil(help:GetHeight()) + 16
   o:box("getFrame", x0, y0, w, y - y0, "bg", "edge", { sub = -6 })
-  o:hit("veilHit", 0, 0, ow, oh, function() end)
+  o:hit("veilHit", 0, 0, ow, oh, function() end, nil, true)
   o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
 end
 

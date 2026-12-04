@@ -1021,6 +1021,7 @@ function E2E_DUMP()
       if o._texcoord then n.texcoord = { l = o._texcoord[1], r = o._texcoord[2], t = o._texcoord[3], b = o._texcoord[4] } end
       n.vertex = rgba(o._vertex)
       n.desaturated = o._desat or nil
+      if o._rotation then n.rotation = o._rotation end
     end
     if mt == FontString or mt == EditBox then
       local text = o._text

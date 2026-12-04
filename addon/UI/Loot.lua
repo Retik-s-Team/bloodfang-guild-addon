@@ -32,7 +32,6 @@ local ERR = { reason = "Changing a recorded decision is an override: use Overrid
   locked = "Listed raiders come first: skipping them is an override. Type a reason." }
 
 function page.tabs() return TABS end
-function page.size() return 1000, 660 end
 function page.head(st)
   if st and st.tab == "review" then return "Loot", "Check before sending. Then send it to the site." end
   return "Loot", "Where each item went this raid. Check it here, then send it to the site."
@@ -60,9 +59,9 @@ function page.badge()
 end
 function page.right(c, x, y, st)
   if st.tab ~= "raid" and st.tab ~= nil then return end
-  local s = session()
+  local s = api("loot", "current")
   if canSend() then
-    local _, w = c:button("addRow", x, y, "+ Add a row", { sm = true, right = true, mid = 26, onClick = function() st.edit = { k = false, note = "" } st.override = nil UI.redraw() end })
+    local _, w = c:button("addRow", x, y, "Add an item", { sm = true, right = true, mid = 26, onClick = function() st.edit = { k = false, note = "" } st.override = nil UI.redraw() end })
     x = x - w - 8
   end
   local n = s and waiting(s) or 0
@@ -139,17 +138,20 @@ local function mlLine(s)
     end
   end
   if ml then parts[#parts + 1] = "Master looter: " .. ml end
+  -- The loot threshold means something only in a group; alone it was a stray "threshold Uncommon".
   local th = GetLootThreshold and GetLootThreshold()
-  if th and QUALITY_NAME[th] then parts[#parts + 1] = "threshold " .. QUALITY_NAME[th] end
+  local grouped = GetNumGroupMembers and (GetNumGroupMembers() or 0) > 0
+  if th and QUALITY_NAME[th] and (ml or grouped) then parts[#parts + 1] = "Loot threshold: " .. QUALITY_NAME[th] end
   if not canSend() then parts[#parts + 1] = "read-only: the master looter, raid leader or officers edit and send" end
   return table.concat(parts, " · ")
 end
 
 local function drawRaid(c, st, bw, bh)
-  local s = session()
+  local s = api("loot", "current")
   if not s then
-    local _, h = c:banner("none", 0, 0, bw, "info", "No loot recorded yet.", "The tracker starts by itself at the first boss kill when you lead or master loot.")
-    if canSend() then c:button("start", 0, h + 12, "Start recording", { onClick = function() api("loot", "start", true) UI.redraw() end }) end
+    -- Recording is automatic: no Start button. It begins at the first boss kill in a raid instance, and "Add an item"
+    -- can add to tonight's list; it never starts a list in the open world.
+    c:banner("none", 0, 0, bw, "info", "Not recording yet.", "Loot is recorded automatically. It starts at the first boss kill in a raid instance, and pauses when you leave. Re-entering the same raid the same night continues the same list. Nothing to start or stop here.")
     return
   end
   local all = rows(s)
@@ -162,10 +164,23 @@ local function drawRaid(c, st, bw, bh)
   end
   local x = 0
   local _, cw
-  if s.recording then _, cw = c:chip("rec", 0, 0, "red", "Recording", { mid = 24 }) else _, cw = c:chip("rec", 0, 0, "mute", "Stopped", { mid = 24 }) end
+  local recording = api("loot", "isRecording", s)
+  if recording then _, cw = c:chip("rec", 0, 0, "red", "Recording", { mid = 24 }) else _, cw = c:chip("rec", 0, 0, "mute", "Not recording", { mid = 24 }) end
+  c:hit("recTip", 0, 0, cw, 24, nil, function(tt)
+    tt:SetText(recording and "Recording" or "Not recording", 1, 1, 1)
+    if recording then
+      K.tipLine(tt, (s.manual and "This list began when an item was added by hand." or "This list began at the first boss kill in this raid.") .. " Recording is automatic: it is on only while you are in the raid instance, and pauses when you leave. Re-entering the same raid the same night continues this list. There is nothing to start or stop.", "ink2", true)
+    else
+      K.tipLine(tt, "Recording is off because you are not in this list's raid instance. Re-entering the same raid the same night continues this list. The next boss kill in a new raid starts a new one.", "ink2", true)
+    end
+  end, true)
   x = cw + 12
-  local nm = c:text("raidName", (s.instance or "Raid") .. (s.raid and s.raid ~= s.instance and (" · " .. s.raid) or ""), x, 0, { size = 13, mid = 24 })
-  x = x + math.ceil(nm:GetStringWidth()) + 12
+  -- The place is only the raid instance, and only while recording; never a continent, zone, or a fallback "Raid".
+  local place = recording and api("loot", "instanceLabel", s)
+  if place then
+    local nm = c:text("raidName", place, x, 0, { size = 13, mid = 24 })
+    x = x + math.ceil(nm:GetStringWidth()) + 12
+  end
   local bosses = {}
   local nb = 0
   for _, r in ipairs(all) do if r.boss and not bosses[r.boss] then bosses[r.boss] = true nb = nb + 1 end end
@@ -175,7 +190,7 @@ local function drawRaid(c, st, bw, bh)
   c:seg("filter", bw, 0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
     { right = true, onPick = function(v) st.filter, st.scroll = v, 0 UI.redraw() end })
   local y = 36
-  local xs, ws = K.cols(bw, { 38, 66, "fr", 92, 138, 100, 22 })
+  local xs, ws = K.cols(bw, { 38, 66, "fr", 92, 80, 100, 22 })
   c:hline("tTop", 0, y, bw)
   local hd = { "Time", "Boss", "Item", "Destination", "Decision", "Status" }
   for i, t in ipairs(hd) do c:text("hd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
@@ -190,6 +205,12 @@ local function drawRaid(c, st, bw, bh)
   local fit = math.max(1, math.floor((bh - y - 26) / 34))
   local first = math.min(st.scroll or 0, math.max(0, #list - fit))
   st.scroll = first
+  if #list == 0 then
+    local msg = #all == 0 and "No items recorded yet. Loot appears here as it is handed out."
+      or (st.filter == "needs" and "Nothing needs a decision." or "None of these items went to you.")
+    c:text("empty", msg, 8, y + 1, { size = 12.5, color = "ink3", mid = 34 })
+    y = y + 34 -- the line under the table (master looter, threshold) sits below the message
+  end
   local edit = canSend()
   local selK = (st.edit and st.edit.k) or (st.override and st.override.k)
   for i = 1, math.min(fit, #list - first) do
@@ -229,7 +250,7 @@ local function drawRaid(c, st, bw, bh)
   if older > 0 then
     local names, seen = {}, {}
     for i = first + fit + 1, #list do local b = list[i].boss if b and not seen[b] then seen[b] = true names[#names + 1] = b end end
-    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true, w = 250 })
+    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true, w = bw })
   end
 end
 
@@ -344,9 +365,9 @@ local function drawEdit(o, st)
     o:icon("edIcon", ix, y0 + 14, 22, r.icon or K.TEX.question)
     o:text("edItem", "[" .. (r.name or "?") .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = iw - 30 - 150 })
   else
-    o:text("edItem", "Add a row", ix, y0 + 14, { size = 16, color = "gold", mid = 22 })
+    o:text("edItem", "Add an item", ix, y0 + 14, { size = 16, color = "gold", mid = 22 })
   end
-  o:button("edClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, onClick = function() st.edit = nil UI.redraw() end })
+  o:button("edClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() st.edit = nil UI.redraw() end })
   if api("loot", "isML") then o:chip("edML", x0 + w - 16 - 22 - 8, y0 + 14, "gold", "MASTER LOOTER", { right = true, mid = 22 }) end
   o:hline("edTL", x0, y0 + 48, w)
   local y = y0 + 49 + 12
@@ -567,7 +588,7 @@ local function drawOverride(o, st)
   local w = PW
   local ix, iw = x0 + 16, w - 32
   o:text("ovTitle", "Override the outcome", ix, y0 + 14, { size = 14, color = "gold", mid = 22 })
-  o:button("ovClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, onClick = function() st.override = nil UI.redraw() end })
+  o:button("ovClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() st.override = nil UI.redraw() end })
   o:hline("ovTL", x0, y0 + 48, w)
   local y = y0 + 60
   o:icon("ovIcon", ix, y, 22, r.icon or K.TEX.question)
@@ -681,7 +702,7 @@ local function drawReview(c, st, bw, bh)
   end
   for i, ch in ipairs(rv.checks or {}) do
     if ch.code == "perm" or ch.code == "no-raid" then
-      local _, h = c:banner("err" .. i, 0, y, bw, "bad", ch.text, nil)
+      local _, h = c:banner("err" .. i, 0, y, bw, ch.code == "no-raid" and "warn" or "bad", ch.text, ch.detail)
       y = y + h + 8
     end
   end
@@ -698,7 +719,7 @@ local function drawReview(c, st, bw, bh)
   y = y + 62
   y = c:sec("needSec", 0, y + 14, bw, "Needs a decision", "Sending unlocks when this list is empty")
   local needs = rv.needs or {}
-  local xs, ws = K.cols(bw, { "fr", 100, 380 })
+  local xs, ws = K.cols(bw, { "fr", 80, 352 })
   if #needs == 0 then
     local _, h = c:banner("need0", 0, y, bw, "ok", "Every item has a decision.", nil)
     y = y + h + 6
@@ -716,7 +737,7 @@ local function drawReview(c, st, bw, bh)
       local key = "nd" .. i
       local why, fixes = missing(r)
       itemCell(c, key .. "It", xs[1] + 6, y, ws[1] - 12, r, 52)
-      c:text(key .. "B", r.boss or "", xs[2], y, { size = 12.5, color = "ink3", mid = 52, w = ws[2] })
+      c:text(key .. "B", r.boss or "", xs[2], y, { size = 12.5, color = "ink3", mid = 52, w = ws[2], wrap = true })
       c:text(key .. "Why", why, xs[3], y + 6, { size = 12.5, color = "ink2", w = ws[3] })
       local bx = xs[3]
       local k = r.k

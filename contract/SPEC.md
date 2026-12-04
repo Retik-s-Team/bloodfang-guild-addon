@@ -415,16 +415,19 @@ sign-up for the same raid replaces the old string.
 |---|---|---|
 | `group` | integer | `RaidGroup.number`, from feed `raids[].group` |
 | `op` | `"set"` or `"withdraw"` | set = sign up or edit; withdraw = leave the raid |
-| `spec` | string, at most 40 | required for `set`: a label of the character's class in feed `specs` (site `CLASS_SPECS`; the addon's fallback copy is `addon/Specs.lua`); the role comes from it. A label of another class is refused with reason `spec` |
+| `spec` | string, at most 40 | required for `set`: a label of the character's class in feed `specs` (site `CLASS_SPECS`; the addon's fallback copy is `addon/Specs.lua`); the raid role comes from it when no `role` is sent. A label of another class is refused with reason `spec` |
 | `note` | string, at most 140 characters after trim | `set` only, optional; empty means no note (the addon leaves the field out). Only officers ever see it (3.7.4). A longer note is refused with reason `note`, not `bad_envelope` |
 | `level` | integer 1..60 | optional; the signing character's level. When higher than the site's `Character.level` the site stores it first |
+| `role` | `"TANK"`, `"HEALER"` or `"DPS"` | `set` only, optional: the raid role chosen for this raid; one of TANK, HEALER, DPS; a site that does not know it ignores it and uses the spec's role. The addon sends it from the sign-up dialog's Role row (it starts as the spec's role, collapsed to the three raid roles) and refuses any other value with reason `role` before signing; with no role it leaves the field out, so the payload is exactly the one without it. Additive: `SignupV2Payload` is passthrough, so an older site accepts the string and drops the field. To honour it the site must read it (its `raidSignupRole`: the picked role first, then the spec's) |
+| `dpsType` | `"melee"` or `"ranged"` | `set` only, optional: the melee/ranged type of a DPS sign-up, so the site can count melee vs ranged DPS. The addon sends it when `role` is DPS: Druid and Shaman pick it in the dialog (it starts as the spec: Feral and Enhancement are melee, Balance and Elemental are ranged); every other class is derived automatically; Hunters are always ranged (every spec, Survival included) and never get the choice. A site that does not know the field ignores it. The addon refuses any other value with reason `dpsType`. When `role` is not DPS, or no role is sent, the field is left out. Field name `dpsType` (values `melee` / `ranged`) is what this addon uses; it should match the site's ingest field once that exists |
 
 Golden: `contract/golden/strings/signup.v2.set.txt/.json`, `signup.v2.withdraw.txt/.json` (made by the site).
 
 #### 3.5.2 Site rules
 
 1. `verifyString(raw, "signup", poster, othersOk = true)` restricted to version 2; payload by schema `SignupV2Payload`, else `bad_envelope`.
-2. Actor = the character's owner. `op:"set"` runs `signUpForRaid(owner, { group, characterId, spec, note, replace: true })`
+2. Actor = the character's owner. `op:"set"` runs `signUpForRaid(owner, { group, characterId, spec, note, role, replace: true })`
+   (`role` and `dpsType` only when the string carries them, 3.5.1)
    (SIGNUP permission = Members and Trials, level 60, open raid, not archived or ended, one character per raid, no clash in
    the same instance). `replace: true` because switching characters in the panel is "edit sign-up with another character".
    `op:"withdraw"` runs `withdrawSignup(owner, group)`.
@@ -552,7 +555,7 @@ seconds, ids are site ids, GUIDs are `Player-...`.
 
 | Name | Scope | Body |
 |---|---|---|
-| `raids` | guild | `{ raids: [{ group, name, instance, size, mode: "open"\|"static", kind: "recurring"\|"one_off", oneOff: {start,end}\|null, nights: [{weekday, start, end, tz}], next: [{event, start, end, cancelled}] (next 3), counts: {TANK, HEALER, MELEE, RANGED, none, total} }] }`: active raids, soonest next start first. `nights`: weekly rules, `weekday` (0 = Sunday), wall-clock `start`/`end` (`"19:00"`) in IANA zone `tz`; an `end` at or before `start` ends the next day; the addon shows times in the player's own zone. `oneOff` and every `next` event are UTC instants. `next`: the first 3 events (cancelled too) whose loot window (end + 4 h) hasn't closed |
+| `raids` | guild | `{ raids: [{ group, name, instance, size, mode: "open"\|"static", kind: "recurring"\|"one_off", oneOff: {start,end}\|null, nights: [{weekday, start, end, tz}], next: [{event, start, end, cancelled}] (next 3), counts: {TANK, HEALER, DPS, MELEE, RANGED, none, total} }] }`: active raids, soonest next start first. `counts` uses the site's raid roles Tank, Healer, DPS; `MELEE` and `RANGED` stay for older readers (0 on a current site); the addon shows `DPS` when the key is there, else `MELEE` + `RANGED` (`addon/UI/Kit.lua` `K.roleCount`). A role read from the feed (`me.signups[].role`, `rosters[].members[].role`, `specs`) shows in the sign-up dialog and on roster rows as its raid role: `MELEE` and `RANGED` are DPS (`addon/Specs.lua` `ns.raidRole`). `nights`: weekly rules, `weekday` (0 = Sunday), wall-clock `start`/`end` (`"19:00"`) in IANA zone `tz`; an `end` at or before `start` ends the next day; the addon shows times in the player's own zone. `oneOff` and every `next` event are UTC instants. `next`: the first 3 events (cancelled too) whose loot window (end + 4 h) hasn't closed |
 | `rosters` | guild | `{ rosters: [{ group, members: [{ guid\|null, name, class, spec\|null, role\|null, party\|null, slot\|null, signed }] }] }`, same raids and order as `raids`; members by party and slot, then the pool by name; `party: null` is the pool (Sign-ups in open mode, Bench in static). **No notes.** |
 | `chars` | guild | `{ chars: [{ guid, name, class, level }] }` every linked character (with a GUID) of a guild member, by name (the loot "not linked" check) |
 | `specs` | guild | `{ specs: { <CLASS>: [{ label, role }] } }` = site `CLASS_SPECS` |
@@ -631,6 +634,12 @@ folder exists, atomically (temp file in the folder, then rename):
 
 The addon reads it only at login and `/reload` (`addon/Sync.lua` `feed.load`). It treats the uploader as running on this PC
 when `fetched` is at most 20 minutes before login.
+
+Reader display rule (not wire format): a section's `t` is when the site last changed it, and the site only re-signs a section
+when its content changes, so an unchanged section keeps an old `t`. For a section carried by the Feed.lua read at login, the
+addon shows it as current as of the later of `t` and `fetched` (the uploader asked the site then and got the section as
+the latest). A section known only from a relay or the cache is as current as its own `t`. Age labels use that time
+(fresh up to 2 h, aging up to 24 h, stale after).
 
 #### 3.7.6 Guild relay (addon messages, this repo only)
 

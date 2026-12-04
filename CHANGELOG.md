@@ -4,6 +4,55 @@ The release version comes from the `addon-v<version>` tag (see `.github/workflow
 source carries it. Pushing the tag publishes the release.
 
 ## Unreleased
+- Raid roles are Tank, Healer and DPS, as on the site (not verified in game):
+  - The sign-up dialog has a Role row under Spec: Tank, Healer and DPS buttons with their icons. The chosen one is
+    crimson; the other two are normal bright buttons. A new sign-up starts with the spec's role (Shadow is DPS, Holy is
+    Healer, Protection is Tank); editing a sign-up starts with that sign-up's role. Changing the spec changes the role too,
+    until you pick a role yourself; picking another character starts over. Sign up and Save stay off until a character,
+    a spec and a role are set. The role is for that raid only and is not remembered anywhere else.
+  - The sign-up string carries the chosen role (`role`: TANK, HEALER or DPS) next to the spec. Sites that don't know the
+    field ignore it and use the spec's role. A pending sign-up saved by an older addon (no role) still loads and sends.
+  - The Sync page's outbox row shows the role after the spec (for example "Testchar · Shadow · DPS").
+  - An old Melee or Ranged role from the site shows as DPS: in the sign-up dialog and as the DPS icon on roster rows and
+    the Signups tab.
+  - The golden feed sample now carries a DPS count; the addon shows that count (0 is 0, not melee + ranged).
+  - A DPS sign-up also carries `dpsType` (`melee` or `ranged`) so the site can count melee vs ranged DPS. Druid and Shaman
+    see a Melee or Ranged row under Role when DPS is picked, starting from the spec (Feral and Enhancement are melee,
+    Balance and Elemental are ranged). Every other class is derived automatically. Hunters are always ranged (every
+    spec, Survival included) and do not get the choice.
+- Loot recording is only on inside a raid instance (not verified in game):
+  - A session starts at the first boss kill when you are in a raid instance (`IsInInstance` type "raid", or a known raid
+    map id). Being in a raid group in the open world does not start one. A continent or zone (Kalimdor, Eastern Kingdoms)
+    is never a session and is never shown on the Home Loot tracker card or the Loot page.
+  - The session pauses when you leave the instance and resumes if you re-enter the same raid the same night.
+  - On load, a leftover list whose place is not a raid instance is closed (and dropped if it has no items); a real raid
+    list goes idle until you are back in that instance.
+  - When not recording, the Home card says "Not recording, starts in a raid" with no red chip, and still mentions the
+    last list's item count if it has any, with no location. While recording it shows the raid instance name (from
+    GetInstanceInfo, never GetRealZoneText).
+- Relink dialog: no divider line under the last step (only the footer line sits below it).
+- Fixes from the test7 feedback (not verified in game):
+  - Every close X (main window, dialogs, Add an item) is drawn centred in its button. Hovering the X in the site's Link
+    page dialog highlights the button only; it no longer dims the dialog's background or shows a "Close (Esc)" tip.
+  - Link tab, linked: "Relink this character" is a normal button next to the other actions, with a readable wrapped
+    tooltip. It opens the relink steps in a dialog over the linked view; Cancel, X or Esc come back to it. The Linked row
+    shows the link date (the site's, else the date this PC made the link) and is hidden when none is known. A character
+    the site lists stays on its linked view while a new string waits.
+  - "Roster set by officers" is gone from raid cards, rows and the roster page.
+  - Raid cards and the roster header show tank, healer, melee and ranged counts. The site's MELEE and RANGED are used when
+    present; zeros or missing counts are derived from the roster (also for 0).
+  - Loot: recording is automatic (first boss kill in a raid group, ends by itself after 12 hours), so there is no Start
+    button; the status says so. "+ Add a row" is "Add an item". The count in each filter pill shares its word's line. The
+    loot threshold is labelled and shown only in a group; an empty list says so.
+  - Review & send: with no raid on the site for the night it says "No raid is scheduled on the site for tonight." (or that
+    the raid list hasn't reached the addon) with what to do. A session without a raid looks again when it is opened.
+    A page that fails to draw no longer takes the sidebar with it.
+  - Sync: a section's time is the later of its own time and the uploader's last fetch for sections Feed.lua carried (a
+    quiet section keeps an old own time). The status table has one chip column, one line saying what the age means and
+    what to do. The Log's "Verified site data" shows names and times; version and source are behind "Show details".
+- The main window stays one size on every page and tab (not verified in game): 940×640 (the user's scale still applies
+  if they drag the corner). The Link tab's linked view, and any other page taller than the pane, scroll inside the
+  window instead of growing it.
 - Contrast and buttons (not verified in game):
   - Every enabled button looks enabled: ghost buttons (Roster in the All raids table, Edit, Back to raids, Keep site,
     Cancel, the window footer's Sync now, the close x) now have the default look, white text on a light edge; danger

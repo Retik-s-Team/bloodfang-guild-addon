@@ -406,7 +406,7 @@ function UI.drawPopup()
   local iw = W - 24
   c:icon("logo", 12, 11, 18, K.brandIcon(), { noBorder = true })
   c:text("title", boss .. " · " .. (#undecided > 0 and (K.plural(#undecided, "item") .. " to decide") or "every item decided"), 38, 10, { size = 14, color = "gold", mid = 20 })
-  c:button("close", W - 12, 9, "x", { variant = "ghost", w = 22, h = 22, right = true, onClick = function() pop:Hide() end })
+  c:button("close", W - 12, 9, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() pop:Hide() end })
   c:chip("mlChip", W - 12 - 22 - 10, 10, "gold", "MASTER LOOTER ONLY", { right = true, mid = 20 })
   c:hline("titleLine", 0, 40, W)
   local y = 41

@@ -60,6 +60,67 @@ function loot.member(name)
   return nil, nil, short
 end
 
+-- Classic 40/20/10-man raid instances. Used when GetInstanceInfo's type is missing, and to refuse continent
+-- and zone names (GetInstanceInfo's first value is the current map even in the open world: "Kalimdor",
+-- "Eastern Kingdoms"). A session is never labelled with those.
+local RAID_MAP = {
+  [409] = "Molten Core", [469] = "Blackwing Lair", [249] = "Onyxia's Lair", [309] = "Zul'Gurub",
+  [509] = "Ruins of Ahn'Qiraj", [531] = "Temple of Ahn'Qiraj", [533] = "Naxxramas",
+  [229] = "Upper Blackrock Spire",
+}
+local RAID_NAME = {}
+for id, n in pairs(RAID_MAP) do RAID_NAME[n] = id end
+
+function loot.isRaidName(name) return type(name) == "string" and RAID_NAME[name] ~= nil end
+
+-- The raid instance the player is standing in, or nil in the open world. Never returns a continent or zone.
+-- typ "raid" from GetInstanceInfo / IsInInstance, or a known raid map id.
+function loot.instanceInfo()
+  local name, typ, _, _, _, _, _, mapId = call(GetInstanceInfo)
+  local inInst, instType = call(IsInInstance)
+  if typ == "raid" or instType == "raid" or (mapId and RAID_MAP[mapId]) then
+    return name or RAID_MAP[mapId], mapId
+  end
+  return nil
+end
+function loot.inRaidInstance() return loot.instanceInfo() ~= nil end
+
+-- A name safe to show on the Home card and the Loot page: the raid instance, never a continent or zone.
+function loot.instanceLabel(s)
+  if type(s) == "string" then return RAID_NAME[s] and s or nil end
+  if type(s) ~= "table" then return nil end
+  if s.instance and RAID_NAME[s.instance] then return s.instance end
+  if s.mapId and RAID_MAP[s.mapId] then return RAID_MAP[s.mapId] end
+  return nil
+end
+
+local function sameNight(s, t)
+  t = t or now()
+  if not s or not tonumber(s.startedAt) then return false end
+  if date("%Y%j", s.startedAt) == date("%Y%j", t) then return true end
+  return t >= s.startedAt and (t - s.startedAt) < SESSION_GAP
+end
+local function sameInstance(s, name, mapId)
+  if not s then return false end
+  if mapId and s.mapId and mapId == s.mapId then return true end
+  if name and s.instance and s.instance == name then return true end
+  return false
+end
+function loot.findTonight(name, mapId)
+  if name == nil and mapId == nil then name, mapId = loot.instanceInfo() end
+  if not name and not mapId then return nil end
+  for _, s in ipairs(loot.sessions()) do
+    if sameInstance(s, name, mapId) and sameNight(s) then return s end
+  end
+end
+-- Recording is only on while the player is in this session's raid instance, and the list is from tonight.
+function loot.isRecording(s)
+  s = s or loot.current()
+  if not (s and s.recording and sameNight(s)) then return false end
+  local name, mapId = loot.instanceInfo()
+  return name ~= nil and sameInstance(s, name, mapId)
+end
+
 -- ---------- sessions ----------
 function loot.current()
   local L = store()
@@ -73,11 +134,21 @@ function loot.sessions()
   return out
 end
 function loot.start(manual)
+  -- A continent or the open world is never a session: only a real raid instance.
+  local name, mapId = loot.instanceInfo()
+  if not name then return nil end
+  local have = loot.findTonight(name, mapId)
+  if have then
+    have.recording = true
+    have.instance, have.mapId = name, mapId or have.mapId
+    store().current = have.id
+    changed()
+    return have
+  end
   local t = now()
   local raid, event = ns.feed.raidAt(t)
-  local inst = call(GetInstanceInfo)
-  local s = { id = ns.randomHex(8), group = raid and raid.group, event = event, raid = raid and raid.name or inst or "Raid",
-    instance = raid and raid.instance or inst, startedAt = t, recording = true, manual = manual and true or false, rows = {}, bosses = 0,
+  local s = { id = ns.randomHex(8), group = raid and raid.group, event = event, raid = raid and raid.name or name,
+    instance = name, mapId = mapId, startedAt = t, recording = true, manual = manual and true or false, rows = {}, bosses = 0,
     recorder = UnitGUID("player"), account = db().account }
   local L = store()
   L.sessions[s.id] = s
@@ -85,15 +156,63 @@ function loot.start(manual)
   changed()
   return s
 end
+-- The raid night a session belongs to (SPEC 3.6.3 window), looked up again when the session has none yet: a session that
+-- began before the site's raid list reached the addon (a fresh login, an old Feed.lua) matches once the list is there.
+function loot.matchRaid(s)
+  if not s then return false end
+  if s.group then return true end
+  local raid, event = ns.feed.raidAt(s.startedAt or now())
+  if raid then
+    s.group, s.event = raid.group, event
+    s.instance = s.instance or raid.instance
+    return true
+  end
+  return false
+end
 function loot.stop()
   local s = loot.current()
   if s then s.recording = false end
   store().current = nil
   changed()
 end
+-- Leave the instance: the list stays (so it can be reviewed and resumed), but it is no longer recording.
+function loot.idle(s)
+  s = s or loot.current()
+  if s and s.recording then s.recording = false changed() end
+  return s
+end
+-- Close sessions whose label is not a raid instance (a leftover "Kalimdor" list), and pause or resume
+-- tonight's list to match whether the player is in that instance now.
+function loot.syncPlace()
+  local L = store()
+  for id, s in pairs(L.sessions) do
+    local ok = (s.mapId and RAID_MAP[s.mapId]) or (s.instance and RAID_NAME[s.instance])
+    if not ok then
+      s.recording = false
+      s.instance, s.mapId = nil, nil -- never show a continent or zone
+      if not s.rows or #s.rows == 0 then
+        L.sessions[id] = nil
+        if L.current == id then L.current = nil end
+      end
+    end
+  end
+  local name, mapId = loot.instanceInfo()
+  if name then
+    local s = loot.findTonight(name, mapId)
+    if s then
+      s.recording = true
+      s.instance, s.mapId = name, mapId or s.mapId
+      L.current = s.id
+    end
+  else
+    local s = loot.current()
+    if s and s.recording then s.recording = false end
+  end
+  changed()
+end
 local function session()
   local s = loot.current()
-  if s and s.recording and now() - (s.startedAt or 0) < SESSION_GAP then return s end
+  if s and loot.isRecording(s) then return s end
 end
 
 function loot.row(k, s)
@@ -116,7 +235,9 @@ local function methodFromRolls(r)
 end
 
 function loot.addRow(f)
+  -- Attach to tonight's list if there is one; never start a session in the open world.
   local s = session() or loot.current() or loot.start(true)
+  if not s then return nil end
   local t = now()
   local r = { k = ns.randomHex(8), boss = f.boss or (lastBoss and lastBoss.name) or "Trash", enc = f.enc or (f.boss == nil and lastBoss and lastBoss.enc) or nil,
     item = f.item, name = f.name, quality = f.quality, icon = f.icon, winner = f.winner, wname = f.wname, method = f.method, note = f.note,
@@ -200,8 +321,26 @@ function loot.review(s)
       if r.edited then rv.edited = rv.edited + 1 end
     end
   end
-  if not s.group then
-    table.insert(rv.checks, 1, { level = "error", code = "no-raid", text = "No raid on the site matches this night." })
+  if not loot.matchRaid(s) then
+    -- Why: the addon has no raid list from the site yet, or the list has no raid night around this session (nothing is
+    -- scheduled that night). Say which, plainly; the second is not a link error.
+    local f = ns.feed.get("raids")
+    local text, detail
+    if not f then
+      text = "The site's raid list hasn't reached the addon yet."
+      detail = "Use Sync now (it reloads the UI), then check again. A list can't be matched to a raid until it has loaded."
+    else
+      local same = date("%Y%j", s.startedAt or now()) == date("%Y%j", now())
+      text = same and "No raid is scheduled on the site for tonight." or "No raid is scheduled on the site for that night."
+      detail = "Loot is matched to a raid night on the site from 1 hour before it starts to 4 hours after it ends. You can still record and edit; sending needs a raid night."
+      local up = ns.feed.upcoming(1)[1]
+      if up then detail = detail .. (" Next on the site: %s, %s."):format(up.raid.instance or up.raid.name or "raid", date("%a %b %d, %I:%M %p", up.start)) end
+      local fr, age = ns.feed.freshness("raids")
+      if fr == "aging" or fr == "stale" then
+        detail = detail .. (" The addon's raid list is %d h old; Sync now loads a newer one if the uploader has fetched it."):format(math.floor((age or 0) / 3600))
+      end
+    end
+    table.insert(rv.checks, 1, { level = "error", code = "no-raid", text = text, detail = detail, reason = f and "none" or "nofeed" })
   end
   if not loot.canSend() then
     table.insert(rv.checks, 1, { level = "error", code = "perm", text = "Only the master looter, the raid leader or an officer can send this list." })
@@ -344,12 +483,14 @@ local function award(s, who, link)
   end
 end
 
+ns.on("PLAYER_ENTERING_WORLD", function() loot.syncPlace() end)
 ns.on("ENCOUNTER_START", function() inEncounter = true end)
 ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
   inEncounter = false
   if success == 1 or success == true then
     lastBoss = { name = name, enc = tonumber(enc), at = now() }
-    if call(IsInRaid) and not session() then loot.start(false) end
+    -- Only inside a raid instance (IsInRaid is also true in the open world, and must not start a list there).
+    if loot.inRaidInstance() and not session() then loot.start(false) end
     local s = session()
     if s then s.bosses = (s.bosses or 0) + 1 changed() end
   end

@@ -55,24 +55,43 @@ local function put(group, guid, p, sub)
   local s, id = ns.exportAs(guid, "signup", 2, p)
   if not s then return nil, id end
   ns.outbox.put("signup:" .. group, "signup", s, { label = "Signup · " .. raidName(group), sub = sub, group = group, guid = guid, id = id,
-    args = { op = p.op, spec = p.spec, note = p.note } })
+    args = { op = p.op, spec = p.spec, note = p.note, role = p.role, dpsType = p.dpsType } })
   return true
 end
 
--- Sign up or edit (also "with another character": the site replaces the old one). Returns true, or nil and a reason:
--- "group", "char", "spec", "note", "not-linked".
-function signup.set(guid, group, spec, note)
+-- The raid roles a sign-up may send (contract/SPEC.md signup v2 `role`): exactly these, nothing else.
+local SEND_ROLE = { TANK = true, HEALER = true, DPS = true }
+
+-- Sign up or edit (also "with another character": the site replaces the old one). role: optional raid role for this raid
+-- only ("TANK", "HEALER" or "DPS"); nil leaves it out (the payload is then exactly the older one and the site uses the
+-- spec's role). dpsType: optional "melee" or "ranged" for a DPS sign-up (so the site can count melee vs ranged DPS);
+-- when role is DPS and dpsType is nil it is derived from the class and spec (Hunters are always ranged). Any other
+-- value is refused with reason "dpsType". When role is not DPS the field is left out. Returns true, or nil and a reason:
+-- "group", "char", "spec", "role", "dpsType", "note", "not-linked".
+function signup.set(guid, group, spec, note, role, dpsType)
   if type(group) ~= "number" then return nil, "group" end
   local t = toon(guid)
   if not t or not t.class then return nil, "char" end
   if not ns.specRole(t.class, spec) then return nil, "spec" end
+  if role ~= nil and not SEND_ROLE[role] then return nil, "role" end
+  local dt
+  if dpsType ~= nil then
+    dt = ns.dpsTypeValue(dpsType)
+    if not dt then return nil, "dpsType" end
+  elseif role == "DPS" then
+    dt = ns.dpsType(t.class, spec)
+  end
+  if role ~= "DPS" then dt = nil end
   note = trim(note)
   if chars(note) > NOTE_MAX then return nil, "note" end
-  local p = { group = group, op = "set", spec = spec }
+  local p = { group = group, op = "set", spec = spec, role = role }
+  if dt then p.dpsType = dt end
   if note ~= "" then p.note = note end
   local level = tonumber(t.level)
   if level and level >= 1 and level <= 60 and level == math.floor(level) then p.level = level end
-  return put(group, guid, p, ("%s · %s"):format(t.name or "?", spec))
+  local sub = ("%s · %s"):format(t.name or "?", spec)
+  if role then sub = sub .. " · " .. ns.RAID_ROLE_LABEL[role] end
+  return put(group, guid, p, sub)
 end
 
 -- Leave the raid (DECISIONS 2).
@@ -84,11 +103,13 @@ function signup.withdraw(guid, group)
 end
 
 -- My state for a raid group: "pending" (a string waits), "signed" (the site lists a sign-up), "bench" (static roster,
--- in the pool), "none". Second value: details { spec, guid, role, op, entry }.
+-- in the pool), "none". Second value: details { spec, guid, role, op, entry }. A pending entry written by an older addon
+-- has no role (role nil); the feed's role may be an old four-way one (read it through ns.raidRole).
 function signup.status(group)
   local e = ns.outbox.get("signup:" .. group)
   if e and (e.state == "Pending" or e.state == "Relayed" or e.state == "Sent" or e.state == nil) then
-    return "pending", { spec = e.args and e.args.spec, guid = e.guid, op = e.args and e.args.op, entry = e }
+    local a = e.args or {}
+    return "pending", { spec = a.spec, guid = e.guid, role = a.role, dpsType = a.dpsType, op = a.op, entry = e }
   end
   local s = ns.feed.mySignup(group)
   if s then
@@ -122,5 +143,5 @@ function signup.sendMine(group)
   local e = ns.outbox.get("signup:" .. group)
   if not (e and e.args and e.guid) then return nil, "none" end
   if e.args.op == "withdraw" then return signup.withdraw(e.guid, group) end
-  return signup.set(e.guid, group, e.args.spec, e.args.note)
+  return signup.set(e.guid, group, e.args.spec, e.args.note, e.args.role, e.args.dpsType)
 end

@@ -17,6 +17,9 @@ R11 (owner round 3) failed relay pushes stay queued and are retried: roster upda
     backing-off timer; one transfer in flight; marked only on an ack; every attempt in the sync log.
 R12 (owner round 3) account-wide SavedVariables: an account id made once, character GUID and account id on outbox entries,
     toons and loot recordings; old roll and scale settings migrate once.
+R13 raid roles (site src/lib/raid-roles.ts): Tank, Healer, DPS; MELEE and RANGED read as DPS. signup v2 carries an optional
+    `role` (TANK, HEALER or DPS; anything else is refused with reason "role"); without it the payload is the older one;
+    withdraw is unchanged; a pending entry without a role (older addon) still loads and sends.
 """
 import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -143,6 +146,113 @@ def r3_signup_rules(label):
     _, env = decoded(lua.eval("function() return GuildaddonDB.outbox['signup:3'].s end")())
     check(ok is True and env["char"] == {"guid": "Player-1234-0ABCDEF9", "name": "Testalt", "realm": "Example"}, label, "R3 alt", env["char"])
     check(golden.sig_ok(env, "33" * 32), label, "R3 alt signed with its own secret")
+
+
+# ---------- R13: raid role on sign-ups ----------
+def r13_signup_role(label):
+    lua, ns = harness.new(label, guid=GOLD_GUID, t0=GOLD_T)
+    priest(lua, ns)
+    harness.login(lua)
+    # the helper: exactly Tank, Healer, DPS; old four-way values collapse; case and spaces don't matter; unknown is nil
+    rr = lua.eval("function(ns, v) return ns.raidRole(v) end")
+    cases = {"TANK": "TANK", "healer": "HEALER", "DPS": "DPS", "dps": "DPS", "MELEE": "DPS", " Ranged ": "DPS", "none": None, "": None}
+    for v, want in cases.items():
+        check(rr(ns, v) == want, label, "R13 raidRole", repr(v), rr(ns, v))
+    check(rr(ns, None) is None and rr(ns, 3) is None, label, "R13 raidRole nil and non-strings")
+    check(lua_list(lua.eval("function(ns) return ns.RAID_ROLES end")(ns)) == ["TANK", "HEALER", "DPS"], label, "R13 raid roles in order")
+    labels = lua.eval("function(ns) local t = {} for _, r in ipairs(ns.RAID_ROLES) do t[#t + 1] = ns.RAID_ROLE_LABEL[r] end return table.concat(t, ',') end")(ns)
+    check(labels == "Tank,Healer,DPS", label, "R13 labels", labels)
+    # a spec's role collapsed: what a sign-up starts with
+    sr = lua.eval("function(ns, c, s) return ns.raidRole(ns.specRole(c, s)) end")
+    for c, sp, want in [("PRIEST", "Shadow", "DPS"), ("PRIEST", "Holy", "HEALER"), ("PALADIN", "Protection", "TANK"), ("WARRIOR", "Protection", "TANK"),
+                        ("WARRIOR", "Fury", "DPS"), ("DRUID", "Feral (Cat)", "DPS"), ("DRUID", "Feral (Bear)", "TANK")]:
+        check(sr(ns, c, sp) == want, label, "R13 spec role", c, sp, sr(ns, c, sp))
+    f = lua.eval("function(ns, ...) return ns.signup.set(...) end")
+    def r(*a):
+        v = f(ns, *a)
+        return list(v) if isinstance(v, tuple) else [v]
+    entry = lambda k="signup:2": lua.eval("function(k) return GuildaddonDB.outbox[k] end")(k)
+    # the role goes next to spec, level and note
+    check(r(GOLD_GUID, 2, "Shadow", "", "DPS") == [True], label, "R13 set with role")
+    e = entry()
+    _, env = decoded(e.s)
+    check(env["p"] == {"group": 2, "op": "set", "spec": "Shadow", "level": 60, "role": "DPS", "dpsType": "ranged"}, label, "R13 payload with role and dpsType", env["p"])
+    check(golden.sig_ok(env, harness.SECRET), label, "R13 signed")
+    check(e.args.role == "DPS" and e.args.spec == "Shadow" and e.args.op == "set", label, "R13 role in outbox args")
+    check(e.sub == "Testchar · Shadow · DPS", label, "R13 row sub", e.sub)
+    check(r(GOLD_GUID, 2, "Holy", "Late", "TANK") == [True], label, "R13 any of the three")
+    _, env = decoded(entry().s)
+    check(env["p"]["role"] == "TANK" and env["p"]["note"] == "Late" and env["p"]["spec"] == "Holy" and env["p"].get("dpsType") is None,
+          label, "R13 role and note, no dpsType on a tank", env["p"])
+    # dpsType helper: only Druid and Shaman choose; Hunters are always ranged, including Survival
+    dt = lua.eval("function(ns, c, s) return ns.dpsType(c, s) end")
+    choice = lua.eval("function(ns, c) return ns.dpsTypeChoice(c) end")
+    for c, sp, want in [
+        ("DRUID", "Feral (Cat)", "melee"), ("DRUID", "Feral (Bear)", "melee"), ("DRUID", "Balance", "ranged"),
+        ("DRUID", "Restoration", "ranged"), ("SHAMAN", "Enhancement", "melee"), ("SHAMAN", "Elemental", "ranged"),
+        ("SHAMAN", "Restoration", "ranged"), ("HUNTER", "Survival", "ranged"), ("HUNTER", "Marksmanship", "ranged"),
+        ("HUNTER", "Beast Mastery", "ranged"), ("WARRIOR", "Fury", "melee"), ("WARRIOR", "Protection", "melee"),
+        ("PRIEST", "Shadow", "ranged"), ("PRIEST", "Holy", "ranged"), ("ROGUE", "Combat", "melee"),
+        ("MAGE", "Frost", "ranged"), ("PALADIN", "Retribution", "melee"),
+    ]:
+        check(dt(ns, c, sp) == want, label, "R13 dpsType", c, sp, dt(ns, c, sp), want)
+    check(choice(ns, "DRUID") is True and choice(ns, "SHAMAN") is True, label, "R13 dpsTypeChoice hybrids")
+    for c in ("HUNTER", "WARRIOR", "PRIEST", "MAGE", "ROGUE", "PALADIN", "WARLOCK", None):
+        check(not choice(ns, c), label, "R13 no dpsTypeChoice", c)
+    # Hunter stays ranged even if the feed labels Survival as MELEE
+    lua.eval("""function(ns)
+      ns.CLASS_SPECS.HUNTER = { { label = "Beast Mastery", role = "RANGED" }, { label = "Marksmanship", role = "RANGED" },
+        { label = "Survival", role = "MELEE" } }
+    end""")(ns)
+    check(dt(ns, "HUNTER", "Survival") == "ranged", label, "R13 Hunter Survival always ranged")
+    # explicit dpsType, refused values, and a hybrid override
+    check(r(GOLD_GUID, 2, "Shadow", "", "DPS", "melee") == [True], label, "R13 priest can still send a type")
+    _, env = decoded(entry().s)
+    check(env["p"]["dpsType"] == "melee", label, "R13 explicit dpsType", env["p"])
+    lua.execute("GuildaddonDB.outbox = {}")
+    check(r(GOLD_GUID, 2, "Shadow", "", "DPS", "MELEE") == [True], label, "R13 MELEE reads as melee")
+    _, env = decoded(entry().s)
+    check(env["p"]["dpsType"] == "melee", label, "R13 MELEE stored as melee", env["p"])
+    lua.execute("GuildaddonDB.outbox = {}")
+    for bad in ("DPS", "tank", "", 1, True):
+        check(r(GOLD_GUID, 2, "Shadow", "", "DPS", bad) == [None, "dpsType"], label, "R13 dpsType refused", repr(bad))
+    check(entry() is None, label, "R13 refused dpsType queues nothing")
+    # anything else is refused with reason "role", nothing queued
+    lua.execute("GuildaddonDB.outbox = {}")
+    for bad in ("MELEE", "RANGED", "dps", "Tank", "", "NONE", 1, True):
+        check(r(GOLD_GUID, 2, "Holy", "", bad) == [None, "role"], label, "R13 role refused", repr(bad), r(GOLD_GUID, 2, "Holy", "", bad))
+    check(entry() is None, label, "R13 refused role queues nothing")
+    # spec is still required, checked first
+    check(r(GOLD_GUID, 2, None, "", "DPS") == [None, "spec"], label, "R13 spec still required")
+    check(r(GOLD_GUID, 2, "Fury", "", "DPS") == [None, "spec"], label, "R13 spec of another class")
+    # no role: exactly the older payload (no role key)
+    check(r(GOLD_GUID, 2, "Holy", "", None) == [True], label, "R13 set without role")
+    _, env = decoded(entry().s)
+    check(env["p"] == {"group": 2, "op": "set", "spec": "Holy", "level": 60}, label, "R13 no role, old payload", env["p"])
+    check(entry().sub == "Testchar · Holy" and entry().args.role is None, label, "R13 no role, old sub", entry().sub)
+    # withdraw unchanged after a sign-up with a role
+    r(GOLD_GUID, 2, "Shadow", "", "DPS")
+    check(lua.eval("function(ns, g) return ns.signup.withdraw(g, 2) end")(ns, GOLD_GUID) is True, label, "R13 withdraw")
+    _, env = decoded(entry().s)
+    check(env["p"] == {"group": 2, "op": "withdraw"}, label, "R13 withdraw payload unchanged", env["p"])
+    check(entry().args.role is None, label, "R13 withdraw args have no role")
+    # a pending entry written by an older addon (args without role) still loads and sends without a role
+    r(GOLD_GUID, 5, "Holy", "", None)
+    lua.execute("local e = GuildaddonDB.outbox['signup:5'] e.args = { op = 'set', spec = 'Holy', note = 'old' } e.sub = 'Testchar · Holy'")
+    st = lua.eval("function(ns) local a, b = ns.signup.status(5) return a, b.spec, b.role, b.op, b.guid end")(ns)
+    check(list(st) == ["pending", "Holy", None, "set", GOLD_GUID], label, "R13 old pending entry loads", st)
+    lua.execute("GuildaddonDB.outbox['signup:5'].state = 'Conflict'")
+    check(lua.eval("function(ns) return ns.signup.sendMine(5) end")(ns) is True, label, "R13 old entry Send mine")
+    _, env = decoded(entry("signup:5").s)
+    check(env["p"] == {"group": 5, "op": "set", "spec": "Holy", "note": "old", "level": 60}, label, "R13 old entry re-signed without role", env["p"])
+    # Send mine keeps a role the entry has
+    r(GOLD_GUID, 6, "Shadow", "", "HEALER")
+    lua.execute("GuildaddonDB.outbox['signup:6'].state = 'Conflict'")
+    lua.eval("function(ns) return ns.signup.sendMine(6) end")(ns)
+    _, env = decoded(entry("signup:6").s)
+    check(env["p"]["role"] == "HEALER" and entry("signup:6").args.role == "HEALER", label, "R13 Send mine keeps the role", env["p"])
+    st = lua.eval("function(ns) local a, b = ns.signup.status(6) return a, b.role end")(ns)
+    check(list(st) == ["pending", "HEALER"], label, "R13 status carries the role", st)
 
 
 # ---------- R4, R5: feed reader ----------
@@ -386,6 +496,8 @@ def loot_runtime(label, officer=False, ml=False, leader=False):
         lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
     if leader:
         lua.execute("E2E_LEADER = true")
+    harness.enter_raid(lua, "Molten Core", 409)
+    lua.eval("function(ns) ns.loot.syncPlace() end")(ns)
     return lua, ns
 
 
@@ -688,6 +800,7 @@ def r12_account_storage(label):
         check(list(e) == [harness.GUID, acct], label, "R12 outbox entry identity", key, e)
     t = lua.eval("function() local t = GuildaddonDB.toons[E2E_GUID] return t and t.account end")()
     check(t == acct, label, "R12 toon carries the account", t)
+    harness.enter_raid(lua, "Molten Core", 409)
     s = lua.eval("function(ns) local s = ns.loot.start(true) return s.recorder, s.account end")(ns)
     check(list(s) == [harness.GUID, acct], label, "R12 loot recording identity", s)
     keys = lua_list(lua.eval("function() local t = {} for g in pairs(GuildaddonDB.chars) do t[#t + 1] = g end for g in pairs(GuildaddonDB.toons) do t[#t + 1] = g end return t end")())
@@ -706,7 +819,7 @@ def r12_account_storage(label):
 
 
 TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
-         r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage]
+         r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role]
 
 
 def main():

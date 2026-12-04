@@ -363,6 +363,9 @@ def _loot_rt(label, ml=True):
     lua, ns = _runtime(label, t0=T_LOOT, feed_secs=secs, fetched=T_LOOT - 3 * HOUR, outbox=loot_outbox(),
                        loot={"sessions": {"s1": loot_session()}, "current": "s1"})
     set_raid(lua, ml=ml)
+    # The saved session is Molten Core tonight: stand there so loot.syncPlace is re-run and it stays recording.
+    harness.enter_raid(lua, "Molten Core", 409)
+    lua.eval("function(ns) ns.loot.syncPlace() end")(ns)
     return lua, ns
 
 
@@ -576,6 +579,8 @@ def _ml_rt(label, data=True, ml=True, banker="Testtide", enchanter="Testfrost"):
     st = {k: v for k, v in (("banker", banker), ("enchanter", enchanter)) if v}
     lua, ns = _runtime(label, t0=T_LOOT, feed_secs=secs, fetched=t, loot={"sessions": {"m1": session}, "current": "m1"}, settings=st)
     set_raid(lua, ml=ml)
+    harness.enter_raid(lua, "Molten Core", 409)
+    lua.eval("function(ns) ns.loot.syncPlace() end")(ns)
     if not ml:  # Testwin (raid unit 2) is the master looter
         lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = nil E2E_ML_RAID = 2")
     lua.execute(ML_STUBS)

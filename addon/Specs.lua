@@ -2,8 +2,56 @@
 -- logged-in character, and the role groups the sign-up panel lists. The feed's `specs` section wins when present.
 local _, ns = ...
 
+-- A spec's own role (four-way: what the spec plays). Only about the spec; a raid seat uses the raid roles below.
 ns.ROLE_ORDER = { "TANK", "HEALER", "MELEE", "RANGED" }
 ns.ROLE_LABEL = { TANK = "Tank", HEALER = "Healer", MELEE = "Melee", RANGED = "Ranged" }
+
+-- The raid roles (the site's src/lib/raid-roles.ts): exactly Tank, Healer, DPS. A sign-up's role and a roster seat use these.
+ns.RAID_ROLES = { "TANK", "HEALER", "DPS" }
+ns.RAID_ROLE_LABEL = { TANK = "Tank", HEALER = "Healer", DPS = "DPS" }
+local RAID_ROLE = { TANK = "TANK", HEALER = "HEALER", DPS = "DPS", MELEE = "DPS", RANGED = "DPS" }
+-- The raid role of a feed value (a sign-up's, a roster member's or a spec's role): MELEE and RANGED read as DPS; case and
+-- surrounding spaces don't matter; nil, empty or unknown is nil (the site's toRaidRole).
+function ns.raidRole(v)
+  if type(v) ~= "string" then return nil end
+  return RAID_ROLE[(v:gsub("^%s+", ""):gsub("%s+$", "")):upper()]
+end
+
+-- Melee/Ranged for a DPS sign-up (owner, 2026-12-03): only Druid and Shaman pick it in the dialog when the role is DPS;
+-- every other class is derived automatically. Hunters are always ranged (every spec, Survival included) and never get
+-- the choice, even if the feed labels a Hunter spec as MELEE.
+ns.DPS_TYPES = { "melee", "ranged" }
+ns.DPS_TYPE_LABEL = { melee = "Melee", ranged = "Ranged" }
+local DPS_TYPE_CHOICE = { DRUID = true, SHAMAN = true }
+local FROM_SPEC_ROLE = { MELEE = "melee", TANK = "melee", RANGED = "ranged", HEALER = "ranged" }
+-- Named defaults: Feral and Enhancement are melee, Balance and Elemental are ranged. Feral (Bear) is Feral, so melee
+-- when the role is DPS; Restoration on either class falls through to the healer mapping (ranged).
+local FROM_SPEC = {
+  DRUID = { ["Balance"] = "ranged", ["Feral (Cat)"] = "melee", ["Feral (Bear)"] = "melee" },
+  SHAMAN = { Enhancement = "melee", Elemental = "ranged" },
+}
+
+function ns.dpsTypeChoice(class)
+  return class ~= nil and DPS_TYPE_CHOICE[class] == true
+end
+
+-- A stored or typed value as "melee" or "ranged": case-insensitive; MELEE/RANGED accepted; else nil.
+function ns.dpsTypeValue(v)
+  if type(v) ~= "string" then return nil end
+  local u = (v:gsub("^%s+", ""):gsub("%s+$", "")):lower()
+  if u == "melee" or u == "ranged" then return u end
+end
+
+-- The melee/ranged type of a DPS sign-up from the class and spec. Hunter is ranged first, before the spec's role.
+function ns.dpsType(class, spec)
+  if class == "HUNTER" then return "ranged" end
+  if type(spec) == "string" then
+    local named = FROM_SPEC[class]
+    if named and named[spec] then return named[spec] end
+    if class == "DRUID" and spec:find("^Feral") then return "melee" end
+  end
+  return FROM_SPEC_ROLE[ns.specRole(class, spec) or ""]
+end
 
 -- Fallback copy of the site's CLASS_SPECS (label = what the site stores, role = the raid role it fills).
 ns.CLASS_SPECS = {

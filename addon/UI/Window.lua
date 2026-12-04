@@ -1,7 +1,9 @@
 -- The main window (mockup frame a's chrome): sidebar (brand, nav with badges, sync footer), header (title, subtitle,
 -- right slot, close X), tabs, body, window footer ("Sync now (reloads UI)"). Pages register in their own files.
 -- Movable by the title, resized by the grip in its bottom-right corner, Esc closes (UISpecialFrames; an open dialog
--- first), remembers its position (settings.pos) and scale (windowScale, account-wide).
+-- first), remembers its position (settings.pos) and scale (windowScale, account-wide). The window's unscaled size is
+-- always W_DEFAULT x H_DEFAULT on every page and tab; a taller page scrolls inside the body instead of growing the frame
+-- (owner, 2026-12-03: the Link tab and the other pages must not change the window size).
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -202,13 +204,31 @@ local function build()
   win.head:SetScript("OnDragStart", function() win:StartMoving() end)
   win.head:SetScript("OnDragStop", function() win:StopMovingOrSizing() savePos() end)
   win.headC = K.canvas(win.head)
-  win.body = frame(win, L + 4)
-  win.bodyC = K.canvas(win.body)
-  -- Long lists scroll by rows with the mouse wheel (pages with a wheel(st, delta) handler).
+  -- The body is a scroll frame so a page taller than the pane (the Link tab's linked view, for example) scrolls
+  -- inside the window instead of changing the window's size. Pages that already scroll by rows (page.wheel) keep doing
+  -- that; their content fits the pane, so this scroll range stays 0.
+  win.body = CreateFrame("ScrollFrame", nil, win)
+  win.body:SetFrameLevel(L + 4)
+  win.bodyChild = frame(win.body, L + 5)
+  win.body:SetScrollChild(win.bodyChild)
+  win.bodyC = K.canvas(win.bodyChild)
+  win.bodyBar = frame(win, L + 6)
+  win.bodyBarC = K.canvas(win.bodyBar)
   win.body:EnableMouseWheel(true)
   win.body:SetScript("OnMouseWheel", function(_, d)
     local p = UI.pages[UI.current]
-    if p and p.wheel then p.wheel(UI.state(p.id), d) UI.redraw() end
+    local st = UI.state(p and p.id or UI.current)
+    if p and p.wheel then
+      local r = p.wheel(st, d)
+      if r ~= false then UI.redraw() return end
+    end
+    local max = win.body:GetVerticalScrollRange() or 0
+    if max <= 0 then return end
+    local v = (win.body:GetVerticalScroll() or 0) - d * 36
+    if v < 0 then v = 0 elseif v > max then v = max end
+    if v == (st.bodyScroll or 0) then return end
+    st.bodyScroll = v
+    UI.redraw()
   end)
   win.over = frame(win, L + 40)
   win.overC = K.canvas(win.over)
@@ -323,8 +343,7 @@ local function drawHead(p, st, W)
   if sub and sub ~= "" then c:text("sub", sub, 24, 46, { size = 12.5, color = "ink3", w = hw - 24 - 200 }) end
   if p.right then p.right(c, hw - 24 - 34, 37, st) end
   -- close
-  local x = c:button("close", hw - 10, 10, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = function() UI.hide() end })
-  K.styleText(x.label, 14, false, "white")
+  c:button("close", hw - 10, 10, "x", { variant = "ghost", w = 24, h = 24, right = true, close = true, onClick = function() UI.hide() end })
   if tabs then
     local TAB_PAD = 11 -- even padding left and right of the label; the underline and the hit area span it
     local tx = 24 - TAB_PAD
@@ -341,7 +360,7 @@ local function drawHead(p, st, W)
       if on then c:rect("tab" .. i .. "Bar", tx, 107, tw, 2, "gold", 1, "BORDER", 2) end
       local id = t.id
       local h = c:hit("tab" .. i .. "Hit", tx, 75, tw, 34, function()
-        st.tab = id
+        st.tab, st.bodyScroll = id, 0
         if p.onTab then p.onTab(st, id) end
         UI.redraw()
       end)
@@ -413,8 +432,8 @@ end
 function UI.draw()
   local p = UI.pages[UI.current] or UI.pages.home
   local st = UI.state(p.id)
+  -- One size on every page and tab. The grip still scales the window (windowScale); pages do not pick a size.
   local W, H = W_DEFAULT, H_DEFAULT
-  if p.size then W, H = p.size(st) end
   win:SetSize(W, H)
   drawChrome(W, H)
   drawSide(H)
@@ -435,17 +454,48 @@ function UI.draw()
   K.closeMenu()
   dlgWanted = false
   for _, f in pairs(UI.sidePanels or {}) do f:Hide() end -- a page shows its own side panel again while it draws
-  p.render(c, st, bw, bh, o, W - SIDE_W, H - headH - FOOT_H)
+  -- A page that errors must not take the window with it: the chrome, sidebar and footer are already drawn, the page's
+  -- own widgets are finished below, and the pane says what happened. (The error is kept in /bfr errors.)
+  local rok, rerr = pcall(p.render, c, st, bw, bh, o, W - SIDE_W, H - headH - FOOT_H)
+  if not rok then
+    UI.errors[#UI.errors + 1] = "render " .. tostring(p.id) .. ": " .. tostring(rerr)
+    c:banner("renderErr", 0, 0, bw, "bad", "This page couldn't be drawn.", "Switch tabs and come back, or /reload. The details are saved for the addon's authors.")
+  end
   if not dlgWanted then dialogDone() end
   c:finish()
   o:finish()
   win.over:EnableMouse(o:has("veil"))
+  -- Scroll the body when the page drew more than the pane; otherwise the child is the pane's size and the range is 0.
+  win.bodyChild:SetWidth(bw)
+  local ch = math.max(bh, (c:contentHeight() or 0) + 2)
+  win.bodyChild:SetHeight(ch)
+  local range = math.max(0, ch - bh)
+  if range <= 0 then st.bodyScroll = 0 end
+  st.bodyScroll = math.max(0, math.min(st.bodyScroll or 0, range))
+  win.body:SetVerticalScroll(st.bodyScroll)
+  -- A thin bar on the right of the pane, not on the scrolling child, so it stays put.
+  win.bodyBar:ClearAllPoints()
+  win.bodyBar:SetPoint("TOPLEFT", win.body, "TOPRIGHT", 2, 0)
+  win.bodyBar:SetSize(3, bh)
+  local b = win.bodyBarC
+  b:begin()
+  if range > 0 then
+    b:rect("track", 0, 0, 3, bh, "line", 1, "BACKGROUND", 1)
+    local th = math.max(18, math.floor(bh * bh / ch))
+    b:rect("thumb", 0, math.floor((bh - th) * (st.bodyScroll / range)), 3, th, "gold2", 1, "BORDER", 1)
+  end
+  b:finish()
 end
 
 -- ---------------------------------------------------------------- open / close
 function UI.show(id, patch)
   build()
-  if id and UI.pages[id] then UI.current = id end
+  if id and UI.pages[id] and id ~= UI.current then
+    UI.current = id
+    UI.state(id).bodyScroll = 0
+  elseif id and UI.pages[id] then
+    UI.current = id
+  end
   if patch then
     local st = UI.state(UI.current)
     for k, v in pairs(patch) do st[k] = v end

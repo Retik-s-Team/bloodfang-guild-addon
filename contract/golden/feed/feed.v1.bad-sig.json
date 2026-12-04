@@ -6,10 +6,10 @@
     {
       "name": "raids",
       "scope": "guild",
-      "rev": "2ac06b1d3da4c83a",
+      "rev": "c96a22d42a1265f1",
       "t": 1764547200,
-      "body": "{\"raids\":[{\"counts\":{\"HEALER\":1,\"MELEE\":0,\"RANGED\":0,\"TANK\":1,\"none\":1,\"total\":3},\"group\":2,\"instance\":\"Molten Core\",\"kind\":\"recurring\",\"mode\":\"open\",\"name\":\"Example raid\",\"next\":[{\"cancelled\":false,\"end\":1764741600,\"event\":\"cgoldenevent0000000000001\",\"start\":1764730800},{\"cancelled\":false,\"end\":1765346400,\"event\":\"cgoldenevent0000000000002\",\"start\":1765335600},{\"cancelled\":true,\"end\":1765951200,\"event\":\"cgoldenevent0000000000003\",\"start\":1765940400}],\"nights\":[{\"end\":\"22:00\",\"start\":\"19:00\",\"tz\":\"America/Los_Angeles\",\"weekday\":2}],\"oneOff\":null,\"size\":40}]}",
-      "sig": "9c32e93ed7b6b4b362c2bba1810e3d530dadf924dfe155798104e01bf60ba94ba9bd491e3398d0545d9987e4bf076878c1a7b46b2a1ba5014b5d0c206cd49001"
+      "body": "{\"raids\":[{\"counts\":{\"DPS\":0,\"HEALER\":1,\"MELEE\":0,\"RANGED\":0,\"TANK\":1,\"none\":1,\"total\":3},\"group\":2,\"instance\":\"Molten Core\",\"kind\":\"recurring\",\"mode\":\"open\",\"name\":\"Example raid\",\"next\":[{\"cancelled\":false,\"end\":1764741600,\"event\":\"cgoldenevent0000000000001\",\"start\":1764730800},{\"cancelled\":false,\"end\":1765346400,\"event\":\"cgoldenevent0000000000002\",\"start\":1765335600},{\"cancelled\":true,\"end\":1765951200,\"event\":\"cgoldenevent0000000000003\",\"start\":1765940400}],\"nights\":[{\"end\":\"22:00\",\"start\":\"19:00\",\"tz\":\"America/Los_Angeles\",\"weekday\":2}],\"oneOff\":null,\"size\":40}]}",
+      "sig": "4bec47e6c4f7d500728ac60df742cd590211778849c1c8bb71a38935d274b8d394a62e2ea907550d64b97ae82b3d76bcc722ff11a42c60007cae174e62710601"
     },
     {
       "name": "rosters",
