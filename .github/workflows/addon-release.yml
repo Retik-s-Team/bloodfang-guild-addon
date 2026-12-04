@@ -39,7 +39,13 @@ jobs:
       - name: Release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 dist/SHA256SUMS --title "Addon ${GITHUB_REF_NAME#addon-v}" --notes "SHA-256 is in SHA256SUMS. Verify provenance with: gh attestation verify <zip> --repo ${{ github.repository }}"
+          title="Addon ${GITHUB_REF_NAME#addon-v}"
+          notes="SHA-256 is in SHA256SUMS. Verify provenance with: gh attestation verify <zip> --repo ${{ github.repository }}"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; leaving its assets unchanged."
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 dist/SHA256SUMS --title "$title" --notes "$notes"
+          fi
 
   # Uploads the zip the release above carries (the same file, checked against its .sha256) to CurseForge project 1842680.
   # CurseForge's own packager is off, so this is the only way a build gets there. It's a job of its own so a CurseForge
