@@ -635,6 +635,12 @@ folder exists, atomically (temp file in the folder, then rename):
 The addon reads it only at login and `/reload` (`addon/Sync.lua` `feed.load`). It treats the uploader as running on this PC
 when `fetched` is at most 20 minutes before login.
 
+Reader display rule (not wire format): a section's `t` is when the site last changed it, and the site only re-signs a section
+when its content changes, so an unchanged section keeps an old `t`. For a section carried by the Feed.lua read at login, the
+addon shows it as current as of the later of `t` and `fetched` (the uploader asked the site then and got the section as
+the latest). A section known only from a relay or the cache is as current as its own `t`. Age labels use that time
+(fresh up to 2 h, aging up to 24 h, stale after).
+
 #### 3.7.6 Guild relay (addon messages, this repo only)
 
 Members without the uploader get `guild` sections from a guildmate who runs it, and hand their outgoing strings to one

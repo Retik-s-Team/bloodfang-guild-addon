@@ -176,21 +176,23 @@ local function makeString(st, text)
   if type(r) ~= "table" then st.linkErr = "Linking needs a newer addon build." UI.redraw() return end
   if not r.ok then st.linkErr = codeCheck(text) or "That isn't a link code from the site." UI.redraw() return end
   local raw = (text or ""):gsub("[%s%-]", ""):upper()
-  st.code, st.linkString, st.made, st.relink, st.linkErr, st.codeText = raw, r.s, true, nil, nil, nil
+  st.code, st.linkString, st.made, st.linkErr, st.codeText = raw, r.s, true, nil, nil
   UI.redraw()
 end
 
-local function drawPaste(c, st, bw, refused)
+local function drawPaste(c, st, bw, refused, inDialog)
   local state = K.linkState(UnitGUID("player"))
   local y
-  if state == "relink" or refused then y = who(c, bw, "bad", "Not linked")
+  if inDialog then y = 0 -- the dialog's title names the character; the page behind shows who it is
+  elseif state == "relink" or refused then y = who(c, bw, "bad", "Not linked")
   elseif K.isLinked(state) then y = who(c, bw, "ok", "Linked", true)
   else y = who(c, bw, "warn", "Not linked") end
   if refused then
-    local _, h = c:banner("refused", 0, y + 12, bw, "bad", "The site refused your last link string.",
+    local _, h = c:banner("refused", 0, y + (inDialog and 0 or 12), bw, "bad", "The site refused your last link string.",
       api("outbox", "reasonText", refused) or "Get a new code and paste it below.", { extra = 16 })
-    c:text("refusedAt", "Receipt from the site feed · " .. K.when(refused.receiptAt or refused.t), 37, y + 12 + h - 25, { size = 11.5, color = "ink3" })
-    y = y + 12 + h
+    local gap = inDialog and 0 or 12
+    c:text("refusedAt", "Receipt from the site feed · " .. K.when(refused.receiptAt or refused.t), 37, y + gap + h - 25, { size = 11.5, color = "ink3" })
+    y = y + gap + h
   end
   local y1 = y
   y = step(c, "s1", y, bw, 1, "done", refused and "Get a new code on the site" or "Get a code on the site: Settings, then Link a character")
@@ -218,7 +220,7 @@ local function drawPaste(c, st, bw, refused)
   local warns = {}
   local d = K.db()
   local held = d and d.chars and d.chars[UnitGUID("player")]
-  if held and held.secret then
+  if held and held.secret and not inDialog then
     warns[#warns + 1] = { "Already linked.", "Making a new string replaces the old link once you paste it; until then uploads still use the old one." }
   end
   if not (IsInGuild and IsInGuild()) then
@@ -231,11 +233,13 @@ local function drawPaste(c, st, bw, refused)
       local _, h = c:banner("warn" .. i, (i - 1) * (w + 8), y + 16, w, "warn", wn[1], wn[2])
       maxH = math.max(maxH, h)
     end
+    y = y + 16 + maxH
   end
+  return y
 end
 
-local function drawCopy(c, st, bw)
-  local y = who(c, bw, "warn", "Link pending")
+local function drawCopy(c, st, bw, inDialog)
+  local y = inDialog and 0 or who(c, bw, "warn", "Link pending")
   local e = linkEntry()
   local s = st.linkString or (e and e.s) or ""
   y = step(c, "s1", y, bw, 1, "done", "Get a code on the site")
@@ -257,7 +261,7 @@ local function drawCopy(c, st, bw)
     return 6 + boxH + 8 + 26
   end)
   local here = api("feed", "uploaderHere")
-  step(c, "s4", y, bw, 4, "off", "Done: the site confirms on the next sync", function(x, cy)
+  return step(c, "s4", y, bw, 4, "off", "Done: the site confirms on the next sync", function(x, cy)
     local fs = c:text("doneHelp", (here and "The uploader on this PC posts it after your next sync (Sync now)." or "Paste it on the site, or let the uploader on this PC post it after your next sync.")
       .. " You can close this window; the chip turns green by itself.", x, cy - 2, { size = 11.5, color = "ink3", w = bw - x, wrap = true, spacing = 2 })
     return math.max(14, fs:GetHeight() - 2)
@@ -274,26 +278,31 @@ local function drawDone(c, st, bw)
   c:text("okTitle", (me.name or "?") .. " is linked", 0, y + 12, { size = 18, color = "ink" })
   local feedMe = api("feed", "get", "me")
   local display = feedMe and feedMe.user and feedMe.user.display
+  -- When it was linked: the site feed's link (it lists the last 7 days only), else the time this PC made the link.
   local linkedAt
   for _, l in ipairs((feedMe and feedMe.links) or {}) do if l.guid == me.guid then linkedAt = l.at end end
+  if not linkedAt then
+    local held = K.db() and K.db().chars and K.db().chars[me.guid]
+    linkedAt = held and tonumber(held.linkedAt) or nil
+  end
   local account = display and (display .. "'s site account") or "your site account"
   c:text("okSub", "on " .. account, 0, y + 36, { size = 12.5, color = "ink2" })
   y = y + 56
 
   y = c:sec("linkSec", 0, y, bw, "On the site")
   c:hline("linkTop", 0, y, bw)
-  local facts = {
-    { "Site account", display or "Your site account" },
-    { "Linked", linkedAt and K.dateTime(linkedAt) or "-" },
-    { "Last upload", lastUpload(me.guid) },
-    { "Main", (api("feed", "main") == me.guid) and "This character" or (api("feed", "main") and ("Currently: " .. (K.charName(api("feed", "main")) or "?")) or "Not set on the site") },
-  }
+  local facts = { { "Site account", display or "Your site account" } }
+  if linkedAt then facts[#facts + 1] = { "Linked", K.dateTime(linkedAt) } end -- no date known: no row
+  facts[#facts + 1] = { "Last upload", lastUpload(me.guid) }
+  facts[#facts + 1] = { "Main", (api("feed", "main") == me.guid) and "This character" or (api("feed", "main") and ("Currently: " .. (K.charName(api("feed", "main")) or "?")) or "Not set on the site") }
   local xs, ws = K.cols(bw, { 200, "fr" })
+  local FACT_KEY = { ["Site account"] = 1, Linked = 2, ["Last upload"] = 3, Main = 4 }
   for i, r in ipairs(facts) do
     local ry = y + 1 + (i - 1) * 28
-    c:text("fact" .. i .. "L", r[1], xs[1], ry, { size = 13, color = "ink3", mid = 27 })
-    c:text("fact" .. i, r[2], xs[2], ry, { size = 13, mid = 27 })
-    c:hline("fact" .. i .. "Line", 0, ry + 27, bw)
+    local k = FACT_KEY[r[1]]
+    c:text("fact" .. k .. "L", r[1], xs[1], ry, { size = 13, color = "ink3", mid = 27 })
+    c:text("fact" .. k, r[2], xs[2], ry, { size = 13, mid = 27 })
+    c:hline("fact" .. k .. "Line", 0, ry + 27, bw)
   end
   y = y + 1 + #facts * 28 + 12
 
@@ -316,12 +325,15 @@ local function drawDone(c, st, bw)
   y = y + 1 + #rows * 28 + 12
 
   local _, ow = c:button("openSite", 0, y, "Open on the site", { onClick = function() st.urlPopup = true UI.redraw() end,
-    tip = function(tt) tt:SetText("Open on the site", 1, 1, 1) tt:AddLine("Shows the site's link page address to copy into your browser.", K.col("ink2"), true) end })
-  c:button("goRaids", ow + 10, y, "Go to Raids & Signups", { variant = "pri", onClick = function() UI.show("raids") end })
-  y = y + 36
-  c:button("relink", 0, y, "Relink this character...", { variant = "plain", size = 12,
-    onClick = function() st.relink, st.made = true, nil UI.redraw() end,
-    tip = function(tt) tt:SetText("Relink this character", 1, 1, 1) tt:AddLine("Get a new code on the site and link again. Making a new string replaces the old link once you paste it; until then uploads still use the old one.", K.col("ink2"), true) end })
+    tip = function(tt) tt:SetText("Open on the site", 1, 1, 1) K.tipLine(tt, "Shows the site's link page address to copy into your browser.", "ink2", true) end })
+  local _, gw = c:button("goRaids", ow + 10, y, "Go to Raids & Signups", { variant = "pri", onClick = function() UI.show("raids") end })
+  -- Relink opens a dialog over this page (UI.relinkDialog); closing it comes back here.
+  c:button("relink", ow + 10 + gw + 10, y, "Relink this character", {
+    onClick = function() st.relink, st.made, st.relinkBase, st.codeText, st.linkErr = true, nil, true, nil, nil UI.redraw() end,
+    tip = function(tt)
+      tt:SetText("Relink this character", 1, 1, 1)
+      K.tipLine(tt, "Opens the link steps: get a new code on the site, paste it here, then paste the string it gives back. Until the site takes the new string, uploads keep using the old link.", "ink2", true)
+    end })
 end
 
 -- ---------------------------------------------------------------- the link page's address (Open link page)
@@ -341,9 +353,7 @@ local function drawUrl(o, st, ow, oh)
   local x0, y0 = math.floor((ow - w) / 2), 90
   local ix, iw = x0 + 18, w - 36
   o:text("urlTitle", "The site's Link page", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
-  local x = o:button("urlClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
-    tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  K.styleText(x.label, 14, false, "white")
+  o:button("urlClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, close = true, onClick = close })
   o:hline("urlTL", x0, y0 + 48, w)
   local cap = o:text("urlCap", hasSite and "Copy this address into your browser:" or "Add this to your guild site's address",
     ix, y0 + 62, { size = 12, color = "ink2", w = iw, wrap = true, spacing = 2 })
@@ -363,26 +373,92 @@ local function drawUrl(o, st, ow, oh)
   y = y + math.ceil(help:GetHeight()) + 16
   local h = y - y0
   o:box("urlFrame", x0, y0, w, h, "bg", "edge", { sub = -6 })
-  o:hit("veilHit", 0, 0, ow, oh, function() end)
+  o:hit("veilHit", 0, 0, ow, oh, function() end, nil, true)
   o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
 end
 
+-- Does the site's own data list this character as linked? (A character linked before: relinking is a dialog over its
+-- linked view, never a page of its own.)
+local function siteLists(guid)
+  local me = api("feed", "get", "me")
+  for _, m in ipairs((me and me.chars) or {}) do if m.guid == guid then return true end end
+  return false
+end
 local function linkView(st)
-  local state = K.linkState(UnitGUID("player"))
+  local guid = UnitGUID("player")
+  local state = K.linkState(guid)
   local e = linkEntry()
-  if st.made and e and e.state == "Accepted" then st.made = nil end
+  if st.made and e and e.state == "Accepted" then st.made, st.relink, st.relinkBase = nil, nil, nil end
+  -- The linked view stays behind the relink dialog; a character the site lists keeps its linked view while a new
+  -- string waits for the site.
+  if st.relinkBase or (siteLists(guid) and (state == "pending" or K.isLinked(state)) and not st.made) then return "done" end
   if st.made or state == "pending" then return "copy" end
   local refused = e and e.state == "Refused" and e or nil
   if refused then return "paste", refused end
-  if K.isLinked(state) and not st.relink then return "done" end
+  if K.isLinked(state) then return "done" end
   return "paste"
+end
+
+-- ---------------------------------------------------------------- the relink dialog
+-- The 4-step flow in a dialog over the linked view. X, Cancel or Esc close it and the linked view is still there.
+local DLG_W = 620
+local function closeRelink(st) st.relink, st.relinkBase, st.made, st.codeText, st.linkErr = nil, nil, nil, nil, nil UI.redraw() end
+function UI.relinkDialogOpen() local st = UI.state("chars") return st.relink and true or false end
+local function drawRelink(o, st, ow, oh)
+  local me = K.me()
+  local e = linkEntry()
+  local refused = e and e.state == "Refused" and e or nil
+  local state = K.linkState(UnitGUID("player"))
+  local copy = st.made or (state == "pending" and e ~= nil)
+  UI.dialog(function() closeRelink(st) end)
+  o:rect("veil", 0, 0, ow, oh, "veil", .66, "BACKGROUND", -8)
+  local f = UI.relinkInner
+  if not f then
+    f = CreateFrame("Frame", nil, o.frame)
+    f:EnableMouse(true)
+    f.c = K.canvas(f)
+    UI.relinkInner = f
+    UI.sidePanels = UI.sidePanels or {}
+    UI.sidePanels[#UI.sidePanels + 1] = f
+  end
+  f:SetParent(o.frame)
+  f:SetFrameLevel(o.frame:GetFrameLevel() + 20)
+  local x0 = math.floor((ow - DLG_W) / 2)
+  local ix, iw = x0 + 18, DLG_W - 36
+  f:SetWidth(iw)
+  -- content first (its height sizes the dialog), anchored at a provisional top
+  local top = 62
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", o.frame, "TOPLEFT", ix, -top)
+  f:Show()
+  local ic = f.c
+  ic:begin()
+  local endY = copy and drawCopy(ic, st, iw, true) or drawPaste(ic, st, iw, refused, true)
+  ic:finish()
+  local ih = math.max(60, (endY or 0) - 13)
+  f:SetHeight(ih)
+  local h = top + ih + 14 + 1 + 12 + 26 + 12
+  local y0 = math.max(6, math.floor((oh - h) / 2))
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", o.frame, "TOPLEFT", ix, -(y0 + top))
+  o:text("rlTitle", "Relink " .. (me.name or "this character"), ix, y0 + 16, { size = 16, color = "gold", w = iw - 30 })
+  o:button("rlClose", x0 + DLG_W - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, close = true, onClick = function() closeRelink(st) end })
+  o:hline("rlTL", x0, y0 + 48, DLG_W)
+  local fy = y0 + top + ih + 14
+  o:hline("rlFL", x0, fy, DLG_W)
+  o:button("rlCancel", ix, fy + 13, copy and "Close" or "Cancel", { onClick = function() closeRelink(st) end })
+  o:text("rlNote", copy and "The linked view stays as it is until the site takes the new string." or "Nothing changes until you paste the string it gives back on the site.",
+    ix + iw, fy + 13, { size = 11.5, color = "ink3", right = true, mid = 26, w = iw - 100 })
+  o:box("rlBox", x0, y0, DLG_W, h, "bg", "edge", { sub = -6 })
+  o:hit("veilHit", 0, 0, ow, oh, function() end, nil, true)
+  o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
 end
 function page.wheel(st, d)
   -- The list of characters scrolls by rows; the Link tab uses the window body's scroll frame instead.
   if st.tab == "link" then return false end
   st.listScroll = math.max(0, (st.listScroll or 0) - d)
 end
-function page.onTab(st) st.urlPopup, st.listScroll, st.bodyScroll = nil, 0, 0 end
+function page.onTab(st) st.urlPopup, st.listScroll, st.bodyScroll, st.relink, st.relinkBase = nil, 0, 0, nil, nil end
 function page.render(c, st, bw, bh, o, ow, oh)
   if st.tab == "link" then
     local v, refused = linkView(st)
@@ -390,7 +466,9 @@ function page.render(c, st, bw, bh, o, ow, oh)
     if v == "copy" then drawCopy(c, st, bw)
     elseif v == "done" then drawDone(c, st, bw)
     else drawPaste(c, st, bw, refused) end
-    if st.urlPopup and o then drawUrl(o, st, ow, oh) end
+    -- The site's Link page address sits over everything, the relink dialog included; closing it brings the dialog back.
+    if st.urlPopup and o then drawUrl(o, st, ow, oh)
+    elseif v == "done" and st.relink and o then drawRelink(o, st, ow, oh) end
     return
   end
   st.view, st.urlPopup = "list", nil

@@ -343,8 +343,7 @@ local function drawHead(p, st, W)
   if sub and sub ~= "" then c:text("sub", sub, 24, 46, { size = 12.5, color = "ink3", w = hw - 24 - 200 }) end
   if p.right then p.right(c, hw - 24 - 34, 37, st) end
   -- close
-  local x = c:button("close", hw - 10, 10, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = function() UI.hide() end })
-  K.styleText(x.label, 14, false, "white")
+  c:button("close", hw - 10, 10, "x", { variant = "ghost", w = 24, h = 24, right = true, close = true, onClick = function() UI.hide() end })
   if tabs then
     local TAB_PAD = 11 -- even padding left and right of the label; the underline and the hit area span it
     local tx = 24 - TAB_PAD
@@ -455,7 +454,13 @@ function UI.draw()
   K.closeMenu()
   dlgWanted = false
   for _, f in pairs(UI.sidePanels or {}) do f:Hide() end -- a page shows its own side panel again while it draws
-  p.render(c, st, bw, bh, o, W - SIDE_W, H - headH - FOOT_H)
+  -- A page that errors must not take the window with it: the chrome, sidebar and footer are already drawn, the page's
+  -- own widgets are finished below, and the pane says what happened. (The error is kept in /bfr errors.)
+  local rok, rerr = pcall(p.render, c, st, bw, bh, o, W - SIDE_W, H - headH - FOOT_H)
+  if not rok then
+    UI.errors[#UI.errors + 1] = "render " .. tostring(p.id) .. ": " .. tostring(rerr)
+    c:banner("renderErr", 0, 0, bw, "bad", "This page couldn't be drawn.", "Switch tabs and come back, or /reload. The details are saved for the addon's authors.")
+  end
   if not dlgWanted then dialogDone() end
   c:finish()
   o:finish()

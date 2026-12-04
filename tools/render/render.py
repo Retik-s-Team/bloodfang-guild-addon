@@ -324,6 +324,14 @@ def draw_texture(canvas, node, assets, notes):
             img = src.resize((iw, ih), Image.LANCZOS)
             if vertex != (255, 255, 255, 255):
                 img = ImageChops.multiply(img, Image.new("RGBA", img.size, vertex))
+    rot = float(node.get("rotation") or 0)
+    if rot:
+        # WoW rotates a texture about its centre, counter-clockwise for a positive angle
+        import math
+        big = img.rotate(math.degrees(rot), expand=True, resample=Image.BICUBIC)
+        x -= (big.width - img.width) / 2
+        y -= (big.height - img.height) / 2
+        img = big
     paste(canvas, img, x, y)
 
 

@@ -93,6 +93,51 @@ function K.roleCount(counts, role)
   end
   return num(role)
 end
+-- The four cells of a raid's role counts (cards, the roster's counts line): Tank, Healer, Melee, Ranged. The feed's counts
+-- win when they carry MELEE or RANGED. A site that doesn't send them yet (0 and 0) is read from the raid's own roster
+-- members: each DPS member's type is the member's `dpsType` when the site sends one, a Hunter is always ranged, else
+-- the old MELEE/RANGED role or the spec's. When the feed's counts are all 0 the tanks and healers come from the roster
+-- too. No members to read (the roster section isn't loaded) but a DPS count: one DPS cell. Returns { { role, n }, ... }.
+K.COUNT_CELLS = { "TANK", "HEALER", "MELEE", "RANGED" }
+local MELEE_CLASS = { WARRIOR = true, ROGUE = true, PALADIN = true }
+local function memberRaidRole(m)
+  return ns.raidRole(m.role) or ns.raidRole(ns.specRole and ns.specRole(m.class, m.spec))
+end
+function K.memberDpsType(m)
+  if m.class == "HUNTER" then return "ranged" end
+  local v = ns.dpsTypeValue and ns.dpsTypeValue(m.dpsType)
+  if v then return v end
+  local r = type(m.role) == "string" and m.role:upper() or ""
+  if r == "MELEE" then return "melee" elseif r == "RANGED" then return "ranged" end
+  local t = ns.dpsType and ns.dpsType(m.class, m.spec)
+  if t then return t end
+  if MELEE_CLASS[m.class or ""] then return "melee" end
+  if m.class == "DRUID" or m.class == "SHAMAN" then return nil end
+  return "ranged"
+end
+function K.raidCounts(raid)
+  local counts = raid and raid.counts
+  local tank, healer = K.roleCount(counts, "TANK"), K.roleCount(counts, "HEALER")
+  local function num(k) return K.roleCount(counts, k) end
+  local melee, ranged = num("MELEE"), num("RANGED")
+  local dps = K.roleCount(counts, "DPS")
+  if melee + ranged == 0 then
+    local members = (raid and raid.group ~= nil and K.api("feed", "roster", raid.group)) or {}
+    local dm, dr, dt, dh = 0, 0, 0, 0
+    for _, m in ipairs(members) do
+      local role = memberRaidRole(m)
+      if role == "DPS" then
+        local ty = K.memberDpsType(m)
+        if ty == "melee" then dm = dm + 1 elseif ty == "ranged" then dr = dr + 1 end
+      elseif role == "TANK" then dt = dt + 1
+      elseif role == "HEALER" then dh = dh + 1 end
+    end
+    if dm + dr > 0 then melee, ranged = dm, dr
+    elseif dps > 0 then return { { "TANK", tank }, { "HEALER", healer }, { "DPS", dps } } end
+    if tank + healer + dps == 0 then tank, healer = dt, dh end
+  end
+  return { { "TANK", tank }, { "HEALER", healer }, { "MELEE", melee }, { "RANGED", ranged } }
+end
 local INSTANCE_ICON = {
   ["Molten Core"] = "Interface\\Icons\\Spell_Fire_Incinerate", ["Blackwing Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_Black",
   ["Upper Blackrock Spire"] = "Interface\\Icons\\INV_Misc_Idol_03", ["Onyxia's Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
@@ -629,6 +674,31 @@ function K.setButtonEnabled(b, on)
   o.w = o.w or b:GetWidth()
   K.styleButton(b, b.label:GetText(), o)
 end
+-- The close X of the window and of every dialog: two crossed bars of the same texture, rotated +-45 degrees about the
+-- button's centre, so the X is exactly centred in its box whatever the font does. (A lowercase x glyph sits low in its
+-- line, so a label never centred.) Without Texture:SetRotation the label's "x" is the fallback.
+local CLOSE_BAR_LEN, CLOSE_BAR_THICK = 13, 2
+function K.closeX(b)
+  b.isClose = true
+  if not (b.CreateTexture and b.hl and b.hl.SetRotation) then
+    K.styleText(b.label, 14, false, "white")
+    return b
+  end
+  b.label:Hide()
+  if not b.xBars then
+    b.xBars = {}
+    for i = 1, 2 do
+      local bar = K.tex(b, "ARTWORK", 3)
+      K.color(bar, "white", 1)
+      bar:SetSize(CLOSE_BAR_LEN, CLOSE_BAR_THICK)
+      bar:SetPoint("CENTER", b, "CENTER", 0, 0)
+      bar:SetRotation(i == 1 and math.pi / 4 or -math.pi / 4)
+      b.xBars[i] = bar
+    end
+  end
+  for _, bar in ipairs(b.xBars) do K.color(bar, b.dim and "ink3" or "white", 1) bar:Show() end
+  return b
+end
 -- o: variant, sm, w, h, onClick, disabled, right, mid, tip = function(tooltip) end.
 function Canvas:button(key, x, y, text, o)
   o = o or {}
@@ -639,16 +709,18 @@ function Canvas:button(key, x, y, text, o)
   b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -y)
   b:SetScript("OnClick", o.onClick)
   K.tip(b, o.tip)
+  if o.close then K.closeX(b) end
   b.x, b.y = x, y
   return b, w
 end
--- An invisible clickable area (rows, links, tooltips).
-function Canvas:hit(key, x, y, w, h, onClick, tip)
+-- An invisible clickable area (rows, links, tooltips). noHl: no hover tint (a dialog's click-catching veil).
+function Canvas:hit(key, x, y, w, h, onClick, tip, noHl)
   local b = self:get(key, function(f)
     local h2 = CreateFrame("Button", nil, f)
     h2.hl = K.tex(h2, "HIGHLIGHT") h2.hl:SetAllPoints(h2) K.color(h2.hl, "white", .03)
     return h2
   end)
+  if noHl then b.hl:Hide() else b.hl:Show() end
   at(b, self.frame, x, y, w, h)
   b:SetScript("OnClick", onClick)
   b:EnableMouse(onClick ~= nil or tip ~= nil)
@@ -656,6 +728,12 @@ function Canvas:hit(key, x, y, w, h, onClick, tip)
   return b
 end
 
+-- A tooltip line in a theme colour. (Passing K.col(...) inside an argument list keeps only its first value, which turned
+-- the line red and stopped it wrapping, so a long line overlapped itself.)
+function K.tipLine(tt, text, color, wrap)
+  local r, g, b = K.col(color or "ink2")
+  tt:AddLine(text, r, g, b, wrap and true or false)
+end
 -- GameTooltip on hover. fn(tooltip) fills it. The tooltip takes the owner's scale (the window's), so its text matches the
 -- window at any window scale; its own scale comes back when it hides, for whoever uses it next.
 local tipScaled
@@ -802,16 +880,23 @@ function Canvas:seg(key, x, y, items, current, o)
     for e = 1, 4 do b.edges[e]:Hide() end
     b.hl:Show()
     b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", cx, -y)
+    -- The count is a font string of the button itself, in the label's font and size, both anchored LEFT at the button's
+    -- middle: one centre line (a different font made the "0" sit low), and it draws above the button's own background
+    -- (as a font string of the canvas it hid behind the selected segment).
+    if not b.cnt then b.cnt = K.fs(b, 12, false, "ink3") b.cnt:SetDrawLayer("OVERLAY") end
     if it[2] then
-      local n = self:text(key .. i .. "n", tostring(it[2]), 0, 0, { size = 11, narrow = true, color = "ink3" })
+      b.cnt:SetText(tostring(it[2]))
+      b.cnt:SetTextColor(col("ink3"))
+      b.cnt:Show()
       b.label:ClearAllPoints()
       local lw = b.label:GetStringWidth()
-      local nw = n:GetStringWidth()
-      local start = cx + (widths[i] - lw - 5 - nw) / 2
-      b.label:SetPoint("LEFT", b, "LEFT", start - cx, 0)
-      n:ClearAllPoints()
-      n:SetPoint("LEFT", self.frame, "TOPLEFT", start + lw + 5, -(y + h / 2))
-      n:SetDrawLayer("OVERLAY")
+      local nw = b.cnt:GetStringWidth()
+      local start = (widths[i] - lw - 5 - nw) / 2
+      b.label:SetPoint("LEFT", b, "LEFT", start, 0)
+      b.cnt:ClearAllPoints()
+      b.cnt:SetPoint("LEFT", b, "LEFT", start + lw + 5, 0)
+    else
+      b.cnt:Hide()
     end
     local v = it[3]
     b:SetScript("OnClick", function() if o.onPick then o.onPick(v) end end)
@@ -1097,19 +1182,19 @@ function K.guildName()
   local ok, g = pcall(GetGuildInfo, "player")
   if ok and type(g) == "string" and g ~= "" then return g end
 end
--- A static raid (mode "static"): officers set the roster on the site, so there is no Sign up. Returns the label and
--- whether it is a chip: "On roster" (ok chip) when one of my characters is placed in a group, else the muted text
--- "Roster set by officers". Bench and pending keep their own chips (K.raidStatusCell).
-K.STATIC_OFF, K.STATIC_ON = "Roster set by officers", "On roster"
+-- A static raid (mode "static"): officers set the roster on the site, so there is no Sign up. The raid shows an "On roster"
+-- chip when one of my characters is placed in a group, and nothing at all otherwise (the old muted "Roster set by
+-- officers" line is gone, owner 2026-12-03). Bench and pending keep their own chips (K.raidStatusCell).
+K.STATIC_ON = "On roster"
 function K.isStatic(raid) return type(raid) == "table" and raid.mode == "static" end
--- Draws the static-raid label at (x, y): o.right (x is the right edge), o.mid (row height), o.short. Returns the widget, width.
+-- Draws the static-raid chip at (x, y): o.right (x is the right edge), o.mid (row height). Returns the widget and its
+-- width, or nil and 0 when there is nothing to show.
 function K.staticLabel(c, key, x, y, status, o)
   o = o or {}
   if status == "signed" then
     return c:chip(key, x, y, "ok", K.STATIC_ON, { check = true, right = o.right, mid = o.mid })
   end
-  local fs = c:text(key .. "Static", K.STATIC_OFF, x, y, { size = 12, color = "ink3", right = o.right, mid = o.mid or 22 })
-  return fs, math.ceil(fs:GetStringWidth())
+  return nil, 0
 end
 -- Status cell for a raid (Home rows, c1 table): a chip, or a Sign up button (open raids only). o.primary: crimson button.
 function K.raidStatusCell(c, key, x, y, raid, o)

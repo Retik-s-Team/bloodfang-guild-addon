@@ -224,9 +224,7 @@ local function drawSiteUrl(o, st, ow, oh)
   local x0, y0 = math.floor((ow - w) / 2), 90
   local ix, iw = x0 + 18, w - 36
   o:text("getTitle", "Get the uploader", ix, y0 + 16, { size = 16, color = "gold", w = iw - 28 })
-  local x = o:button("getClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
-    tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  K.styleText(x.label, 14, false, "white")
+  o:button("getClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, close = true, onClick = close })
   o:hline("getTL", x0, y0 + 48, w)
   local cap = o:text("getCap", "Copy this address into your browser:",
     ix, y0 + 62, { size = 12, color = "ink2", w = iw, wrap = true, spacing = 2 })
@@ -245,7 +243,7 @@ local function drawSiteUrl(o, st, ow, oh)
     ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
   y = y + math.ceil(help:GetHeight()) + 16
   o:box("getFrame", x0, y0, w, y - y0, "bg", "edge", { sub = -6 })
-  o:hit("veilHit", 0, 0, ow, oh, function() end)
+  o:hit("veilHit", 0, 0, ow, oh, function() end, nil, true)
   o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
 end
 

@@ -782,7 +782,7 @@ def t_loot(label):
     lua2, ns2 = F._loot_rt(label, ml=False)
     ns2.ui.show("loot")
     check(body(ns2, "r1E") is None or not shown(body(ns2, "r1E")), label, "raider: no edit")
-    check(head(ns2, "addRow") is None or not shown(head(ns2, "addRow")), label, "raider: no Add a row")
+    check(head(ns2, "addRow") is None or not shown(head(ns2, "addRow")), label, "raider: no Add an item")
     check("read-only" in text(body(ns2, "ml")), label, "raider: read-only line")
     ev(lua2, "function(ns) ns.ui.editLoot('%016x') end" % (0xA000 + 11), ns2)
     check(panel(ns2, "edBox") is None or not shown(panel(ns2, "edBox")), label, "raider: no edit panel")
@@ -865,7 +865,7 @@ def t_sync_page(label):
     lua, ns = F.build(label, "f1")
     check(text(body(ns, "tile1C").label) == "Not running", label, "uploader not running")
     check(text(body(ns, "tile2C").label) == "Relay: Testaxe" or text(body(ns, "tile2C").label).startswith("Relay: "), label, "relay chip", text(body(ns, "tile2C").label))
-    check(text(body(ns, "d5C").label).startswith("Stale"), label, "loot history stale")
+    check(text(body(ns, "d5C").label).startswith("Aging"), label, "loot history: unchanged for 2 days but the uploader confirmed it 3 h ago, so Aging")
     check(text(body(ns, "d1C").label) == "Fresh", label, "raids fresh")
     chips = [text(body(ns, "o%dC" % i).label) for i in (1, 2, 3) if body(ns, "o%dC" % i)]
     check("Pending" in chips and "Conflict" in chips and any(c.startswith("Relayed") for c in chips), label, "outbox states", chips)
@@ -1550,28 +1550,26 @@ def t_button_styles(label):
 
 
 def t_static_raids(label):
-    """Item 1: static raids have no Sign up anywhere; "Roster set by officers" (muted), or "On roster" when I'm placed."""
+    """Static raids have no Sign up anywhere and no "Roster set by officers" text (it only repeated what the missing button
+    says); "On roster" still shows when I'm placed."""
     # not on the roster of static raid 3: card, table and roster header show the muted label, no Sign up
     lua, ns = polish_rt(label, static=(3,), drop_me=(3,))
     F._show(lua, ns, "raids", tab="raids")
     check(not errors(ns), label, "static: UI errors", errors(ns))
-    lab = body(ns, "card3StStatic")
-    check(shown(lab) and text(lab) == "Roster set by officers" and fs_col(lab) == kcol(lua, ns, "ink3"), label, "static card label", text(lab))
+    check(not shown(body(ns, "card3StStatic")), label, "static card: no label")
+    check("Roster set by officers" not in " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values()), label, "static raids page: no 'Roster set by officers' anywhere")
     check(not shown(body(ns, "card3Sign")) and not shown(body(ns, "card3Edit")), label, "static card: no Sign up or Edit")
     check(shown(body(ns, "card3Roster")), label, "static card keeps Roster")
     check(shown(body(ns, "card2Sign")), label, "open raid keeps Sign up")
     rows = [i for i in range(1, 7) if text(body(ns, "t%dName" % i)) == "Upper Blackrock Spire"]
     i = rows[0]
-    tl = body(ns, "t%dYouStatic" % i)
-    check(shown(tl) and text(tl) == "Roster set by officers" and not shown(body(ns, "t%dYouBtn" % i)), label, "static table row label")
-    youx = rect(lua, body(ns, "t1YouBtn") if shown(body(ns, "t1YouBtn")) else body(ns, "t1You").bg)[0]
-    check(abs(rect(lua, tl)[0] - youx) < 1, label, "static label left-aligned in the You column", rect(lua, tl)[0], youx)
+    check(not shown(body(ns, "t%dYouStatic" % i)) and not shown(body(ns, "t%dYouBtn" % i)), label, "static table row: no label, no button")
     for k, t in visible_labels(ns, ns.ui.canvas.body):
         if t == "Sign up":
             check(not k.startswith("card3") and not k.startswith("t%d" % i), label, "no Sign up on the static raid", k)
     ns.ui.openRoster(3)
-    check(not shown(head(ns, "rEdit")) and text(head(ns, "rStaticStatic")) == "Roster set by officers", label, "static roster header: no Sign up")
-    check(shown(head(ns, "rBack")) and rect(lua, head(ns, "rBack"))[0] + rect(lua, head(ns, "rBack"))[2] <= rect(lua, head(ns, "rStaticStatic"))[0], label, "Back left of the label")
+    check(not shown(head(ns, "rEdit")) and not shown(head(ns, "rStaticStatic")), label, "static roster header: no Sign up, no label")
+    check(shown(head(ns, "rBack")), label, "Back to raids still there")
     # placed on the static roster by an officer: On roster
     lua, ns = polish_rt(label, static=(3,), place_me={3: 2})
     F._show(lua, ns, "raids", tab="raids")
@@ -1586,8 +1584,8 @@ def t_static_raids(label):
     lua, ns = polish_rt(label, static=(1,), drop_me=(1,))
     F._show(lua, ns, "home")
     check(not errors(ns), label, "static home: UI errors", errors(ns))
-    check(text(body(ns, "tile1ChipStatic")) == "Roster set by officers" and not shown(body(ns, "tile1Btn")), label, "static home tile")
-    check(text(body(ns, "up1StStatic")) == "Roster set by officers" and not shown(body(ns, "up1StBtn")), label, "static home row")
+    check(not shown(body(ns, "tile1ChipStatic")) and not shown(body(ns, "tile1Btn")), label, "static home tile: no label, no button")
+    check(not shown(body(ns, "up1StStatic")) and not shown(body(ns, "up1StBtn")), label, "static home row: no label, no button")
     b2 = body(ns, "up2StBtn")
     check(shown(b2) and b2.variant == "pri", label, "first open raid gets the crimson Sign up", b2.variant if b2 else None)
     lua, ns = polish_rt(label, static=(1,), place_me={1: 1})
@@ -2004,40 +2002,72 @@ def tip_lines(lua):
 
 
 
+def cells(lua, ns, raid_lua):
+    """K.raidCounts of a raid table as [(role, n), ...]."""
+    r = ev(lua, "function(ns, raid) return ns.ui.K.raidCounts(raid) end", ns, raid_lua)
+    return [(c[1], c[2]) for c in r.values()]
+
+
 def t_role_counts(label):
-    """Raid cards and the roster counts line read tank/healer/dps generically. DPS is counts.DPS when present, else MELEE+RANGED. Static raids still show the feed's role counts."""
+    """Raid cards and the roster header show tank, healer, melee and ranged counts (four icons with a number each); a
+    feed that carries MELEE and RANGED is shown as is, one that carries zeros is derived from the roster."""
     lua, ns = F.build(label, "c1")
     # fixture Raid 1 counts are TANK 4, HEALER 8, MELEE 9, RANGED 10
-    check(body(ns, "card1RoleMELEE") is None or not shown(body(ns, "card1RoleMELEE")), label, "card has no MELEE cell")
-    check(shown(body(ns, "card1RoleDPS")), label, "card has a DPS cell")
-    check(text(body(ns, "card1RoleDPS")) == "19", label, "DPS falls back to MELEE+RANGED", text(body(ns, "card1RoleDPS")))
-    check(text(body(ns, "card1RoleTANK")) == "4", label, "TANK from counts")
-    check(text(body(ns, "card1RoleHEALER")) == "8", label, "HEALER from counts")
-    # an explicit DPS key wins over the sum; a static raid still shows those roles
+    check(not shown(body(ns, "card1RoleDPS")), label, "no combined DPS cell")
+    got = [(r, text(body(ns, "card1Role" + r))) for r in ("TANK", "HEALER", "MELEE", "RANGED")]
+    check(got == [("TANK", "4"), ("HEALER", "8"), ("MELEE", "9"), ("RANGED", "10")], label, "four cells from the feed counts", got)
+    xs = [rect(lua, body(ns, "card1Role%sI" % r).img)[0] for r in ("TANK", "HEALER", "MELEE", "RANGED")]
+    check(xs == sorted(xs) and len(set(xs)) == 4, label, "tank, healer, melee, ranged left to right", xs)
+    for r in ("TANK", "HEALER", "MELEE", "RANGED"):
+        check(shown(body(ns, "card1Role%sI" % r).img), label, "icon for " + r)
+        check(rect(lua, body(ns, "card1Role%sI" % r).img)[0] < rect(lua, body(ns, "card1Role" + r))[0], label, "icon left of its count: " + r)
+    # 0 feed counts: derived from the roster, melee and ranged apart (Hunter always ranged, a Druid by spec or pick)
     lua2, ns2 = F.build(label, "c1")
     ev(lua2, """function(ns)
-      local r = ns.ui.K.upcoming(1)[1].raid
-      r.mode = "static"
-      r.counts.DPS = 9
-      r.counts.TANK, r.counts.HEALER = 2, 3
-      r.counts.MELEE, r.counts.RANGED = 100, 100
+      ns.feed.roster = function() return {
+        { class = "WARRIOR", spec = "Protection", role = "TANK" }, { class = "PRIEST", spec = "Holy" },
+        { class = "ROGUE", spec = "Combat" }, { class = "ROGUE", spec = "Combat" }, { class = "WARRIOR", spec = "Fury" },
+        { class = "MAGE", spec = "Fire" }, { class = "HUNTER", spec = "Beast Mastery" },
+        { class = "DRUID", spec = "Feral", role = "DPS", dpsType = "melee" }, { class = "SHAMAN", spec = "Elemental", role = "DPS", dpsType = "ranged" },
+      } end
     end""", ns2)
+    zero = lua2.table_from({"group": 1, "counts": lua2.table_from({"TANK": 0, "HEALER": 0, "DPS": 0, "MELEE": 0, "RANGED": 0})})
+    check(cells(lua2, ns2, zero) == [("TANK", 1), ("HEALER", 1), ("MELEE", 4), ("RANGED", 3)], label, "zero counts derived from the roster, melee and ranged apart", cells(lua2, ns2, zero))
+    # counts without any MELEE/RANGED key (the site before PR 125) behave the same
+    old = lua2.table_from({"group": 1, "counts": lua2.table_from({"TANK": 0, "HEALER": 0})})
+    check(cells(lua2, ns2, old) == [("TANK", 1), ("HEALER", 1), ("MELEE", 4), ("RANGED", 3)], label, "no MELEE/RANGED keys: derived", cells(lua2, ns2, old))
+    # feed MELEE/RANGED present: used as sent, whatever the roster says
+    sent = lua2.table_from({"group": 1, "counts": lua2.table_from({"TANK": 2, "HEALER": 3, "MELEE": 5, "RANGED": 6})})
+    check(cells(lua2, ns2, sent) == [("TANK", 2), ("HEALER", 3), ("MELEE", 5), ("RANGED", 6)], label, "feed MELEE/RANGED win", cells(lua2, ns2, sent))
+    # nobody on the roster but the feed has a DPS number: one DPS cell
+    ev(lua2, "function(ns) ns.feed.roster = function() return {} end end", ns2)
+    dps = lua2.table_from({"group": 1, "counts": lua2.table_from({"TANK": 2, "HEALER": 3, "DPS": 12})})
+    check(cells(lua2, ns2, dps) == [("TANK", 2), ("HEALER", 3), ("DPS", 12)], label, "DPS only when the split can't be known", cells(lua2, ns2, dps))
+    # nothing at all: four zeros
+    nothing = lua2.table_from({"group": 1, "counts": lua2.table_from({})})
+    check(cells(lua2, ns2, nothing) == [("TANK", 0), ("HEALER", 0), ("MELEE", 0), ("RANGED", 0)], label, "nothing known: four zeros", cells(lua2, ns2, nothing))
+    # the card shows it
+    ev(lua2, "function(ns) ns.feed.roster = nil; local r = ns.ui.K.upcoming(1)[1].raid r.counts = { TANK = 0, HEALER = 0, DPS = 5 } end", ns2)
     ns2.ui.redraw()
-    check(text(body(ns2, "card1RoleDPS")) == "9", label, "explicit DPS wins, including on a static raid", text(body(ns2, "card1RoleDPS")))
-    check(text(body(ns2, "card1RoleTANK")) == "2" and text(body(ns2, "card1RoleHEALER")) == "3", label, "static raid still shows tank/healer")
-    # DPS present and 0 means 0: no fall back to MELEE+RANGED, even when those aren't 0
-    ev(lua2, "function(ns) local r = ns.ui.K.upcoming(1)[1].raid r.counts.DPS = 0 r.counts.MELEE, r.counts.RANGED = 5, 4 end", ns2)
-    ns2.ui.redraw()
-    check(text(body(ns2, "card1RoleDPS")) == "0", label, "DPS 0 shows 0, not MELEE+RANGED", text(body(ns2, "card1RoleDPS")))
-    # DPS absent: MELEE+RANGED (lower-case keys too)
+    check([text(body(ns2, "card1Role" + r)) for r in ("TANK", "HEALER", "DPS")] == ["0", "0", "5"], label, "card with a DPS number and no roster: one DPS cell", [text(body(ns2, "card1Role" + r)) for r in ("TANK", "HEALER", "DPS")])
     rc = "function(ns, t) return ns.ui.K.roleCount(t, 'DPS') end"
     check(ev(lua2, rc, ns2, lua2.table_from({"MELEE": 2, "RANGED": 3})) == 5, label, "no DPS key: MELEE+RANGED")
     check(ev(lua2, rc, ns2, lua2.table_from({"DPS": 0, "MELEE": 2, "RANGED": 3})) == 0, label, "DPS 0 key: 0")
 
 
+def t_role_counts_roster_header(label):
+    """The roster page's counts line names tanks, healers, melee and ranged."""
+    lua, ns = F.build(label, "c3")
+    ev(lua, "function(ns) ns.feed.roster = function() return { { class = 'WARRIOR', role = 'TANK' }, { class = 'PRIEST', spec = 'Holy' }, { class = 'ROGUE', spec = 'Combat' }, { class = 'HUNTER', spec = 'Marksmanship' }, { class = 'MAGE', spec = 'Fire' } } end end", ns)
+    ns.ui.redraw()
+    txt = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values()) + " " + " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.head).values())
+    for word in ("tank", "healer", "melee", "ranged"):
+        check(word in txt.lower(), label, "roster header names " + word, txt[:200])
+
+
 def t_role_counts_golden(label):
-    """The site's golden feed sample (contract/golden/feed): its raid counts carry DPS 0 with MELEE and RANGED 0; the card
-    shows DPS 0 from the DPS key."""
+    """The site's golden feed sample (contract/golden/feed): its raid counts carry DPS 0 with MELEE and RANGED 0 (the site
+    before PR 125); the card derives melee and ranged from the roster and shows zeros when it has nobody."""
     feed = open(os.path.join(HERE, "..", "contract", "golden", "feed", "feed.v1.lua"), encoding="utf-8").read()
     lua, ns = harness.new(label, guid="Player-1234-0ABCDEF1", t0=1764547200 + 600, feed_lua=feed, strict=True)
     harness.login(lua)
@@ -2046,8 +2076,9 @@ def t_role_counts_golden(label):
       return { c.DPS, c.MELEE, c.RANGED, c.TANK, c.HEALER, ns.ui.K.roleCount(c, 'DPS'), ns.ui.K.roleCount(c, 'TANK'), ns.ui.K.roleCount(c, 'HEALER') } end""", ns)
     check(list(got.values()) == [0, 0, 0, 1, 1, 0, 1, 1], label, "golden counts: DPS 0 read from the DPS key", list(got.values()))
     ns.ui.show("raids", lua.table_from({"tab": "raids"}))
-    check(text(body(ns, "card1RoleDPS")) == "0" and text(body(ns, "card1RoleTANK")) == "1" and text(body(ns, "card1RoleHEALER")) == "1",
-          label, "golden raid card counts", text(body(ns, "card1RoleTANK")), text(body(ns, "card1RoleHEALER")), text(body(ns, "card1RoleDPS")))
+    cs = [(r, text(body(ns, "card1Role" + r))) for r in ("TANK", "HEALER", "MELEE", "RANGED")]
+    check(cs[0] == ("TANK", "1") and cs[1] == ("HEALER", "1") and shown(body(ns, "card1RoleMELEE")) and shown(body(ns, "card1RoleRANGED")),
+          label, "golden raid card shows tank, healer, melee, ranged", cs)
     check(not errors(ns), label, "golden feed errors", errors(ns))
 
 
@@ -2379,13 +2410,83 @@ def t_characters_link_actions(label):
     F._show(lua, ns, "chars", tab="list")
     i = [i for i in range(1, 6) if text(body(ns, "r%dName" % i)) == "Testchar"][0]
     check(text(body(ns, "r%dState" % i).label) != "Link pending" or not shown(body(ns, "r%dAct" % i)), label, "pending: no row action")
-    # the Link tab, already linked: a quiet Relink control that opens the paste step
+    # the Link tab, already linked: a real Relink button; it opens a dialog over the linked view, Cancel comes back
     lua, ns = F.build(label, "b4")
     rl = body(ns, "relink")
-    check(shown(rl) and rl.styleOpts.variant == "plain" and text(rl.label).startswith("Relink"), label, "Link tab: quiet Relink", text(rl.label) if rl else None)
+    check(shown(rl) and rl.styleOpts.variant not in ("plain", "ghost", "link") and text(rl.label) == "Relink this character", label, "Link tab: real Relink button, no dots", text(rl.label) if rl else None)
     check(fs_col(rl.label) != kcol(lua, ns, "ink3"), label, "Link tab Relink readable", fs_col(rl.label))
+    open_r, goto_r = rect(lua, body(ns, "openSite")), rect(lua, body(ns, "goRaids"))
+    rr = rect(lua, rl)
+    check(abs(open_r[1] - rr[1]) < 1 and abs(goto_r[1] - rr[1]) < 1 and rr[0] > goto_r[0] + goto_r[2], label, "Relink on the same row as the other actions", open_r, goto_r, rr)
     click(rl)
-    check(ns.ui.pst.chars.view == "paste" and shown(body(ns, "code")), label, "Relink opens the paste step", ns.ui.pst.chars.view)
+    check(ns.ui.pst.chars.view == "done" and ns.ui.pst.chars.relink, label, "Relink keeps the linked view behind a dialog", ns.ui.pst.chars.view)
+    panel = ns.ui.relinkInner
+    check(panel is not None and shown(panel) and shown(over(ns, "rlTitle")) and "Relink" in text(over(ns, "rlTitle")), label, "relink dialog open")
+    check(shown(panel.c.w["code"]), label, "dialog holds the code step")
+    check(shown(over(ns, "rlCancel")) and text(over(ns, "rlCancel").label) == "Cancel", label, "dialog has Cancel")
+    check(shown(over(ns, "rlClose")), label, "dialog has the X")
+    check(not errors(ns), label, "relink dialog errors", errors(ns))
+    click(over(ns, "rlCancel"))
+    check(not ns.ui.pst.chars.relink and shown(body(ns, "relink")) and not shown(panel), label, "Cancel returns to the linked view")
+    click(body(ns, "relink"))
+    click(over(ns, "rlClose"))
+    check(not ns.ui.pst.chars.relink and shown(body(ns, "relink")), label, "X closes the dialog too")
+    click(body(ns, "relink"))
+    # Linked row: the site feed's link date, else the date this PC made it, else no row
+    lua, ns = F.build(label, "b4")
+    lab = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Linked" in lab and not any(text(body(ns, "fact%dL" % k)) == "Linked" and text(body(ns, "fact%d" % k)) == "-" for k in (1, 2, 3, 4) if body(ns, "fact%d" % k)), label, "no 'Linked -' row")
+    ev(lua, "function(ns) local d = ns.db() for g, c in pairs(d.chars) do c.linkedAt = nil end ns.feed.get('me').links = {} end", ns)
+    ns.ui.redraw()
+    rows = [text(body(ns, "fact%dL" % k)) for k in (1, 2, 3, 4) if body(ns, "fact%dL" % k) and shown(body(ns, "fact%dL" % k))]
+    check("Linked" not in rows, label, "no date known: the Linked row is hidden", rows)
+    # the Open on the site and Relink tooltips use the theme's grey and wrap (they were a red unwrapped line)
+    g = lua.globals()
+    for key in ("relink", "openSite"):
+        g.E2E_ENTER(body(ns, key))
+        tip = g.GameTooltip
+        last = tip.GetLine(tip, tip.NumLines(tip))
+        check(tip.IsVisible(tip) and fs_col(last) == kcol(lua, ns, "ink2") and last._wrapWanted, label, "tooltip line is grey and wraps: " + key, fs_col(last))
+        g.E2E_LEAVE(body(ns, key))
+
+
+def t_close_buttons(label):
+    """Every close X is drawn centred in its button, and the dialog X has no tooltip and no dimming: hovering it highlights
+    the button only."""
+    lua, ns = F.build(label, "b4")
+    g = lua.globals()
+
+    def centred(b, what):
+        bars = b.xBars
+        br = rect(lua, b)
+        bc = (br[0] + br[2] / 2, br[1] + br[3] / 2)
+        ok = bars is not None and all(shown(x) for x in bars.values())
+        check(ok, label, what + ": X bars drawn", bars)
+        if ok:
+            for x in bars.values():
+                r = rect(lua, x)
+                check(abs(r[0] + r[2] / 2 - bc[0]) < .6 and abs(r[1] + r[3] / 2 - bc[1]) < .6, label, what + ": bar centred in the button", r, br)
+            check(not shown(b.label) or text(b.label) == "", label, what + ": no stray glyph", text(b.label))
+    # the site's Link page dialog (Open on the site)
+    click(body(ns, "openSite"))
+    x = over(ns, "urlClose")
+    centred(x, "link dialog X")
+    g.E2E_ENTER(x)
+    check(not g.GameTooltip.IsVisible(g.GameTooltip), label, "link dialog X: no tooltip")
+    veil = over(ns, "veilHit")
+    check(not shown(veil.hl), label, "dialog veil never tints on hover", shown(veil.hl))
+    g.E2E_LEAVE(x)
+    click(x)
+    # the relink dialog
+    click(body(ns, "relink"))
+    centred(over(ns, "rlClose"), "relink dialog X")
+    click(over(ns, "rlCancel"))
+    # the sign-up dialog and the Add an item dialog
+    lua, ns = F.build(label, "c2")
+    centred(over(ns, "pnClose"), "sign-up dialog X")
+    lua, ns = F.build(label, "d1")
+    click(head(ns, "addRow"))
+    centred(panel(ns, "edClose"), "Add an item dialog X")
 
 
 def t_site_data_time(label):
@@ -2419,9 +2520,120 @@ def t_contrast_tokens(label):
     check(ratios["btnEdge"] > ratios["ink3"], label, "enabled button edge brighter than muted text", ratios)
 
 
+def t_loot_model(label):
+    """Loot recording is automatic: no Start button, a status that says so, no manual Stop. "Add an item" (not "Add a row"),
+    the count in each filter pill shares its word's centre line, and the threshold shows only where it means something."""
+    lua, ns = F.build(label, "d1")
+    g = lua.globals()
+    check(body(ns, "start") is None or not shown(body(ns, "start")), label, "no Start recording button while recording")
+    check(text(head(ns, "addRow").label) == "Add an item", label, "button reads Add an item", text(head(ns, "addRow").label))
+    g.E2E_ENTER(body(ns, "recTip"))
+    lines = " ".join(tip_lines(lua))
+    check("automatic" in lines and "nothing to start or stop" in lines.lower(), label, "status tooltip says it is automatic", lines)
+    g.E2E_LEAVE(body(ns, "recTip"))
+    for i in (1, 2, 3):
+        lab, n = rect(lua, body(ns, "filter%d" % i).label), rect(lua, body(ns, "filter%d" % i).cnt)
+        check(abs((lab[1] + lab[3] / 2) - (n[1] + n[3] / 2)) < 1, label, "pill %d: count centred on the word's line" % i, lab, n)
+    click(head(ns, "addRow"))
+    check(text(panel(ns, "edItem")) == "Add an item", label, "dialog title Add an item", text(panel(ns, "edItem")))
+    click(panel(ns, "edClose"))
+    # nothing recorded: the banner explains, no Start; an empty list says so; the threshold needs a group
+    ev(lua, "function(ns) local d = ns.db() d.loot.sessions = {} d.loot.current = nil end", ns)
+    ns.ui.redraw()
+    ban = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Not recording yet" in ban and "automatically" in ban and (body(ns, "start") is None or not shown(body(ns, "start"))), label, "no list: explains, no Start", ban[:200])
+    ev(lua, "function(ns) ns.loot.isML = function() return false end ns.loot.start(true).ml = nil GetNumGroupMembers = function() return 0 end GetLootThreshold = function() return 2 end end", ns)
+    ns.ui.redraw()
+    check(shown(body(ns, "empty")) and text(body(ns, "empty")).startswith("No items recorded yet"), label, "empty list says so", text(body(ns, "empty")))
+    check("threshold" not in text(body(ns, "ml")).lower(), label, "alone: no stray threshold line", text(body(ns, "ml")))
+    ev(lua, "function(ns) GetNumGroupMembers = function() return 5 end end", ns)
+    ns.ui.redraw()
+    check("Loot threshold: Uncommon" in text(body(ns, "ml")), label, "in a group: labelled threshold", text(body(ns, "ml")))
+
+
+def t_review_no_raid(label):
+    """Review with no raid on the site for the night: a plain "No raid is scheduled on the site for tonight." (not a link
+    error), the reason when the raid list hasn't loaded, a lazy re-match once a raid exists, and the window keeps its size
+    and sidebar on the Review tab."""
+    lua, ns = F.build(label, "d3")
+    ev(lua, "function(ns) local s = ns.loot.current() s.group, s.event = nil, nil ns.feed.get('raids').raids = {} end", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    texts_ = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("No raid is scheduled on the site for" in texts_ and "matches this night" not in texts_, label, "plain no-raid message", texts_[:240])
+    mr = foot(ns, "markReady")
+    check(not mr.IsEnabled(mr), label, "can't send without a raid night")
+    sizes = ev(lua, "function(ns) local w = ns.ui.win return { w:GetWidth(), w:GetHeight(), ns.ui.canvas.side.frame:IsVisible() and 1 or 0, ns.ui.canvas.head.frame:IsVisible() and 1 or 0 } end", ns)
+    check(list(sizes.values()) == [940, 640, 1, 1], label, "Review keeps 940x640 with sidebar and header", list(sizes.values()))
+    check(shown(side(ns, "nav1")) and shown(side(ns, "nav4")), label, "sidebar entries shown on Review")
+    # the raid list not loaded at all: say that instead
+    ev(lua, "function(ns) ns.feed.sections().raids = nil end", ns)
+    ns.ui.redraw()
+    texts2 = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("raid list hasn't reached the addon yet" in texts2, label, "no raid list: says so", texts2[:240])
+    # a raid night turns up around the session: the session matches it on the next look
+    lua2, ns2 = F.build(label, "d3")
+    got = ev(lua2, """function(ns) local s = ns.loot.current() s.group, s.event = nil, nil
+      local r, e = ns.feed.raidAt(s.startedAt)
+      return { ns.loot.matchRaid(s) and 1 or 0, s.group and 1 or 0 } end""", ns2)
+    check(list(got.values()) == [1, 1], label, "lazy re-match picks the raid up", list(got.values()))
+
+
+def t_page_error_keeps_window(label):
+    """A page that fails to draw leaves the sidebar, header and footer in place and says so in the pane."""
+    lua, ns = F.build(label, "d3")
+    ev(lua, "function(ns) ns.ui.pages.loot.render = function() error('boom') end end", ns)
+    ns.ui.redraw()
+    check(shown(side(ns, "nav1")) and shown(body(ns, "renderErr")), label, "sidebar stays, pane explains", errors(ns))
+    check(any("render loot" in e for e in errors(ns)), label, "error kept for the authors")
+    sizes = ev(lua, "function(ns) local w = ns.ui.win return { w:GetWidth(), w:GetHeight() } end", ns)
+    check(list(sizes.values()) == [940, 640], label, "size unchanged", list(sizes.values()))
+
+
+def t_sync_freshness(label):
+    """The feed's "as of" time is the uploader's last confirmation for sections its Feed.lua carried (a quiet section keeps
+    an old own time), and its own time otherwise; the Status table keeps its chips in one column and says what to do; the
+    Log table shows name and time, details behind a toggle."""
+    lua, ns = F.build(label, "f1")
+    # f1: Feed.lua fetched 3 h before now, loot changed 2 days ago, relayed sections as old as their time
+    r = ev(lua, """function(ns) local out = {}
+      for _, n in ipairs({ 'raids', 'loot' }) do local s = ns.feed.section(n) out[#out + 1] = (ns.feed.asOf(n) or 0) - s.t end
+      return out end""", ns)
+    asof = list(r.values())
+    check(all(d >= 0 for d in asof), label, "as-of is never older than the section's own time", asof)
+    # chips: one column, whatever their text
+    xs = [rect(lua, body(ns, "d%dC" % i).bg)[0] for i in range(1, 6)]
+    check(max(xs) - min(xs) < .6, label, "status chips start at one x", xs)
+    ts = [rect(lua, body(ns, "d%dT" % i))[0] for i in range(1, 6)]
+    check(max(ts) - min(ts) < .6 and ts[0] < xs[0], label, "times in their own column, left of the chips", ts)
+    adv = body(ns, "dAdvice")
+    check(adv is not None and shown(adv) and text(adv), label, "advice line under the table", text(adv))
+    check("Sync now" in text(adv) or "uploader" in text(adv), label, "advice says what to do", text(adv))
+    # Log tab: no version or source columns by default
+    F._show(lua, ns, "sync", tab="log")
+    check(not any(body(ns, "l%dR" % i) is not None and shown(body(ns, "l%dR" % i)) for i in range(1, 8)), label, "no version column by default")
+    check(not any(body(ns, "l%dF" % i) is not None and shown(body(ns, "l%dF" % i)) for i in range(1, 8)), label, "no source column by default")
+    allt = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Feed.lua" not in allt and "rev " not in allt, label, "no Feed.lua or rev text", allt[:200])
+    check(shown(body(ns, "l1")) and shown(body(ns, "l1T")), label, "name and last updated time")
+    click(body(ns, "logDetails"))
+    check(shown(body(ns, "l1R")) and shown(body(ns, "l1F")), label, "details toggle adds version and source")
+    check(text(body(ns, "logDetails").label) == "Hide details", label, "toggle label flips")
+    click(body(ns, "logDetails"))
+    check(not shown(body(ns, "l1R")), label, "toggle hides them again")
+    # "as of": a section 20 h old that the uploader confirmed 10 min ago is fresh; the same data confirmed 20 h ago is not
+    for fetched_ago, want in ((600, "fresh"), (20 * 3600, "aging")):
+        secs = F.feed(F.T0 - 20 * 3600, F.T0 - fetched_ago)
+        lua3, ns3 = F._runtime(label, feed_secs=secs, fetched=F.T0 - fetched_ago)
+        got = ev(lua3, "function(ns) return { (ns.feed.freshness('raids')), ns.feed.lastUpdate() } end", ns3)
+        check(list(got.values())[0] == want and list(got.values())[1] == F.T0 - fetched_ago, label, "as-of for a file section, fetched %d s ago" % fetched_ago, list(got.values()))
+    ev(lua3, "function(ns) ns.feed.file = nil end", ns3)
+    own = ev(lua3, "function(ns) return ns.feed.asOf('raids') - ns.feed.section('raids').t end", ns3)
+    check(own >= 0, label, "no file: the section's own time at least")
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_role_counts, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,

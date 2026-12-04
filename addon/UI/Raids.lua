@@ -39,9 +39,9 @@ function page.right(c, x, y, st)
     local label = (status == "signed" or status == "pending") and "Edit my signup" or "Sign up"
     local w
     if K.isStatic(r) and status ~= "pending" and status ~= "bench" then
-      -- officers set a static roster: no Sign up (nor Edit), the muted label or On roster instead
+      -- officers set a static roster: no Sign up (nor Edit); an On roster chip when you are placed, else nothing
       local _, lw = K.staticLabel(c, "rStatic", x, y, status, { right = true, mid = 26 })
-      w = lw
+      w = lw or 0
     elseif K.isStatic(r) and status == "bench" then
       local _, cw = c:chip("rBench", x, y, "mute", "On Bench", { right = true, mid = 26 })
       w = cw
@@ -49,14 +49,14 @@ function page.right(c, x, y, st)
       _, w = c:button("rEdit", x, y, label, { variant = "pri", sm = true, right = true, mid = 26,
         disabled = not K.canSignUp(), onClick = function() UI.openSignup(st.group) end })
     end
-    c:button("rBack", x - w - 8, y, "Back to raids", { variant = "ghost", sm = true, right = true, mid = 26,
+    c:button("rBack", x - w - (w > 0 and 8 or 0), y, "Back to raids", { variant = "ghost", sm = true, right = true, mid = 26,
       onClick = function() st.view, st.tab, st.group = nil, "raids", nil UI.redraw() end })
     return
   end
   local f = api("feed", "freshness", "raids") or "none"
   local s = api("feed", "section", "raids")
   local t = FRESH[f]
-  if t then c:chip("fresh", x, y, t[1], t[2] .. (s and s.t and (" · " .. K.when(s.t)) or ""), { check = t[3], right = true, mid = 26 }) end
+  if t then c:chip("fresh", x, y, t[1], t[2] .. (api("feed", "asOf", "raids") and (" · " .. K.when(api("feed", "asOf", "raids"))) or ""), { check = t[3], right = true, mid = 26 }) end
 end
 function page.badge()
   if not K.canSignUp() then return nil end
@@ -67,14 +67,17 @@ end
 function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
 
 -- ---------------------------------------------------------------- c1: cards and table
-local function roleCounts(c, key, xr, y, counts)
+local COUNT_TIP = { TANK = "Tanks", HEALER = "Healers", MELEE = "Melee DPS", RANGED = "Ranged DPS", DPS = "DPS" }
+local function roleCounts(c, key, xr, y, raid)
   local x = xr
-  local roles = K.COUNT_ROLES
-  for i = #roles, 1, -1 do
-    local role = roles[i]
-    local fs = c:text(key .. role, tostring(K.roleCount(counts, role)), x, y, { size = 12, narrow = true, color = "ink3", right = true })
+  local cells = K.raidCounts(raid)
+  for i = #cells, 1, -1 do
+    local role, n = cells[i][1], cells[i][2]
+    local fs = c:text(key .. role, tostring(n), x, y, { size = 12, narrow = true, color = "ink3", right = true })
     x = x - math.ceil(fs:GetStringWidth()) - 3
     c:roleIcon(key .. role .. "I", x - 13, y, 13, role)
+    local tip = COUNT_TIP[role]
+    c:hit(key .. role .. "Tip", x - 13, y - 1, 13 + 3 + math.ceil(fs:GetStringWidth()), 16, nil, function(tt) tt:SetText(tip .. ": " .. n, 1, 1, 1) end, true)
     x = x - 13 - 5
   end
   return x
@@ -109,7 +112,7 @@ local function card(c, key, x, y, w, u, h)
   local total = r.counts and r.counts.total or 0
   local n = c:text(key .. "Count", tostring(total), x + 12, cy, { size = 12, color = "ink" })
   c:text(key .. "CountL", r.mode == "static" and "on roster" or "signed up", x + 12 + math.ceil(n:GetStringWidth()) + 4, cy, { size = 12, color = "ink3" })
-  roleCounts(c, key .. "Role", x + w - 12, cy, r.counts)
+  roleCounts(c, key .. "Role", x + w - 12, cy, r)
   local by = cy + 26
   if h then
     c:box(key, x, y, w, h, "171211", "edge2")
@@ -351,12 +354,12 @@ local function drawRoster(c, st, bw, bh)
   end
   -- counts line
   local ly = y + math.max(boardH, poolH) + 10
-  local counts = r.counts or {}
   local x = 0
-  local words = { TANK = { "tank", "tanks" }, HEALER = { "healer", "healers" }, DPS = { "dps", "dps" } }
-  for _, role in ipairs(K.COUNT_ROLES) do
+  local words = { TANK = { "tank", "tanks" }, HEALER = { "healer", "healers" }, MELEE = { "melee", "melee" }, RANGED = { "ranged", "ranged" },
+    DPS = { "dps", "dps" } }
+  for _, cell in ipairs(K.raidCounts(r)) do
+    local role, n = cell[1], cell[2]
     c:roleIcon("cnt" .. role .. "I", x, ly, 13, role)
-    local n = K.roleCount(counts, role)
     local fs = c:text("cnt" .. role, n .. " " .. (n == 1 and words[role][1] or words[role][2]), x + 17, ly, { size = 12, color = "ink3" })
     x = x + 17 + math.ceil(fs:GetStringWidth()) + 14
   end
@@ -451,9 +454,7 @@ local function drawPanel(o, st, ow, oh)
   -- title, close X
   o:icon(key .. "Icon", x0 + 18, y0 + 14, 28, K.instanceIcon(r.instance))
   o:text(key .. "Title", (p.edit and "Edit signup: " or "Sign up: ") .. (r.instance or r.name or "?"), x0 + 56, y0 + 13, { size = 16, color = "gold", w = w - 56 - 18 - 28 })
-  local x = o:button("pnClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, onClick = close,
-    tip = function(tt) tt:SetText("Close (Esc)", 1, 1, 1) end })
-  K.styleText(x.label, 14, false, "white")
+  o:button("pnClose", x0 + w - 8, y0 + 8, "x", { variant = "ghost", w = 24, h = 24, right = true, close = true, onClick = close })
   local s, e = api("feed", "nextOccurrence", r)
   local sub = { r.name or "" }
   if s then sub[#sub + 1] = K.day(s) sub[#sub + 1] = K.range(s, e) end
@@ -590,7 +591,7 @@ local function drawPanel(o, st, ow, oh)
   local h = fy + 26 + 8 - y0
   o:box(key .. "Box", x0, y0, w, h, "bg", "edge", { sub = -6 })
   -- swallow clicks on the veil
-  o:hit("veilHit", 0, 0, ow, oh, function() end)
+  o:hit("veilHit", 0, 0, ow, oh, function() end, nil, true)
   o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
 end
 

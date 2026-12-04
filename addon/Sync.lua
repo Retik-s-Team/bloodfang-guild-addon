@@ -19,6 +19,7 @@ local loginAt
 feed.onChange = {}
 feed.newerAnnounced = false
 feed.file = nil       -- { fetched, kid } of Feed.lua, when it was there at login
+local confirmed = {}  -- name -> true: the Feed.lua read at login carried this section (current as of its `fetched`)
 
 local function db() return ns.db() end
 local function now() return GetServerTime() end
@@ -141,6 +142,7 @@ function feed.load()
   d.feedCache = d.feedCache or { guild = {}, chars = {} }
   d.verified = d.verified or {}
   sections, parsed, queue, pumping = {}, {}, {}, false
+  confirmed = {}
   if feed.available() then
     for name, s in pairs(d.feedCache.guild) do sections[name] = s end
     for name, s in pairs(d.feedCache.chars[guid()] or {}) do sections[name] = s end
@@ -150,7 +152,12 @@ function feed.load()
   if type(F) == "table" and F.feed == 1 and type(F.sections) == "table" then
     feed.file = { fetched = tonumber(F.fetched), kid = F.kid }
     if feed.available() and F.kid == feed.kid() then
-      for _, s in ipairs(F.sections) do feed.offer(s, "file") end
+      for _, s in ipairs(F.sections) do
+        local r = feed.offer(s, "file")
+        local have = type(s) == "table" and sections[s.name]
+        -- Carried by the file and not older than what is held: the uploader confirmed it current when it fetched.
+        if (r == "queued" or r == "used" or (r == "older" and have and have.t == s.t)) and type(s.name) == "string" then confirmed[s.name] = true end
+      end
     end
   end
   changed()
@@ -177,16 +184,31 @@ function feed.uploaderHere()
 end
 function feed.isOfficer() return sections.officer ~= nil end
 
--- Newest section time (the "Synced" line).
+-- When a section was last known current. A section's own `t` is when the site last CHANGED it (the site only re-signs a
+-- section when its content changes, so a quiet one keeps an old `t`), while the uploader's `fetched` is when it last asked
+-- the site and was told this was still the latest. A section carried by the Feed.lua read at login is current as of
+-- `fetched`; a relayed or cached one is only as new as its own `t`.
+function feed.asOf(name)
+  local s = sections[name]
+  if not s then return nil end
+  local f = feed.fetched()
+  if f and confirmed[name] and f > s.t then return f end
+  return s.t
+end
+
+-- Newest "as of" time (the "Synced" line).
 function feed.lastUpdate()
   local t
-  for _, s in pairs(sections) do if not t or s.t > t then t = s.t end end
+  for name in pairs(sections) do
+    local a = feed.asOf(name)
+    if not t or a > t then t = a end
+  end
   return t
 end
 function feed.freshness(name)
   local s = sections[name]
   if not s then return "none" end
-  local age = now() - s.t
+  local age = now() - feed.asOf(name)
   if age > AGING then return "stale", age end
   if age > FRESH or (feed.newerAnnounced and s.scope == "guild") then return "aging", age end
   return "fresh", age

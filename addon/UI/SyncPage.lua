@@ -37,8 +37,10 @@ function UI.syncSummary()
   local wait = api("outbox", "waiting") or 0
   if wait > 0 then return { tone = "warn", bold = wait .. " waiting", rest = last and ("· data " .. K.when(last)) or "", line2 = relayLine() } end
   if not last then return { tone = "off", bold = K.feedAvailable() and "No site data yet" or "Site data needs a newer build", rest = "", line2 = relayLine() } end
-  local f = overall()
-  return { tone = FRESH_TONE[f] or "off", bold = f == "stale" and "Stale" or "Synced", rest = K.when(last), line2 = relayLine() }
+  local f, age = overall()
+  -- "Synced 2:01 PM" when current; "Synced 2:01 PM · 14 h ago" once it is old enough to need a look.
+  local rest = K.when(last) .. ((f == "aging" or f == "stale") and age and (" · " .. K.ago(age) .. " ago") or "")
+  return { tone = FRESH_TONE[f] or "off", bold = f == "stale" and "Stale" or "Synced", rest = rest, line2 = relayLine() }
 end
 function page.badge()
   local wait = api("outbox", "waiting") or 0
@@ -103,21 +105,49 @@ local function tiles(c, bw)
 end
 
 local SECTIONS = { { "raids", "Raids and nights" }, { "rosters", "Signups and rosters" }, { "me", "Your characters" },
-  { "receipts", "Receipts" }, { "loot", "Loot history, 4 weeks" } }
+  { "receipts", "Receipts" }, { "loot", "Loot history" } }
+-- Plain names for every section the feed can carry (the Log table lists them all).
+local SECTION_NAME = { raids = "Raids and nights", rosters = "Signups and rosters", me = "Your characters", receipts = "Receipts",
+  loot = "Loot history", chars = "Guild characters", officer = "Officer tools", guild = "Guild" }
+local function sectionName(n) return SECTION_NAME[n] or (tostring(n):gsub("^%l", string.upper)) end
+-- What the freshness means and what to do about it, in one or two sentences.
+local function freshAdvice()
+  local last = api("feed", "lastUpdate")
+  if not last then return nil end
+  local old = {}
+  for _, s in ipairs(SECTIONS) do
+    local f = api("feed", "freshness", s[1])
+    if f == "aging" or f == "stale" then old[#old + 1] = s[2] end
+  end
+  if #old == 0 then return "Current as of " .. K.when(last) .. ". The addon reads new site data only at login or /reload." end
+  local who = #old == 1 and (old[1] .. " is") or (#old .. " of " .. #SECTIONS .. " sections are")
+  if api("feed", "uploaderHere") then
+    return who .. " more than 2 hours old. The uploader on this PC fetches about every 15 minutes, but the game reads what it wrote only at login or /reload: press Sync now."
+  end
+  return who .. " more than 2 hours old. Nothing on this PC is bringing newer data: run the uploader here, or a guildmate's relay sends it when one is online."
+end
 local function siteData(c, x, y, w)
   y = c:sec("dataSec", x, y, w, "Site data")
   c:hline("dataTop", x, y, w)
-  -- Time ("12:59 PM") and chip ("Stale · 59 min") columns at their widest content, so the section names fit on one line.
-  local xs, ws = K.cols(w, { "fr", 48, 76 })
+  -- Name, time and status, each in its own column, all left-aligned: the status chips start at one x whatever their
+  -- width ("Fresh", "Aging · 14 h"), so the rows line up. The chip column is as wide as the longest chip.
+  local xs, ws = K.cols(w, { "fr", 52, 86 })
   for i, s in ipairs(SECTIONS) do
     local ry = y + 1 + (i - 1) * 32
-    local sec = api("feed", "section", s[1])
+    local at = api("feed", "asOf", s[1])
     local f, age = api("feed", "freshness", s[1])
     c:text("d" .. i, s[2], x + xs[1], ry, { size = 13, mid = 31, w = ws[1] })
-    c:text("d" .. i .. "T", sec and sec.t and K.when(sec.t) or "-", x + xs[2], ry, { size = 12, color = "ink3", mid = 31 })
-    freshChip(c, "d" .. i .. "C", x + xs[3] + ws[3], ry, f or "none", age, { right = true, mid = 31 })
+    c:text("d" .. i .. "T", at and K.when(at) or "-", x + xs[2], ry, { size = 12, color = "ink3", mid = 31 })
+    freshChip(c, "d" .. i .. "C", x + xs[3], ry, f or "none", age, { mid = 31 })
     c:hline("d" .. i .. "L", x, ry + 31, w)
   end
+  local ey = y + 1 + #SECTIONS * 32 + 10
+  local adv = freshAdvice()
+  if adv then
+    local t = c:text("dAdvice", adv, x + 8, ey, { size = 12, color = "ink3", w = w - 16, wrap = true, spacing = 2 })
+    ey = ey + math.ceil(t:GetStringHeight())
+  end
+  return ey
 end
 
 -- A row's name: its label, else what kind of string it is.
@@ -256,21 +286,32 @@ local function drawLog(c, st, bw, bh)
   local names = {}
   for n in pairs(secs) do names[#names + 1] = n end
   table.sort(names)
-  y = c:sec("dataLogSec", 0, y + 16, bw, "Verified site data", K.plural(api("relay", "held") or 0, "string") .. " carried for guildmates")
+  local sy = y + 16
+  y = c:sec("dataLogSec", 0, sy, bw, "Verified site data", K.plural(api("relay", "held") or 0, "string") .. " carried for guildmates")
   c:hline("dataLogTop", 0, y, bw)
   if #names == 0 then c:text("logNone", "No verified site data yet.", 8, y + 1, { size = 12, color = "ink3", mid = 34 }) return end
-  local xs2, ws2 = K.cols(bw, { 140, 150, "fr", 110 })
+  local xs2, ws2 = K.cols(bw, st.details and { 200, 150, 150, "fr" } or { 200, "fr" })
   for i, n in ipairs(names) do
     local s = secs[n]
     local ry = y + 1 + (i - 1) * 32
     if ry + 32 > bh then break end
-    c:text("l" .. i, n, xs2[1], ry, { size = 13, mid = 31 })
-    c:text("l" .. i .. "R", "rev " .. tostring(s.rev or "?"), xs2[2], ry, { size = 12, narrow = true, color = "ink3", mid = 31 })
-    local from = tostring(s.from or "file")
-    c:text("l" .. i .. "F", from == "file" and "Feed.lua (uploader)" or from:gsub("^relay:", "relay from "), xs2[3], ry, { size = 12, color = "ink3", mid = 31, w = ws2[3] })
-    c:text("l" .. i .. "T", K.when(s.t), xs2[4] + ws2[4], ry, { size = 12, color = "ink3", right = true, mid = 31 })
+    c:text("l" .. i, sectionName(n), xs2[1], ry, { size = 13, mid = 31, w = ws2[1] })
+    c:text("l" .. i .. "T", K.when(api("feed", "asOf", n) or s.t), xs2[2], ry, { size = 12, color = "ink3", mid = 31 })
+    if st.details then
+      c:text("l" .. i .. "R", "Version " .. tostring(s.rev or "?"):sub(1, 8), xs2[3], ry, { size = 12, narrow = true, color = "ink3", mid = 31 })
+      local from = tostring(s.from or "file")
+      c:text("l" .. i .. "F", from == "file" and "Uploader's file" or ((from:gsub("^relay:", "Relay from "))), xs2[4], ry, { size = 12, color = "ink3", mid = 31, w = ws2[4] })
+    end
     c:hline("l" .. i .. "L", 0, ry + 31, bw)
   end
+  -- Version and source are for troubleshooting with an officer; the default view is the name and the time.
+  local by = y + 1 + math.min(#names, math.max(0, math.floor((bh - y - 1) / 32))) * 32 + 12
+  c:button("logDetails", 0, by, st.details and "Hide details" or "Show details", { variant = "ghost", sm = true,
+    onClick = function() st.details = not st.details UI.redraw() end,
+    tip = function(tt)
+      tt:SetText("Details", 1, 1, 1)
+      K.tipLine(tt, "Adds each section's version (a short fingerprint of its content, handy when an officer asks) and how it reached this PC.", "ink2", true)
+    end })
 end
 
 function page.onTab(st) st.scroll = 0 end

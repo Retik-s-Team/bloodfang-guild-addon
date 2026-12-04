@@ -85,6 +85,19 @@ function loot.start(manual)
   changed()
   return s
 end
+-- The raid night a session belongs to (SPEC 3.6.3 window), looked up again when the session has none yet: a session that
+-- began before the site's raid list reached the addon (a fresh login, an old Feed.lua) matches once the list is there.
+function loot.matchRaid(s)
+  if not s then return false end
+  if s.group then return true end
+  local raid, event = ns.feed.raidAt(s.startedAt or now())
+  if raid then
+    s.group, s.event = raid.group, event
+    s.instance = s.instance or raid.instance
+    return true
+  end
+  return false
+end
 function loot.stop()
   local s = loot.current()
   if s then s.recording = false end
@@ -200,8 +213,26 @@ function loot.review(s)
       if r.edited then rv.edited = rv.edited + 1 end
     end
   end
-  if not s.group then
-    table.insert(rv.checks, 1, { level = "error", code = "no-raid", text = "No raid on the site matches this night." })
+  if not loot.matchRaid(s) then
+    -- Why: the addon has no raid list from the site yet, or the list has no raid night around this session (nothing is
+    -- scheduled that night). Say which, plainly; the second is not a link error.
+    local f = ns.feed.get("raids")
+    local text, detail
+    if not f then
+      text = "The site's raid list hasn't reached the addon yet."
+      detail = "Use Sync now (it reloads the UI), then check again. A list can't be matched to a raid until it has loaded."
+    else
+      local same = date("%Y%j", s.startedAt or now()) == date("%Y%j", now())
+      text = same and "No raid is scheduled on the site for tonight." or "No raid is scheduled on the site for that night."
+      detail = "Loot is matched to a raid night on the site from 1 hour before it starts to 4 hours after it ends. You can still record and edit; sending needs a raid night."
+      local up = ns.feed.upcoming(1)[1]
+      if up then detail = detail .. (" Next on the site: %s, %s."):format(up.raid.instance or up.raid.name or "raid", date("%a %b %d, %I:%M %p", up.start)) end
+      local fr, age = ns.feed.freshness("raids")
+      if fr == "aging" or fr == "stale" then
+        detail = detail .. (" The addon's raid list is %d h old; Sync now loads a newer one if the uploader has fetched it."):format(math.floor((age or 0) / 3600))
+      end
+    end
+    table.insert(rv.checks, 1, { level = "error", code = "no-raid", text = text, detail = detail, reason = f and "none" or "nofeed" })
   end
   if not loot.canSend() then
     table.insert(rv.checks, 1, { level = "error", code = "perm", text = "Only the master looter, the raid leader or an officer can send this list." })
