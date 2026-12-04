@@ -64,10 +64,17 @@ local function drawTiles(c, bw)
   else
     t1 = { K.instanceIcon(nil), "Next raid", K.hasFeed() and "No raid nights on the site yet." or "Raids show up after your first sync." }
   end
-  -- 2: loot tracker
+  -- 2: loot tracker. The place is only the raid instance, and only while recording; a continent or zone is never shown.
   local s, n, waiting = sessionInfo()
-  local t2 = { K.TEX.bag, "Loot tracker", s and s.recording and (("%s · %s so far."):format(s.instance or s.raid or "Raid", K.plural(n, "item")))
-    or "Starts by itself at the first boss kill when you lead or master loot." }
+  local recording = s and api("loot", "isRecording", s)
+  local place = recording and api("loot", "instanceLabel", s)
+  local t2text
+  if recording then
+    t2text = (place and (place .. " · ") or "") .. (K.plural(n, "item") .. " so far.")
+  else
+    t2text = "Not recording, starts in a raid" .. (n and n > 0 and (" · " .. K.plural(n, "item") .. " in the last list.") or ".")
+  end
+  local t2 = { K.TEX.bag, "Loot tracker", t2text }
   -- 3: sync
   local last = api("feed", "lastUpdate")
   local wait = api("outbox", "waiting") or 0
@@ -98,9 +105,9 @@ local function drawTiles(c, bw)
         onClick = function() UI.openSignup(up.raid.group) end })
     end
   end
-  if s and s.recording then c:chip("tile2Chip", xs[2] + x, chipY, "red", "Recording")
+  if recording then c:chip("tile2Chip", xs[2] + x, chipY, "red", "Recording")
   elseif waiting and waiting > 0 then c:chip("tile2Chip", xs[2] + x, chipY, "warn", waiting .. " pending upload")
-  else c:chip("tile2Chip", xs[2] + x, chipY, "mute", "Idle") end
+  end
   local fr = api("feed", "freshness", "raids") or "none"
   if wait > 0 then c:chip("tile3Chip", xs[3] + x, chipY, "warn", wait .. " waiting")
   elseif not last then c:chip("tile3Chip", xs[3] + x, chipY, "mute", "No site data")

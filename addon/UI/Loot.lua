@@ -59,7 +59,7 @@ function page.badge()
 end
 function page.right(c, x, y, st)
   if st.tab ~= "raid" and st.tab ~= nil then return end
-  local s = session()
+  local s = api("loot", "current")
   if canSend() then
     local _, w = c:button("addRow", x, y, "Add an item", { sm = true, right = true, mid = 26, onClick = function() st.edit = { k = false, note = "" } st.override = nil UI.redraw() end })
     x = x - w - 8
@@ -147,11 +147,11 @@ local function mlLine(s)
 end
 
 local function drawRaid(c, st, bw, bh)
-  local s = session()
+  local s = api("loot", "current")
   if not s then
-    -- Recording is automatic: no Start button. It begins at the first boss kill in a raid group, and "Add an item" (top
-    -- right) starts a list by hand when something dropped outside a boss kill.
-    c:banner("none", 0, 0, bw, "info", "Not recording yet.", "Loot is recorded automatically. It starts at the first boss kill when you are in a raid group, and ends by itself 12 hours later. Nothing to start or stop here.")
+    -- Recording is automatic: no Start button. It begins at the first boss kill in a raid instance, and "Add an item"
+    -- can add to tonight's list; it never starts a list in the open world.
+    c:banner("none", 0, 0, bw, "info", "Not recording yet.", "Loot is recorded automatically. It starts at the first boss kill in a raid instance, and pauses when you leave. Re-entering the same raid the same night continues the same list. Nothing to start or stop here.")
     return
   end
   local all = rows(s)
@@ -164,18 +164,23 @@ local function drawRaid(c, st, bw, bh)
   end
   local x = 0
   local _, cw
-  if s.recording then _, cw = c:chip("rec", 0, 0, "red", "Recording", { mid = 24 }) else _, cw = c:chip("rec", 0, 0, "mute", "Stopped", { mid = 24 }) end
+  local recording = api("loot", "isRecording", s)
+  if recording then _, cw = c:chip("rec", 0, 0, "red", "Recording", { mid = 24 }) else _, cw = c:chip("rec", 0, 0, "mute", "Not recording", { mid = 24 }) end
   c:hit("recTip", 0, 0, cw, 24, nil, function(tt)
-    tt:SetText(s.recording and "Recording" or "Stopped", 1, 1, 1)
-    if s.recording then
-      K.tipLine(tt, (s.manual and "This list began when an item was added by hand." or "This list began at the first boss kill.") .. " Recording is automatic: it ends by itself 12 hours after it began, and the next boss kill starts a new one. There is nothing to start or stop.", "ink2", true)
+    tt:SetText(recording and "Recording" or "Not recording", 1, 1, 1)
+    if recording then
+      K.tipLine(tt, (s.manual and "This list began when an item was added by hand." or "This list began at the first boss kill in this raid.") .. " Recording is automatic: it is on only while you are in the raid instance, and pauses when you leave. Re-entering the same raid the same night continues this list. There is nothing to start or stop.", "ink2", true)
     else
-      K.tipLine(tt, "This list has ended. The next boss kill in a raid group starts a new one.", "ink2", true)
+      K.tipLine(tt, "Recording is off because you are not in this list's raid instance. Re-entering the same raid the same night continues this list. The next boss kill in a new raid starts a new one.", "ink2", true)
     end
   end, true)
   x = cw + 12
-  local nm = c:text("raidName", (s.instance or "Raid") .. (s.raid and s.raid ~= s.instance and (" · " .. s.raid) or ""), x, 0, { size = 13, mid = 24 })
-  x = x + math.ceil(nm:GetStringWidth()) + 12
+  -- The place is only the raid instance, and only while recording; never a continent, zone, or a fallback "Raid".
+  local place = recording and api("loot", "instanceLabel", s)
+  if place then
+    local nm = c:text("raidName", place, x, 0, { size = 13, mid = 24 })
+    x = x + math.ceil(nm:GetStringWidth()) + 12
+  end
   local bosses = {}
   local nb = 0
   for _, r in ipairs(all) do if r.boss and not bosses[r.boss] then bosses[r.boss] = true nb = nb + 1 end end

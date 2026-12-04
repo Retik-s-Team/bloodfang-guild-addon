@@ -20,6 +20,17 @@ source carries it. Pushing the tag publishes the release.
     see a Melee or Ranged row under Role when DPS is picked, starting from the spec (Feral and Enhancement are melee,
     Balance and Elemental are ranged). Every other class is derived automatically. Hunters are always ranged (every
     spec, Survival included) and do not get the choice.
+- Loot recording is only on inside a raid instance (not verified in game):
+  - A session starts at the first boss kill when you are in a raid instance (`IsInInstance` type "raid", or a known raid
+    map id). Being in a raid group in the open world does not start one. A continent or zone (Kalimdor, Eastern Kingdoms)
+    is never a session and is never shown on the Home Loot tracker card or the Loot page.
+  - The session pauses when you leave the instance and resumes if you re-enter the same raid the same night.
+  - On load, a leftover list whose place is not a raid instance is closed (and dropped if it has no items); a real raid
+    list goes idle until you are back in that instance.
+  - When not recording, the Home card says "Not recording, starts in a raid" with no red chip, and still mentions the
+    last list's item count if it has any, with no location. While recording it shows the raid instance name (from
+    GetInstanceInfo, never GetRealZoneText).
+- Relink dialog: no divider line under the last step (only the footer line sits below it).
 - Fixes from the test7 feedback (not verified in game):
   - Every close X (main window, dialogs, Add an item) is drawn centred in its button. Hovering the X in the site's Link
     page dialog highlights the button only; it no longer dims the dialog's background or shows a "Close (Esc)" tip.

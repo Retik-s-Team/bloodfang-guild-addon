@@ -142,7 +142,7 @@ local function who(c, bw, tone, text, check)
   return 47
 end
 -- A numbered step: circle (square in game), title, optional content drawn by fn(x, y) returning its height.
-local function step(c, key, y, bw, n, state, title, fn)
+local function step(c, key, y, bw, n, state, title, fn, last)
   local cy = y + 12
   if state == "done" then
     c:box(key .. "Dot", 0, cy, 24, 24, { .30, .85, .39, .14 }, { .30, .85, .39, .4 }, { layer = "BORDER", sub = 0 })
@@ -157,7 +157,8 @@ local function step(c, key, y, bw, n, state, title, fn)
   c:text(key .. "Title", title, 40, cy, { size = 13, color = state == "off" and "ink3" or state == "on" and "gold" or "ink2", mid = 24, w = bw - 40 })
   local h = 24
   if fn then h = h + 4 + fn(40, cy + 28) end
-  c:hline(key .. "Line", 0, cy + h + 12, bw)
+  -- No divider after the last step: the dialog (or page) already has a footer line just below.
+  if not last then c:hline(key .. "Line", 0, cy + h + 12, bw) end
   return y + h + 25
 end
 
@@ -215,7 +216,7 @@ local function drawPaste(c, st, bw, refused, inDialog)
     return 6 + 28 + 5 + math.max(16, help:GetHeight() + 2)
   end)
   y = step(c, "s3", y, bw, 3, "off", "Copy the link string and paste it on the same site page")
-  y = step(c, "s4", y, bw, 4, "off", refused and "Done" or "Done: the site confirms on the next sync")
+  y = step(c, "s4", y, bw, 4, "off", refused and "Done" or "Done: the site confirms on the next sync", nil, true)
   -- Other messages (b5): already linked, not in a guild.
   local warns = {}
   local d = K.db()
@@ -265,7 +266,7 @@ local function drawCopy(c, st, bw, inDialog)
     local fs = c:text("doneHelp", (here and "The uploader on this PC posts it after your next sync (Sync now)." or "Paste it on the site, or let the uploader on this PC post it after your next sync.")
       .. " You can close this window; the chip turns green by itself.", x, cy - 2, { size = 11.5, color = "ink3", w = bw - x, wrap = true, spacing = 2 })
     return math.max(14, fs:GetHeight() - 2)
-  end)
+  end, true)
 end
 
 local function drawDone(c, st, bw)

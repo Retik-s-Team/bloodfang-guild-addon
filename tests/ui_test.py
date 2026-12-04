@@ -332,7 +332,9 @@ def t_home(label):
     check(r[0][1] == r[1][1] == r[2][1] and r[0][3] == r[2][3], label, "tiles in one row, same height")
     check(r[0][0] + r[0][2] < r[1][0], label, "tiles don't overlap")
     check(text(body(ns, "tile1Title")) == "Next raid: Molten Core", label, "next raid tile", text(body(ns, "tile1Title")))
-    check(text(body(ns, "tile2Chip").label) == "Idle", label, "loot tile idle")
+    check(body(ns, "tile2Chip") is None or not shown(body(ns, "tile2Chip")), label, "loot tile: no chip when not recording")
+    check(text(body(ns, "tile2Text")).startswith("Not recording, starts in a raid"), label, "loot tile idle text", text(body(ns, "tile2Text")))
+    check("Kalimdor" not in text(body(ns, "tile2Text")) and "Eastern Kingdoms" not in text(body(ns, "tile2Text")), label, "loot tile shows no continent")
     names = [text(body(ns, "up%dName" % i)) for i in (1, 2, 3)]
     check(names == ["Molten Core", "Blackwing Lair", "Upper Blackrock Spire"], label, "next 3 raids", names)
     xs = [rect(lua, body(ns, "up%dDay" % i))[0] for i in (1, 2, 3)]
@@ -2426,6 +2428,11 @@ def t_characters_link_actions(label):
     check(shown(over(ns, "rlCancel")) and text(over(ns, "rlCancel").label) == "Cancel", label, "dialog has Cancel")
     check(shown(over(ns, "rlClose")), label, "dialog has the X")
     check(not errors(ns), label, "relink dialog errors", errors(ns))
+    # No divider under the last step: only the footer line sits below "Done: the site confirms on the next sync".
+    ic = ns.ui.relinkInner.c
+    s4line = ic.w["s4Line"] if "s4Line" in ic.w else None
+    check(s4line is None or not shown(s4line), label, "relink dialog: no divider after the last step")
+    check(shown(ic.w["s3Line"]), label, "relink dialog: still a divider between earlier steps")
     click(over(ns, "rlCancel"))
     check(not ns.ui.pst.chars.relink and shown(body(ns, "relink")) and not shown(panel), label, "Cancel returns to the linked view")
     click(body(ns, "relink"))
@@ -2631,9 +2638,133 @@ def t_sync_freshness(label):
     check(own >= 0, label, "no file: the section's own time at least")
 
 
+def t_loot_raid_instance(label):
+    """Recording is only on inside a raid instance. A continent (Kalimdor, Eastern Kingdoms) never becomes a session
+    or a label; leaving pauses the list; re-entering the same raid the same night resumes it; load closes a stale
+    open-world session."""
+    # Open world, a raid group, GetInstanceInfo named Kalimdor (as the client does): no session, no continent on the card.
+    lua, ns = F._home(label)
+    harness.leave_instance(lua, "Kalimdor", 1)
+    lua.globals().E2E_RAID = lua.table_from([lua.table_from(["Testchar", "PRIEST", F.ME, 2, True])])
+    lua.eval("function(ns) ns.loot.syncPlace() end")(ns)
+    started = ev(lua, "function(ns) return ns.loot.start(true) end", ns)
+    check(started is None and ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "start refused in Kalimdor")
+    ev(lua, "function() E2E_FIRE('ENCOUNTER_END', 672, 'Ragnaros', 9, 40, 1) end")
+    check(ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "boss kill in the open world starts nothing")
+    F._show(lua, ns, "home")
+    txt = text(body(ns, "tile2Text"))
+    check(txt.startswith("Not recording, starts in a raid"), label, "home: not recording in the open world", txt)
+    check(body(ns, "tile2Chip") is None or not shown(body(ns, "tile2Chip")), label, "home: no red chip in the open world")
+    check("Kalimdor" not in txt and "Eastern Kingdoms" not in (txt or ""), label, "home: no continent on the card", txt)
+    # The Loot page likewise
+    F._show(lua, ns, "loot", tab="raid")
+    shown_ = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Kalimdor" not in shown_ and "Eastern Kingdoms" not in shown_, label, "loot page: no continent", shown_[:200])
+    check("Not recording yet" in shown_, label, "loot page empty state", shown_[:200])
+
+    # Enter Molten Core, first boss kill starts a session labelled Molten Core (never GetRealZoneText).
+    ev(lua, "function() GetRealZoneText = function() return 'Kalimdor' end end")
+    harness.enter_raid(lua, "Molten Core", 409)
+    harness.zone_change(lua)
+    check(ev(lua, "function(ns) return ns.loot.inRaidInstance() end", ns) is True, label, "in Molten Core")
+    check(ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "entering the instance does not start a list by itself")
+    ev(lua, "function() E2E_FIRE('ENCOUNTER_END', 672, 'Ragnaros', 9, 40, 1) end")
+    info = ev(lua, """function(ns)
+      local s = ns.loot.current()
+      return { s and s.id, s and s.instance, s and s.mapId, ns.loot.isRecording(s) and 1 or 0, ns.loot.instanceLabel(s) }
+    end""", ns)
+    info = list(info.values())
+    check(info[1] == "Molten Core" and info[2] == 409 and info[3] == 1 and info[4] == "Molten Core", label, "session is Molten Core, recording", info)
+    sid = info[0]
+    F._show(lua, ns, "home")
+    txt = text(body(ns, "tile2Text"))
+    check(txt.startswith("Molten Core ·") and "so far" in txt, label, "home recording text uses the instance", txt)
+    check("Kalimdor" not in txt, label, "home recording: zone name is not used", txt)
+    check(shown(body(ns, "tile2Chip")) and text(body(ns, "tile2Chip").label) == "Recording", label, "home red Recording chip")
+    F._show(lua, ns, "loot", tab="raid")
+    check(text(body(ns, "rec").label) == "Recording", label, "loot page recording")
+    check(text(body(ns, "raidName")) == "Molten Core", label, "loot page instance name", text(body(ns, "raidName")))
+
+    # Leave the instance: recording pauses, last list's items can still be shown, no location.
+    ev(lua, "function(ns) ns.loot.addRow({ item = 1, name = 'Band of Accuria', wname = 'Testchar' }) end", ns)
+    harness.leave_instance(lua, "Eastern Kingdoms", 0)
+    harness.zone_change(lua)
+    left = ev(lua, """function(ns)
+      local s = ns.loot.current()
+      return { s and s.id, ns.loot.isRecording(s) and 1 or 0, s and s.recording and 1 or 0, #(s.rows or {}), ns.loot.instanceLabel(s) }
+    end""", ns)
+    left = list(left.values())
+    check(left[0] == sid and left[1] == 0 and left[2] == 0 and left[3] == 1, label, "leave instance: same list, idle", left)
+    F._show(lua, ns, "home")
+    txt = text(body(ns, "tile2Text"))
+    check("Not recording, starts in a raid" in txt and "1 item in the last list" in txt, label, "home idle with last items", txt)
+    check("Molten Core" not in txt and "Eastern Kingdoms" not in txt and "Kalimdor" not in txt, label, "home idle: no location", txt)
+    check(body(ns, "tile2Chip") is None or not shown(body(ns, "tile2Chip")) or text(body(ns, "tile2Chip").label) != "Recording",
+          label, "home idle: no red chip")
+    F._show(lua, ns, "loot", tab="raid")
+    check(text(body(ns, "rec").label) == "Not recording", label, "loot page idle chip", text(body(ns, "rec").label))
+    check(body(ns, "raidName") is None or not shown(body(ns, "raidName")), label, "loot page idle: no location")
+    page = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Kalimdor" not in page and "Eastern Kingdoms" not in page, label, "loot page idle: no continent", page[:200])
+
+    # Re-enter Molten Core the same night: the same session resumes.
+    harness.enter_raid(lua, "Molten Core", 409)
+    harness.zone_change(lua)
+    back = ev(lua, """function(ns)
+      local s = ns.loot.current()
+      return { s and s.id, ns.loot.isRecording(s) and 1 or 0, s and s.instance, #(s.rows or {}) }
+    end""", ns)
+    back = list(back.values())
+    check(back == [sid, 1, "Molten Core", 1], label, "re-enter same raid same night resumes", back)
+
+    # A different raid the same night does not resume this list (and does not start a new one by itself).
+    harness.enter_raid(lua, "Blackwing Lair", 469)
+    harness.zone_change(lua)
+    other = ev(lua, """function(ns)
+      local s = ns.loot.current()
+      return { s and s.id, ns.loot.isRecording(s) and 1 or 0, s and s.instance }
+    end""", ns)
+    other = list(other.values())
+    check(other[0] == sid and other[1] == 0, label, "a different raid does not resume tonight's other list", other)
+
+    # On load: a leftover Kalimdor session with no items is cleared; a Molten Core list with items goes idle in the open world.
+    lua2, ns2 = F._home(label)
+    ev(lua2, """function(ns)
+      local L = ns.db().loot
+      L.sessions = { k1 = { id = "k1", instance = "Kalimdor", startedAt = GetServerTime(), recording = true, rows = {} } }
+      L.current = "k1"
+    end""", ns2)
+    harness.leave_instance(lua2, "Eastern Kingdoms", 0)
+    ev(lua2, "function(ns) ns.loot.syncPlace() end", ns2)
+    gone = ev(lua2, "function(ns) local L = ns.db().loot return { L.current or false, L.sessions.k1 and 1 or 0 } end", ns2)
+    check(list(gone.values()) == [False, 0], label, "stale Kalimdor empty session is cleared", list(gone.values()))
+    ev(lua2, """function(ns)
+      local L = ns.db().loot
+      L.sessions = { s1 = { id = "s1", instance = "Molten Core", mapId = 409, startedAt = GetServerTime(), recording = true,
+        rows = { { k = "a", item = 1, name = "x" } } } }
+      L.current = "s1"
+    end""", ns2)
+    harness.leave_instance(lua2, "Eastern Kingdoms", 0)
+    ev(lua2, "function(ns) ns.loot.syncPlace() end", ns2)
+    kept = ev(lua2, """function(ns)
+      local s = ns.loot.current()
+      return { s and s.id, ns.loot.isRecording(s) and 1 or 0, s and s.recording and 1 or 0, #(s.rows or {}), ns.loot.instanceLabel(s) }
+    end""", ns2)
+    kept = list(kept.values())
+    check(kept[0] == "s1" and kept[1] == 0 and kept[2] == 0 and kept[3] == 1 and kept[4] == "Molten Core",
+          label, "MC list with items idles in the open world and keeps its instance for a resume", kept)
+    F._show(lua2, ns2, "home")
+    txt = text(body(ns2, "tile2Text"))
+    check("Not recording, starts in a raid" in txt and "1 item" in txt, label, "home after load: idle with items, no location shown anyway", txt)
+    check("Molten Core" not in txt and "Eastern Kingdoms" not in txt, label, "home after load: no location", txt)
+    # typ missing but map id 409 still counts as a raid instance
+    ev(lua2, "function() E2E_INSTANCE = { name = 'Molten Core', typ = nil, mapId = 409, max = 40 } end")
+    check(ev(lua2, "function(ns) return ns.loot.inRaidInstance() end", ns2) is True, label, "known raid map id is enough")
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,

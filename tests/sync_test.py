@@ -496,6 +496,8 @@ def loot_runtime(label, officer=False, ml=False, leader=False):
         lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
     if leader:
         lua.execute("E2E_LEADER = true")
+    harness.enter_raid(lua, "Molten Core", 409)
+    lua.eval("function(ns) ns.loot.syncPlace() end")(ns)
     return lua, ns
 
 
@@ -798,6 +800,7 @@ def r12_account_storage(label):
         check(list(e) == [harness.GUID, acct], label, "R12 outbox entry identity", key, e)
     t = lua.eval("function() local t = GuildaddonDB.toons[E2E_GUID] return t and t.account end")()
     check(t == acct, label, "R12 toon carries the account", t)
+    harness.enter_raid(lua, "Molten Core", 409)
     s = lua.eval("function(ns) local s = ns.loot.start(true) return s.recorder, s.account end")(ns)
     check(list(s) == [harness.GUID, acct], label, "R12 loot recording identity", s)
     keys = lua_list(lua.eval("function() local t = {} for g in pairs(GuildaddonDB.chars) do t[#t + 1] = g end for g in pairs(GuildaddonDB.toons) do t[#t + 1] = g end return t end")())
