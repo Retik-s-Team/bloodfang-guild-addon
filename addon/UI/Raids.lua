@@ -111,8 +111,15 @@ local function card(c, key, x, y, w, u, h)
   local cy = dy + 21
   local total = r.counts and r.counts.total or 0
   local n = c:text(key .. "Count", tostring(total), x + 12, cy, { size = 12, color = "ink" })
-  c:text(key .. "CountL", r.mode == "static" and "on roster" or "signed up", x + 12 + math.ceil(n:GetStringWidth()) + 4, cy, { size = 12, color = "ink3" })
+  local countL = r.mode == "static" and "on roster" or "signed up"
+  c:text(key .. "CountL", countL, x + 12 + math.ceil(n:GetStringWidth()) + 4, cy, { size = 12, color = "ink3" })
   roleCounts(c, key .. "Role", x + w - 12, cy, r)
+  -- A seat with no role is flagged on its own line so it does not run into the role-count icons.
+  local none = K.rolelessCount(r)
+  if none > 0 then
+    c:text(key .. "None", none .. " without a role", x + 12, cy + 16, { size = 12, color = "warn" })
+    cy = cy + 16
+  end
   local by = cy + 26
   if h then
     c:box(key, x, y, w, h, "171211", "edge2")

@@ -138,11 +138,29 @@ function K.raidCounts(raid)
   end
   return { { "TANK", tank }, { "HEALER", healer }, { "MELEE", melee }, { "RANGED", ranged } }
 end
+-- Seated (static) or signed-up (open) members with no raid role and no spec: the feed's `counts.none`, else counted
+-- from the roster. A class alone is not a role (a Warrior is not guessed as melee or tank).
+function K.rolelessCount(raid)
+  local counts = raid and raid.counts
+  if type(counts) == "table" and counts.none ~= nil then return tonumber(counts.none) or 0 end
+  local members = (raid and raid.group ~= nil and K.api("feed", "roster", raid.group)) or {}
+  local n = 0
+  for _, m in ipairs(members) do
+    if K.isStatic(raid) and m.party == nil then
+      -- bench is not a seat
+    elseif not memberRaidRole(m) then
+      n = n + 1
+    end
+  end
+  return n
+end
+-- Every instance on the site's raid list (Instance rows): a client icon, or K.instanceIcon returns the question mark.
 local INSTANCE_ICON = {
   ["Molten Core"] = "Interface\\Icons\\Spell_Fire_Incinerate", ["Blackwing Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_Black",
   ["Upper Blackrock Spire"] = "Interface\\Icons\\INV_Misc_Idol_03", ["Onyxia's Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
   ["Zul'Gurub"] = "Interface\\Icons\\INV_Misc_Idol_02", ["Ruins of Ahn'Qiraj"] = "Interface\\Icons\\INV_Misc_Idol_01",
   ["Temple of Ahn'Qiraj"] = "Interface\\Icons\\INV_Misc_Idol_01", ["Naxxramas"] = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
+  ["Hyjal Summit"] = "Interface\\Icons\\INV_Misc_Head_Dragon_Green", ["Barrow Deeps"] = "Interface\\Icons\\Spell_Nature_Sleep",
 }
 function K.instanceIcon(name)
   if type(name) == "string" then
@@ -514,6 +532,7 @@ function Canvas:chip(key, x, y, tone, text, o)
   local h = o.h or 19
   local tw = math.ceil(ch.label:GetStringWidth())
   local w = tw + 14 + (o.check and 15 or 0)
+  if o.maxW and w > o.maxW then w = math.max(o.maxW, 14 + (o.check and 15 or 0)) end
   if o.right then x = x - w end
   if o.mid then y = y + (o.mid - h) / 2 end
   K.color(ch.bg, tn[2], tn[3]) at(ch.bg, self.frame, x, y, w, h)
@@ -526,7 +545,9 @@ function Canvas:chip(key, x, y, tone, text, o)
     at(ch.ic, self.frame, x + 5, y + (h - 12) / 2, 12, 12)
   else ch.ic:Hide() end
   ch.label:ClearAllPoints()
-  ch.label:SetPoint("LEFT", self.frame, "TOPLEFT", x + 7 + (o.check and 15 or 0), -(y + h / 2))
+  local lx = x + 7 + (o.check and 15 or 0)
+  ch.label:SetPoint("LEFT", self.frame, "TOPLEFT", lx, -(y + h / 2))
+  ch.label:SetWidth(math.max(0, w - (lx - x) - 7))
   ch.x, ch.y, ch.w, ch.h = x, y, w, h
   return ch, w
 end

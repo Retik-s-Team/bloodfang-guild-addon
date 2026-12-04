@@ -58,11 +58,13 @@ function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
 local function freshChip(c, key, x, y, f, age, o)
   o = o or {}
   -- o.long (the Site data tile): "Fresh · updated 10 min ago"; the table rows keep the short form beside their time column.
-  local function dur() return o.long and K.updated(age) or K.ago(age) end
-  if f == "fresh" then return c:chip(key, x, y, "ok", o.long and ("Fresh · " .. dur()) or "Fresh", { check = o.long, right = o.right, mid = o.mid }) end
-  if f == "aging" then return c:chip(key, x, y, "warn", "Aging · " .. dur(), { right = o.right, mid = o.mid }) end
-  if f == "stale" then return c:chip(key, x, y, "bad", "Stale · " .. dur(), { right = o.right, mid = o.mid }) end
-  return c:chip(key, x, y, "mute", "None", { right = o.right, mid = o.mid })
+  -- Long tile form is "Fresh · 14 min ago" (not "updated 14 min ago"): the longer wording ran to the card edge.
+  local function dur() return o.long and (K.ago(age) .. " ago") or K.ago(age) end
+  local chipOpt = { check = o.long and f == "fresh", right = o.right, mid = o.mid, maxW = o.maxW }
+  if f == "fresh" then return c:chip(key, x, y, "ok", o.long and ("Fresh · " .. dur()) or "Fresh", chipOpt) end
+  if f == "aging" then return c:chip(key, x, y, "warn", "Aging · " .. dur(), chipOpt) end
+  if f == "stale" then return c:chip(key, x, y, "bad", "Stale · " .. dur(), chipOpt) end
+  return c:chip(key, x, y, "mute", "None", chipOpt)
 end
 
 local function tiles(c, bw)
@@ -100,7 +102,9 @@ local function tiles(c, bw)
   elseif chosen then c:chip("tile2C", x2, cy, "ok", "Relay: " .. chosen, { check = true })
   else c:chip("tile2C", x2, cy, "mute", "No relay online") end
   local f, age = overall()
-  freshChip(c, "tile3C", 2 * (tw + 10) + 53, cy, f, age, { long = true })
+  -- Same left inset as "Running" / "You're a relay" (53), and 12 px of right padding so a long
+  -- "Fresh · updated N min ago" chip does not run to the card edge.
+  freshChip(c, "tile3C", 2 * (tw + 10) + 53, cy, f, age, { long = true, maxW = tw - 53 - 12 })
   return th
 end
 

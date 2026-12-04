@@ -3,6 +3,16 @@
 The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
 source carries it. Pushing the tag publishes the release.
 
+## 0.3.1 (Dec 4, 2026)
+- Home and Sync layout (not verified in game):
+  - The Sync "Site data" freshness chip keeps the same left inset as "Running" and "You're a relay", and 12 px of padding from the card's right edge. The wording is "Fresh · N min ago" so the chip fits inside the card.
+  - The Home "Next raid" tile puts the signup count ("1 signed up") on its own line under the date and time.
+  - The Home "Loot tracker" tile says "Not recording" on the first line and "Starts in a raid" on the second; a last-list count, when there is one, is on its own third line.
+  - Home "Your characters" lists every linked character on the site account (including characters on another WoW account), in the same order as the Characters tab, marks the current one "playing now", and the header reads e.g. "3 linked characters".
+- Loot > Review & send: the four stat boxes share the same 12 px inner padding, so "overridden, with a reason" no longer runs to the box edge (not verified in game).
+- Raid cards: a seated or signed-up member with no role is flagged as "N without a role" on its own line under the role counts, instead of leaving every role count at 0 with no explanation. A class alone is not treated as a role (a Warrior is not guessed as melee or tank) (not verified in game).
+- Raid icons: Hyjal Summit and Barrow Deeps have mappings, so they no longer fall back to the question-mark icon. The other instances on the site's raid list already had one (not verified in game).
+
 ## 0.3.0 (Dec 4, 2026)
 - Raid roles are Tank, Healer and DPS, as on the site (not verified in game):
   - The sign-up dialog has a Role row under Spec: Tank, Healer and DPS buttons with their icons. The chosen one is

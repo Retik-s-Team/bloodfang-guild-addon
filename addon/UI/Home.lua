@@ -1,5 +1,5 @@
 -- Home (mockup frames a and a2): three action tiles, the next three raid nights, your characters (all of this WoW
--- account's, scrolling when they don't fit); on a first run (character not linked, or no site data yet) the welcome page:
+-- account and every other linked character on the site account, scrolling when they don't fit); on a first run (character not linked, or no site data yet) the welcome page:
 -- Link this character as the main action, then (when the build has a site address) Get the uploader, then an overview
 -- (linked characters, next raid night, sync).
 local ADDON, ns = ...
@@ -59,8 +59,9 @@ local function drawTiles(c, bw)
   if up then
     local r = up.raid
     local count = r.counts and r.counts.total
+    local when = ("%s %s"):format(K.weekday(tonumber(date("%w", up.start))), K.range(up.start, up["end"]))
     t1 = { K.instanceIcon(r.instance), "Next raid: " .. (r.instance or r.name or "?"),
-      ("%s %s%s"):format(K.weekday(tonumber(date("%w", up.start))), K.range(up.start, up["end"]), count and (" · " .. count .. " signed up") or "") }
+      count and (when .. "\n" .. count .. " signed up") or when }
   else
     t1 = { K.instanceIcon(nil), "Next raid", K.hasFeed() and "No raid nights on the site yet." or "Raids show up after your first sync." }
   end
@@ -72,7 +73,7 @@ local function drawTiles(c, bw)
   if recording then
     t2text = (place and (place .. " · ") or "") .. (K.plural(n, "item") .. " so far.")
   else
-    t2text = "Not recording, starts in a raid" .. (n and n > 0 and (" · " .. K.plural(n, "item") .. " in the last list.") or ".")
+    t2text = "Not recording\nStarts in a raid" .. (n and n > 0 and ("\n" .. K.plural(n, "item") .. " in the last list") or "")
   end
   local t2 = { K.TEX.bag, "Loot tracker", t2text }
   -- 3: sync
@@ -148,11 +149,16 @@ end
 
 local STATE_NOTE = { pending = "waiting for the site", relink = "log in to relink", ["not-linked"] = "log in to link" }
 local ROW = 35
--- Every character of this WoW account (up to 50 or more): rows of the mockup's 35 px, as many as fit; the mouse wheel
--- scrolls by a row and a thin bar on the right shows where you are.
+-- Every linked character on the site account (this WoW account and others that share the feed), plus any still-unlinked
+-- toon on this WoW account, same rows and order as the Characters tab (K.accountChars). The current one is marked
+-- "playing now". The header counts the linked ones.
 local function drawChars(c, st, y, bw, bh)
-  local rows = K.toons()
-  y = c:sec("chSec", 0, y, bw, "Your characters", "This WoW account: " .. K.plural(#rows, "character"))
+  local rows = K.accountChars()
+  local linked = 0
+  for _, t in ipairs(rows) do
+    if t.other or K.isLinked(K.linkState(t.guid)) then linked = linked + 1 end
+  end
+  y = c:sec("chSec", 0, y, bw, "Your characters", K.plural(linked, "linked character"))
   c:hline("chTop", 0, y, bw)
   local fit = math.max(1, math.floor((bh - y - 1) / ROW))
   local first = math.max(0, math.min(st.chScroll or 0, #rows - fit))
@@ -167,7 +173,7 @@ local function drawChars(c, st, y, bw, bh)
     c:classIcon(key .. "Icon", xs[1], ry, 16, t.class, { mid = 34 })
     c:text(key .. "Name", t.name or "?", xs[1] + 23, ry, { size = 13, color = K.classHex(t.class), mid = 34 })
     c:text(key .. "Level", tostring(t.level or ""), xs[2], ry, { size = 12, narrow = true, color = "ink3", mid = 34 })
-    local state = K.linkState(t.guid)
+    local state = t.other and (t.main and "linked-main" or "linked") or K.linkState(t.guid)
     local s = K.STATE[state] or K.STATE["not-linked"]
     c:chip(key .. "State", xs[3], ry, s[1], s[2], { check = s[3], mid = 34 })
     local note = t.guid == me and "playing now" or STATE_NOTE[state]
