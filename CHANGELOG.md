@@ -3,6 +3,10 @@
 The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
 source carries it. Pushing the tag publishes the release.
 
+## 0.3.2
+
+- Relay: a bulk feed transfer no longer throws when the compression library is already loaded by another addon (the relay looked only at its own table, not LibStub). If the library is missing entirely, the transfer is sent uncompressed and one warning is written to the sync log, instead of an error. Export strings also return nothing instead of throwing in that case (not verified in game).
+
 ## 0.3.1 (Dec 4, 2026)
 - Home and Sync layout (not verified in game):
   - The Sync "Site data" freshness chip keeps the same left inset as "Running" and "You're a relay", and 12 px of padding from the card's right edge. The wording is "Fresh · N min ago" so the chip fits inside the card.

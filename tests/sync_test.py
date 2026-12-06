@@ -20,6 +20,8 @@ R12 (owner round 3) account-wide SavedVariables: an account id made once, charac
 R13 raid roles (site src/lib/raid-roles.ts): Tank, Healer, DPS; MELEE and RANGED read as DPS. signup v2 carries an optional
     `role` (TANK, HEALER or DPS; anything else is refused with reason "role"); without it the payload is the older one;
     withdraw is unchanged; a pending entry without a role (older addon) still loads and sends.
+R14 relay bulk send: uses the compression library from the addon table or from LibStub; if it is missing, the transfer
+    is sent uncompressed with one sync-log warning and does not throw, and the receiver still accepts it.
 """
 import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -818,8 +820,69 @@ def r12_account_storage(label):
     check(re.fullmatch(r"[0-9a-f]{16}", acct2 or "") and acct2 != acct, label, "R12 another account, another id", acct, acct2)
 
 
+
+def r14_relay_bulk_lib(label):
+    """Bulk send uses the compression library from the addon table or LibStub, and does not throw if it is missing."""
+
+    def pair():
+        a, nsa = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+        harness.login(a)
+        a.eval("function(ns) ns.feed.verifyNow() end")(nsa)
+        b, nsb = harness.new(label, guid="Player-1234-0ABCDEF3", t0=GOLD_T + 60,
+                             db="{ chars = { ['Player-1234-0ABCDEF3'] = { secret = '%s' } }, outbox = {}, settings = {} }" % ("66" * 32))
+        b.execute("E2E_NAME = 'Testbench' UnitFullName = function() return 'Testbench', 'Example' end UnitClass = function() return 'Mage', 'MAGE' end")
+        harness.login(b)
+        return a, nsa, b, nsb
+
+    def deliver_guild(a, b, nsb):
+        a.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testbench-Example")
+        log = []
+        for _ in range(80):
+            for x in (a, b):
+                x.globals().E2E_ADVANCE(0.5)
+            log += wire(a, b, "Testbench", "Testchar-Example")
+            if sections(b, nsb) == GUILD:
+                break
+        b.eval("function(ns) ns.feed.verifyNow() end")(nsb)
+        return log
+
+    def bodies(log):
+        return [m[1].split(":", 3)[3] for m in log if re.match(r"^D\w{4}:", m[1])]
+
+    # Library on the addon table (normal load).
+    a, nsa, b, nsb = pair()
+    check(a.eval("function(ns) return ns.LibDeflate ~= nil end")(nsa), label, "R14 library loaded")
+    log = deliver_guild(a, b, nsb)
+    check(sections(b, nsb) == GUILD, label, "R14 with library", sections(b, nsb))
+
+    # Only LibStub has the library (another addon already loaded it; the addon's table was never set).
+    a, nsa, b, nsb = pair()
+    a.eval("""function(ns)
+      local lib = ns.LibDeflate
+      ns.LibDeflate = nil
+      LibStub = function(name)
+        if name == "LibDeflate" then return lib end
+      end
+    end""")(nsa)
+    log = deliver_guild(a, b, nsb)
+    check(sections(b, nsb) == GUILD, label, "R14 via LibStub only", sections(b, nsb))
+    chunks = bodies(log)
+    check(chunks and not any(x.startswith("{") for x in chunks), label, "R14 LibStub path is compressed", chunks[:1])
+
+    # No library at all: no throw, uncompressed chunks, one warning, and the receiver still accepts them.
+    a, nsa, b, nsb = pair()
+    a.eval("function(ns) ns.LibDeflate = nil LibStub = nil end")(nsa)
+    log = deliver_guild(a, b, nsb)
+    check(sections(b, nsb) == GUILD, label, "R14 without library", sections(b, nsb))
+    chunks = bodies(log)
+    check(chunks and any(x.startswith("{") for x in chunks), label, "R14 missing library sends uncompressed", chunks[:1])
+    notes = [l for l in log_lines(a) if "compression library is missing" in l]
+    check(len(notes) == 1, label, "R14 one missing-library note", log_lines(a))
+
+
 TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
-         r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role]
+         r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role,
+         r14_relay_bulk_lib]
 
 
 def main():

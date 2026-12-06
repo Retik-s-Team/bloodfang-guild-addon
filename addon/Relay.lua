@@ -50,7 +50,43 @@ local function db() return ns.db() end
 local function now() return GetServerTime() end
 local function clock() return GetTime() end
 local function changed() for _, fn in ipairs(relay.onChange) do pcall(fn) end end
-local function L() return ns.LibDeflate end
+local function L()
+  if ns.LibDeflate then return ns.LibDeflate end
+  local lib = LibStub and LibStub("LibDeflate", true)
+  if lib then ns.LibDeflate = lib end
+  return lib
+end
+-- One note if the library is missing; bulk still goes out uncompressed instead of throwing.
+local missingLibNoted = false
+local function noteMissingLib()
+  if missingLibNoted then return end
+  missingLibNoted = true
+  if ns.outbox and ns.outbox.log then
+    ns.outbox.log("Relay compression library is missing; sending uncompressed.", "warn")
+  end
+end
+local function encodeBulk(payload)
+  local LD = L()
+  if LD then
+    local ok, data = pcall(function()
+      return LD:EncodeForWoWAddonChannel(LD:CompressDeflate(payload, { level = 9 }))
+    end)
+    if ok and type(data) == "string" then return data end
+  end
+  noteMissingLib()
+  return payload
+end
+local function decodeBulk(data)
+  local LD = L()
+  if LD then
+    local ok, txt = pcall(function()
+      local bin = LD:DecodeForWoWAddonChannel(data)
+      return bin and LD:DecompressDeflate(bin)
+    end)
+    if ok and type(txt) == "string" then return txt end
+  end
+  return data
+end
 local function short(name) return type(name) == "string" and (name:match("^([^%-]+)") or name) or name end
 local function isMe(sender) return short(sender) == (UnitName and UnitName("player")) or sender == ns.me().name .. "-" .. ns.me().realm end
 local function paused() return (InCombatLockdown and InCombatLockdown()) or (ns.loot and ns.loot.inEncounter and ns.loot.inEncounter()) end
@@ -105,8 +141,7 @@ end
 function relay.nextBulk()
   if bulkActive or not bulkq[1] then return end
   local b = table.remove(bulkq, 1)
-  local LD = L()
-  local data = LD:EncodeForWoWAddonChannel(LD:CompressDeflate(b.payload, { level = 9 }))
+  local data = encodeBulk(b.payload)
   local n = math.max(1, math.ceil(#data / CHUNK))
   local id = xid()
   bulkActive = true
@@ -344,9 +379,7 @@ relay.keep = keep -- tests: what a relay keeps from a member's strings
 
 -- ---------- receiving ----------
 local function received(sender, kind, data)
-  local LD = L()
-  local bin = LD:DecodeForWoWAddonChannel(data)
-  local txt = bin and LD:DecompressDeflate(bin)
+  local txt = decodeBulk(data)
   local j = txt and ns.jsonDecode(txt)
   if type(j) ~= "table" then return end
   if kind == "D" then
