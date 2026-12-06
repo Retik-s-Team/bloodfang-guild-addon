@@ -7,6 +7,9 @@ source carries it. Pushing the tag publishes the release.
 
 - Relay: a bulk feed transfer no longer throws when the compression library is already loaded by another addon (the relay looked only at its own table, not LibStub). If the library is missing entirely, the transfer is sent uncompressed and one warning is written to the sync log, instead of an error. Export strings also return nothing instead of throwing in that case (not verified in game).
 - Chat and system lines the client has marked secret (during a raid encounter or other chat lockdown on WoW Forever) are skipped instead of throwing when the addon tries to read them. That includes /roll parse, loot award chat, "has come online", raid-chat "pass", and addon whispers. Rolls and loot chat still parse when the line is not secret. Not verified in game.
+- "Link pending" now clears for a member without the uploader (not verified in game). The site's answer used to reach only the player's own uploader (the `me` section is never relayed), so a guildmate who linked a character on the site stayed on "Link pending" until they ran the uploader. The addon now also reads the guild site data that a guildmate's uploader relays: once it lists the character with a link time after the link string was made, the chip turns green with no `/reload` on the receiving PC.
+  - Needs a site that sends the link time (`linkedAt`) for a character that was already linked before (a relink). Against an older site, a first link still clears, and a relink waits for the uploader's data, as before.
+  - Someone has to be online whose own uploader fetched the link after it happened, and has logged in or `/reload`ed since: relays pass on what their addon had at login.
 
 ## 0.3.1 (Dec 4, 2026)
 - Home and Sync layout (not verified in game):

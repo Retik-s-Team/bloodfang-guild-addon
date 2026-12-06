@@ -55,10 +55,25 @@ function outbox.refresh()
         else
           e.state, e.error, e.reason = "Refused", r.error, r.reason
         end
-      elseif e.type == "link" and me and type(me.links) == "table" then
-        -- No receipts for links: the feed's `me.links` lists links of the last 7 days (mockup b3/b4).
-        for _, l in ipairs(me.links) do
-          if l.guid == e.guid and tonumber(l.at) and l.at >= (e.t or 0) - 600 then e.state, e.receiptAt = "Accepted", l.at end
+      elseif e.type == "link" then
+        -- No receipts for links: the feed's `me.links` lists links of the last 7 days (mockup b3/b4). Only the uploader's
+        -- own feed has `me`.
+        if me and type(me.links) == "table" then
+          for _, l in ipairs(me.links) do
+            if l.guid == e.guid and tonumber(l.at) and l.at >= (e.t or 0) - 600 then e.state, e.receiptAt = "Accepted", l.at end
+          end
+        end
+        -- Without the uploader `me` never arrives (it is never relayed), but the guild `chars` section does: it lists every
+        -- linked character, with `linkedAt` once the site sends it. A character listed with a link time at or after the
+        -- string was made is linked now; on an older site (no `linkedAt`) a listing counts only if the character wasn't
+        -- listed before the string was made (a relink can't be told from the old link there, so it waits for `me`).
+        if WAITING[e.state] and e.guid and ns.feed and ns.feed.linkedChar then
+          local c = ns.feed.linkedChar(e.guid)
+          if c then
+            local at = tonumber(c.linkedAt)
+            if at and at >= (e.t or 0) - 600 then e.state, e.receiptAt = "Accepted", at
+            elseif not at and not e.listedBefore then e.state, e.receiptAt = "Accepted", now() end
+          end
         end
       end
       if (e.state == "Pending" or e.state == "Sent") and fetched and fetched >= (e.t or 0) then e.state = "Sent" end

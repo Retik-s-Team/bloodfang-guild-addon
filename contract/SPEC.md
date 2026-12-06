@@ -369,7 +369,7 @@ so a v2 code cannot exist and every link takes v1. The site must accept `link` v
 
 The addon also keeps the `!BF:link:v2:` string it shows in the outbox (key `link:<guid>`, `addon/Core.lua` `linkV2`), so the
 uploader on the player's own PC posts it to `/api/uploader/ingest`; pasting it on the Link page stays the fallback (mockup b3,
-"Link pending" until the feed's `me` section lists the character). The site runs exactly the Link page's v2 rules (3.3.4,
+"Link pending" until the feed confirms it: the `me` section's `links` (the uploader's own feed), or, on a PC without the uploader, the guild `chars` section, which relays carry and `me` never is). The site runs exactly the Link page's v2 rules (3.3.4,
 `redeemLink`) as the **token's user**: the code must belong to that user, be unused and live; the HMAC must match the
 re-derived secret; the `linkpaste` rate limit counts it. Answers (`results[]`): `{ ok: true }` when linked; otherwise
 `{ ok: false, error }` with `not_allowed` (code not this user's, used or expired), `bad_sig`, `decode_failed`, `rate_limited`,
@@ -377,6 +377,8 @@ re-derived secret; the `linkpaste` rate limit counts it. Answers (`results[]`): 
 `unsupported_version` (also for a class the site doesn't know), or `forbidden` (the token's user may not link). The link
 audit row says `via: "uploader"`. `link` v1 is `unsupported_version` on this path (it needs the `link-ok` answer pasted back).
 The addon never relays a link string to a guildmate (3.4): the site would refuse it, because the code isn't the poster's.
+
+Without the uploader on the player's PC nothing posts the string, so the player pastes it on the Link page, and the site's answer must reach the addon another way: `me` is the player's own scope and is never relayed, so the guild `chars` section (relayable) carries it. The addon confirms a waiting `link:<guid>` entry when `chars` lists that GUID and either `linkedAt >= entry.t - 600`, or `linkedAt` is absent and the GUID was not in `chars` when the string was made (`listedBefore`). The chip flips when the section is verified, with no reload on the receiving PC; the sending PC's uploader must have fetched it and its owner logged in or reloaded since (Feed.lua is read then).
 
 ### 3.4 Relays and who acts
 
@@ -557,7 +559,7 @@ seconds, ids are site ids, GUIDs are `Player-...`.
 |---|---|---|
 | `raids` | guild | `{ raids: [{ group, name, instance, size, mode: "open"\|"static", kind: "recurring"\|"one_off", oneOff: {start,end}\|null, nights: [{weekday, start, end, tz}], next: [{event, start, end, cancelled}] (next 3), counts: {TANK, HEALER, DPS, MELEE, RANGED, none, total} }] }`: active raids, soonest next start first. `counts` uses the site's raid roles Tank, Healer, DPS; `MELEE` and `RANGED` stay for older readers (0 on a current site); the addon shows `DPS` when the key is there, else `MELEE` + `RANGED` (`addon/UI/Kit.lua` `K.roleCount`). A role read from the feed (`me.signups[].role`, `rosters[].members[].role`, `specs`) shows in the sign-up dialog and on roster rows as its raid role: `MELEE` and `RANGED` are DPS (`addon/Specs.lua` `ns.raidRole`). `nights`: weekly rules, `weekday` (0 = Sunday), wall-clock `start`/`end` (`"19:00"`) in IANA zone `tz`; an `end` at or before `start` ends the next day; the addon shows times in the player's own zone. `oneOff` and every `next` event are UTC instants. `next`: the first 3 events (cancelled too) whose loot window (end + 4 h) hasn't closed |
 | `rosters` | guild | `{ rosters: [{ group, members: [{ guid\|null, name, class, spec\|null, role\|null, party\|null, slot\|null, signed }] }] }`, same raids and order as `raids`; members by party and slot, then the pool by name; `party: null` is the pool (Sign-ups in open mode, Bench in static). **No notes.** |
-| `chars` | guild | `{ chars: [{ guid, name, class, level }] }` every linked character (with a GUID) of a guild member, by name (the loot "not linked" check) |
+| `chars` | guild | `{ chars: [{ guid, name, class, level, linkedAt? }] }` every linked character (with a GUID) of a guild member, by name (the loot "not linked" check). Optional `linkedAt` (Unix seconds): when the site last linked the character; left out by an older site, ignored by an older addon. Without the uploader this is how a link is confirmed (3.3.9). |
 | `specs` | guild | `{ specs: { <CLASS>: [{ label, role }] } }` = site `CLASS_SPECS` |
 | `loot` | guild | `{ loot: [{ event, group, boss, item, name, winner\|null, wname, method\|null, at, ed\|null }] }` last 30 days, newest first, at most 500; TMB rows too (`method`, `ed` null; `event`, `group`, `boss` null when TMB had none). **No notes.** |
 | `receipts` | guild | `{ receipts: [{ id, type, ok, error?, reason?, applied?, entries?, at }] }` every `signup` and `loot` envelope that verified in the last 7 days, accepted or refused (3.4), newest first; `at` = when the site read it |
@@ -667,7 +669,7 @@ them like outbox strings. Never relayed: `chars:` sections (so no notes and no `
 `addon/Outbox.lua`: Pending (in the outbox) -> Relayed (a relay acknowledged it) or Sent (this PC's uploader wrote Feed.lua
 after the string was saved) -> Accepted / Refused (a receipt with `ok` / an error and reason) or Conflict (receipt
 `superseded`), and Expired (no receipt within 7 days). Answered and expired entries are removed 7 days later. Links have no
-receipts: the feed's `me.links` confirms them. `gbank`, `recipes` and `ranks` entries show only Pending and Sent.
+receipts: the feed's `me.links` confirms them, and so does the guild `chars` section (3.3.9): the character is listed with a `linkedAt` at or after the string's time less 10 minutes, or, from a site that sends no `linkedAt`, listed now and not listed when the string was made (a relink waits for `me` there). `gbank`, `recipes` and `ranks` entries show only Pending and Sent.
 
 ### 3.8 Master loot: `loot` v2, the `wishlists` section and the raid messages
 

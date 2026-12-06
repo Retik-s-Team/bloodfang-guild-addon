@@ -148,7 +148,12 @@ local function linkV2(code, quiet)
   local s = ns.encodeString("link", 2, env, secret)
   -- The uploader on this PC posts it from the outbox (contract/SPEC.md 3.3.9); pasting on the site stays the fallback.
   -- Never relayed to a guildmate: the site only takes a link string from the code owner's own uploader.
-  if ns.outbox then ns.outbox.put("link:" .. guid, "link", s, { label = "Link", sub = env.char.name, guid = guid, id = env.id }) end
+  if ns.outbox then
+    local e = ns.outbox.put("link:" .. guid, "link", s, { label = "Link", sub = env.char.name, guid = guid, id = env.id })
+    -- Whether the site's guild `chars` already listed this character when the string was made: with it, a later listing
+    -- proves nothing on a site that sends no `linkedAt` (Outbox.lua outbox.refresh).
+    if e and ns.feed and ns.feed.linkedChar and ns.feed.linkedChar(guid) then e.listedBefore = true end
+  end
   local relink = old and old.secret and old.lookup ~= lookup
   if not quiet then
     ns.showCopy("Copy this string and paste it on the site's Link page. Nothing comes back to paste here.", s)
