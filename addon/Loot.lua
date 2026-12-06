@@ -424,6 +424,7 @@ local function pattern(fmt)
 end
 -- The client's own locale strings (LOOT_ITEM etc.), so any language parses.
 local function parseLoot(msg)
+  if ns.unusable(msg) or type(msg) ~= "string" then return end
   local me = call(UnitName, "player")
   for _, p in ipairs({ { LOOT_ITEM_MULTIPLE, false }, { LOOT_ITEM, false }, { LOOT_ITEM_SELF_MULTIPLE, true }, { LOOT_ITEM_SELF, true } }) do
     local pat = pattern(p[1])
@@ -440,6 +441,7 @@ local function parseLoot(msg)
 end
 loot.parseLoot = parseLoot
 function loot.parseRoll(msg)
+  if ns.unusable(msg) or type(msg) ~= "string" then return nil end
   local pat = pattern(RANDOM_ROLL_RESULT)
   if not pat then return nil end
   local who, roll, lo, hi = msg:match(pat)
@@ -527,12 +529,12 @@ ns.on("LOOT_SLOT_CLEARED", function(slot) if slotRow[slot] then givenSlot[slot] 
 ns.on("LOOT_CLOSED", function() lootOpen = false changed() end)
 ns.on("CHAT_MSG_LOOT", function(msg)
   local s = session()
-  if not s or type(msg) ~= "string" then return end
+  if not s or ns.unusable(msg) or type(msg) ~= "string" then return end
   local who, link = parseLoot(msg)
   if who and link then award(s, who, link) end
 end)
 ns.on("CHAT_MSG_SYSTEM", function(msg)
-  if type(msg) ~= "string" then return end
+  if ns.unusable(msg) or type(msg) ~= "string" then return end
   local who, roll, lo, hi = loot.parseRoll(msg)
   if not who then return end
   if ns.ml and ns.ml.onRoll(who, roll, lo, hi) then return end -- a roll for the master looter's open prompt

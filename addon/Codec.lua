@@ -173,7 +173,12 @@ function ns.hkdf(salt, ikm, info, len)
 end
 
 -- ---------- Envelope ----------
-local function deflate() return ns.LibDeflate or (LibStub and LibStub("LibDeflate", true)) end
+local function deflate()
+  if ns.LibDeflate then return ns.LibDeflate end
+  local lib = LibStub and LibStub("LibDeflate", true)
+  if lib then ns.LibDeflate = lib end
+  return lib
+end
 function ns.randomHex(n)
   local t = {}
   for i = 1, n do t[i] = format("%02x", math.random(0, 255)) end
@@ -183,12 +188,14 @@ end
 function ns.encodeString(ty, v, env, secretHex)
   if secretHex then env.sig = ns.toHex(ns.hmac(ns.fromHex(secretHex), ns.jsonEncode(env))) end
   local L = deflate()
+  if not L then return nil end
   return "!BF:" .. ty .. ":v" .. v .. ":" .. L:EncodeForPrint(L:CompressDeflate(ns.jsonEncode(env), { level = 9 }))
 end
 function ns.decodeString(s, keepNull)
   local ty, v, body = (s or ""):gsub("^%s+", ""):gsub("%s+$", ""):match("^!BF:([a-z%-]+):v(%d+):(.+)$")
   if not ty then return nil, "bad_prefix" end
   local L = deflate()
+  if not L then return nil, "no_deflate" end
   local bin = L:DecodeForPrint(body)
   local txt = bin and L:DecompressDeflate(bin)
   local j = txt and ns.jsonDecode(txt, keepNull)

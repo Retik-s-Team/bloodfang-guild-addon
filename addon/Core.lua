@@ -148,7 +148,12 @@ local function linkV2(code, quiet)
   local s = ns.encodeString("link", 2, env, secret)
   -- The uploader on this PC posts it from the outbox (contract/SPEC.md 3.3.9); pasting on the site stays the fallback.
   -- Never relayed to a guildmate: the site only takes a link string from the code owner's own uploader.
-  if ns.outbox then ns.outbox.put("link:" .. guid, "link", s, { label = "Link", sub = env.char.name, guid = guid, id = env.id }) end
+  if ns.outbox then
+    local e = ns.outbox.put("link:" .. guid, "link", s, { label = "Link", sub = env.char.name, guid = guid, id = env.id })
+    -- Whether the site's guild `chars` already listed this character when the string was made: with it, a later listing
+    -- proves nothing on a site that sends no `linkedAt` (Outbox.lua outbox.refresh).
+    if e and ns.feed and ns.feed.linkedChar and ns.feed.linkedChar(guid) then e.listedBefore = true end
+  end
   local relink = old and old.secret and old.lookup ~= lookup
   if not quiet then
     ns.showCopy("Copy this string and paste it on the site's Link page. Nothing comes back to paste here.", s)
@@ -266,6 +271,20 @@ function ns.on(event, fn)
   ns.events[event] = ns.events[event] or {}
   table.insert(ns.events[event], fn)
   return true
+end
+-- Secret values (WoW Forever / Midnight): tainted addon code cannot index, match or compare them.
+-- issecretvalue / canaccessvalue are missing on older clients; those values stay usable.
+-- canaccessvalue is the tighter check (whether this caller may operate on the value).
+function ns.unusable(v)
+  if canaccessvalue then
+    local ok, access = pcall(canaccessvalue, v)
+    if ok then return not access end
+  end
+  if issecretvalue then
+    local ok, secret = pcall(issecretvalue, v)
+    if ok and secret then return true end
+  end
+  return false
 end
 ev:SetScript("OnEvent", function(_, event, ...) for _, fn in ipairs(ns.events[event]) do fn(...) end end)
 -- This WoW account's id: random, made once, kept in the account-wide SavedVariables. It doesn't use math.random, so the

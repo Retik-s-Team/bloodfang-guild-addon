@@ -840,7 +840,7 @@ handlers()
 
 -- Raid chat "pass" from a prompted raider counts as Pass.
 local function onChat(msg, sender)
-  if type(msg) ~= "string" or not ml.openPrompt() then return end
+  if ns.unusable(msg) or ns.unusable(sender) or type(msg) ~= "string" or not ml.openPrompt() then return end
   if msg:lower():gsub("^%s+", ""):gsub("%s+$", "") == "pass" then ml.onPass(sender) end
 end
 ns.on("CHAT_MSG_RAID", onChat)

@@ -57,6 +57,7 @@ local function locMsg()
 end
 
 ns.on("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
+  if ns.unusable(prefix) or ns.unusable(msg) or ns.unusable(sender) then return end
   if prefix ~= ns.prefix or type(msg) ~= "string" then return end
   local me = ns.me() if sender == me.name .. "-" .. me.realm or sender == me.name then return end
   local cmd, rest = msg:match("^(%u+):?(.*)$")

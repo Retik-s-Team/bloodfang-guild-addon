@@ -21,6 +21,8 @@ assert files[0] == "Config.lua", files
 # update can't replace it.
 assert "Feed.lua" in files and f"{name}/Feed.lua" not in names, "Feed.lua must be listed in the TOC and not shipped"
 files = [f for f in files if f != "Feed.lua"]
+assert "Libs/LibDeflate.lua" in files, "LibDeflate must be listed in the TOC load order"
+assert files.index("Libs/LibDeflate.lua") < files.index("Relay.lua")
 for f in files: assert f"{name}/{f}" in names, f
 config = z.read(f"{name}/Config.lua").decode()
 want_key = sys.argv[5] if len(sys.argv) > 5 else ""

@@ -92,6 +92,7 @@ function feed.offer(s, from)
   if v and v.scope == s.scope and v.t == s.t and v.sig == s.sig then
     store(s, from)
     changed()
+    if ns.outbox then ns.outbox.refresh() end -- a relayed or cached section may answer a waiting link or sign-up
     return "used"
   end
   queue[#queue + 1] = { s = s, from = from, job = ns.ed25519Job(ns.fromHex(ns.sitePubKey), feed.message(s), ns.fromHex(s.sig)) }

@@ -20,6 +20,15 @@ R12 (owner round 3) account-wide SavedVariables: an account id made once, charac
 R13 raid roles (site src/lib/raid-roles.ts): Tank, Healer, DPS; MELEE and RANGED read as DPS. signup v2 carries an optional
     `role` (TANK, HEALER or DPS; anything else is refused with reason "role"); without it the payload is the older one;
     withdraw is unchanged; a pending entry without a role (older addon) still loads and sends.
+R14 relay bulk send: uses the compression library from the addon table or from LibStub; if it is missing, the transfer
+    is sent uncompressed with one sync-log warning and does not throw, and the receiver still accepts it.
+R15 secret chat values (WoW Forever / Midnight): issecretvalue / canaccessvalue; a secret CHAT_MSG_SYSTEM / CHAT_MSG_LOOT
+    / CHAT_MSG_RAID / CHAT_MSG_ADDON payload is skipped without throwing; a normal string still parses; older clients
+    without those globals are unchanged.
+R16 link confirmation without the uploader: the guild `chars` section (relayable; `me` never is) confirms a waiting link
+    string. With the site's `linkedAt`: listed and linkedAt >= the string's time - 600 (first link and relink). On an older
+    site (no `linkedAt`): listed, and not listed when the string was made. A relayed section flips the chip live; me.links
+    still works (R8).
 """
 import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -818,8 +827,205 @@ def r12_account_storage(label):
     check(re.fullmatch(r"[0-9a-f]{16}", acct2 or "") and acct2 != acct, label, "R12 another account, another id", acct, acct2)
 
 
+
+def r14_relay_bulk_lib(label):
+    """Bulk send uses the compression library from the addon table or LibStub, and does not throw if it is missing."""
+
+    def pair():
+        a, nsa = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=FEED_LUA)
+        harness.login(a)
+        a.eval("function(ns) ns.feed.verifyNow() end")(nsa)
+        b, nsb = harness.new(label, guid="Player-1234-0ABCDEF3", t0=GOLD_T + 60,
+                             db="{ chars = { ['Player-1234-0ABCDEF3'] = { secret = '%s' } }, outbox = {}, settings = {} }" % ("66" * 32))
+        b.execute("E2E_NAME = 'Testbench' UnitFullName = function() return 'Testbench', 'Example' end UnitClass = function() return 'Mage', 'MAGE' end")
+        harness.login(b)
+        return a, nsa, b, nsb
+
+    def deliver_guild(a, b, nsb):
+        a.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testbench-Example")
+        log = []
+        for _ in range(80):
+            for x in (a, b):
+                x.globals().E2E_ADVANCE(0.5)
+            log += wire(a, b, "Testbench", "Testchar-Example")
+            if sections(b, nsb) == GUILD:
+                break
+        b.eval("function(ns) ns.feed.verifyNow() end")(nsb)
+        return log
+
+    def bodies(log):
+        return [m[1].split(":", 3)[3] for m in log if re.match(r"^D\w{4}:", m[1])]
+
+    # Library on the addon table (normal load).
+    a, nsa, b, nsb = pair()
+    check(a.eval("function(ns) return ns.LibDeflate ~= nil end")(nsa), label, "R14 library loaded")
+    log = deliver_guild(a, b, nsb)
+    check(sections(b, nsb) == GUILD, label, "R14 with library", sections(b, nsb))
+
+    # Only LibStub has the library (another addon already loaded it; the addon's table was never set).
+    a, nsa, b, nsb = pair()
+    a.eval("""function(ns)
+      local lib = ns.LibDeflate
+      ns.LibDeflate = nil
+      LibStub = function(name)
+        if name == "LibDeflate" then return lib end
+      end
+    end""")(nsa)
+    log = deliver_guild(a, b, nsb)
+    check(sections(b, nsb) == GUILD, label, "R14 via LibStub only", sections(b, nsb))
+    chunks = bodies(log)
+    check(chunks and not any(x.startswith("{") for x in chunks), label, "R14 LibStub path is compressed", chunks[:1])
+
+    # No library at all: no throw, uncompressed chunks, one warning, and the receiver still accepts them.
+    a, nsa, b, nsb = pair()
+    a.eval("function(ns) ns.LibDeflate = nil LibStub = nil end")(nsa)
+    log = deliver_guild(a, b, nsb)
+    check(sections(b, nsb) == GUILD, label, "R14 without library", sections(b, nsb))
+    chunks = bodies(log)
+    check(chunks and any(x.startswith("{") for x in chunks), label, "R14 missing library sends uncompressed", chunks[:1])
+    notes = [l for l in log_lines(a) if "compression library is missing" in l]
+    check(len(notes) == 1, label, "R14 one missing-library note", log_lines(a))
+
+
+
+def r15_secret_chat(label):
+    """Secret chat/system payloads are skipped without throwing; normal strings still parse."""
+    lua, ns = loot_runtime(label, ml=True)
+    fire = lua.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    # Older client (no issecretvalue / canaccessvalue): parseRoll still works.
+    who, roll, lo, hi = lua.eval("function(ns) return ns.loot.parseRoll('Testwin rolls 96 (1-100)') end")(ns)
+    check((who, roll, lo, hi) == ("Testwin", 96, 1, 100), label, "R15 parseRoll without secret API", (who, roll, lo, hi))
+
+    # issecretvalue true: parseRoll returns nil and CHAT_MSG_SYSTEM / CHAT_MSG_LOOT do not throw.
+    lua.execute("issecretvalue = function() return true end")
+    check(lua.eval("function(ns) return ns.unusable('x') end")(ns) is True, label, "R15 unusable when secret")
+    parsed = lua.eval("function(ns) return ns.loot.parseRoll('Testwin rolls 50 (1-100)') end")(ns)
+    check(parsed is None, label, "R15 parseRoll skips a secret string", parsed)
+    loot_parsed = lua.eval("function(ns) return ns.loot.parseLoot('Testwin receives loot: |Hitem:17204::|h[Eye]|h|r.') end")(ns)
+    check(loot_parsed is None, label, "R15 parseLoot skips a secret string", loot_parsed)
+    ok, err = lua.eval("""function()
+      local ok, err = pcall(function()
+        E2E_FIRE("CHAT_MSG_SYSTEM", "Testwin rolls 50 (1-100)")
+        E2E_FIRE("CHAT_MSG_LOOT", "Testwin receives loot: |cffa335ee|Hitem:17204::|h[Eye]|h|r.")
+        E2E_FIRE("CHAT_MSG_RAID", "pass", "Testwin-Example")
+        E2E_FIRE("CHAT_MSG_ADDON", "GUILDADDON", "HI uploader=1 rev=0a1b2c3d t=1", "GUILD", "Testwin-Example")
+      end)
+      return ok, err
+    end""")()
+    check(ok is True, label, "R15 secret events do not throw", err)
+
+    # canaccessvalue true: a secret value this caller may still operate on is parsed.
+    lua.execute("canaccessvalue = function() return true end")
+    got = lua.eval("function(ns) return ns.loot.parseRoll('Testwin rolls 77 (1-100)') end")(ns)
+    check(list(got)[:2] == ["Testwin", 77], label, "R15 parseRoll when canaccessvalue allows it", got)
+
+    # canaccessvalue false wins over a false issecretvalue (inaccessible for any reason).
+    lua.execute("issecretvalue = function() return false end canaccessvalue = function() return false end")
+    check(lua.eval("function(ns) return ns.loot.parseRoll('Testwin rolls 12 (1-100)') end")(ns) is None, label, "R15 skipped when canaccessvalue is false")
+
+    # Restore: no secret API, a later roll still files (existing behaviour).
+    lua.execute("issecretvalue = nil canaccessvalue = nil")
+    got = lua.eval("function(ns) return ns.loot.parseRoll('Testbench rolls 40 (1-99)') end")(ns)
+    check(list(got)[:2] == ["Testbench", 40], label, "R15 parseRoll after clearing secret API", got)
+
+
+# ---------- R16: link confirmation from the guild chars section ----------
+MEMBER = "Player-1234-0ABCDEF3"
+CODE_B = "0123456789ABCDEFGHJKMNPQRS"  # a second valid 26-character code (Crockford alphabet, no I L O U)
+
+
+def chars_sec(t, rows):
+    return signing.section("chars", "guild", t, {"chars": rows})
+
+
+def char_row(guid, name, cls, at=None):
+    r = {"guid": guid, "name": name, "class": cls, "level": 60}
+    if at is not None:
+        r["linkedAt"] = at
+    return r
+
+
+def member(label, db="{ chars = {}, outbox = {}, settings = {} }", t0=GOLD_T + 60):
+    """Testbench: a mage on this PC without the uploader (nothing in Feed.lua)."""
+    b, nsb = harness.new(label, guid=MEMBER, t0=t0, db=db)
+    b.execute("E2E_NAME = 'Testbench' UnitFullName = function() return 'Testbench', 'Example' end UnitClass = function() return 'Mage', 'MAGE' end")
+    harness.login(b)
+    return b, nsb
+
+
+def link_state(lua):
+    return lua.eval("function() local e = GuildaddonDB.outbox['link:' .. E2E_GUID] return e and e.state, e and e.receiptAt, e and e.t end")()
+
+
+def chip(lua, ns):
+    return lua.eval("function(ns) return ns.ui.K.linkState(E2E_GUID) end")(ns)
+
+
+def relay_section(lua, ns, sec):
+    """A guild section as a relay delivers it: offered, then verified over the following frames (no verifyNow)."""
+    r = lua.eval("function(ns, s) return ns.feed.offer(s, 'relay:Testchar') end")(ns, lua.table_from(sec))
+    lua.globals().E2E_ADVANCE(0)
+    return r
+
+
+def r16_link_via_guild_chars(label):
+    # First link, no uploader, over a real relay: Testchar's PC has the uploader and its Feed.lua lists Testbench with linkedAt
+    # after the string was made. The link string is never relayed; the chars section is.
+    feed = golden.feed_lua(signing.feed([chars_sec(GOLD_T + 200, [char_row(GOLD_GUID, "Testchar", "PRIEST", GOLD_T - 5000),
+                                                                  char_row(MEMBER, "Testbench", "MAGE", GOLD_T + 180)])]), fetched=GOLD_T + 30)
+    a, nsa = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 60, feed_lua=feed)
+    harness.login(a)
+    a.eval("function(ns) ns.feed.verifyNow() end")(nsa)
+    b, nsb = member(label)
+    ok = b.eval("function(ns, c) return ns.linkStart(c, true).ok end")(nsb, golden.LINK_TEST_CODE)
+    st = link_state(b)
+    check(ok and st[0] == "Pending" and chip(b, nsb) == "pending", label, "R16 first link waits", list(st), chip(b, nsb))
+    check(b.eval("function(ns) return ns.feed.uploaderHere() end")(nsb) is False, label, "R16 no uploader here")
+    a.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testbench-Example")
+    for _ in range(80):
+        for x in (a, b):
+            x.globals().E2E_ADVANCE(0.5)
+        wire(a, b, "Testbench", "Testchar-Example")
+        if link_state(b)[0] == "Accepted":
+            break
+    st = link_state(b)
+    check(st[0] == "Accepted" and st[1] == GOLD_T + 180, label, "R16 relayed chars confirm the link live", list(st))
+    check(chip(b, nsb) == "linked", label, "R16 chip flips", chip(b, nsb))
+
+    # Relink: Testbench is listed already (old link time). A new string is queued; only a link time after it confirms.
+    b, nsb = member(label, db="{ chars = { ['%s'] = { secret = '%s' } }, outbox = {}, settings = {} }" % (MEMBER, "66" * 32))
+    old = GOLD_T - 86400
+    relay_section(b, nsb, chars_sec(GOLD_T - 100, [char_row(MEMBER, "Testbench", "MAGE", old)]))
+    ok = b.eval("function(ns, c) return ns.linkStart(c, true).ok end")(nsb, CODE_B)
+    check(ok and link_state(b)[0] == "Pending" and chip(b, nsb) == "pending", label, "R16 relink waits", list(link_state(b)))
+    t = link_state(b)[2]
+    relay_section(b, nsb, chars_sec(GOLD_T + 5, [char_row(MEMBER, "Testbench", "MAGE", old), char_row(GOLD_GUID, "Testchar", "PRIEST", old)]))
+    check(link_state(b)[0] == "Pending", label, "R16 relink: the old link time doesn't confirm", list(link_state(b)))
+    relay_section(b, nsb, chars_sec(GOLD_T + 6, [char_row(MEMBER, "Testbench", "MAGE", t - 601)]))
+    check(link_state(b)[0] == "Pending", label, "R16 relink: just before the 10 minute slack", list(link_state(b)))
+    relay_section(b, nsb, chars_sec(GOLD_T + 7, [char_row(MEMBER, "Testbench", "MAGE", t + 90)]))
+    st = link_state(b)
+    check(st[0] == "Accepted" and st[1] == t + 90 and chip(b, nsb) == "linked", label, "R16 relink confirmed by linkedAt", list(st), chip(b, nsb))
+
+    # Old site (no linkedAt): listed now and not before the string was made: confirmed. Listed before: waits (a relink).
+    b, nsb = member(label)
+    relay_section(b, nsb, chars_sec(GOLD_T - 100, [char_row(GOLD_GUID, "Testchar", "PRIEST")]))
+    b.eval("function(ns, c) return ns.linkStart(c, true).ok end")(nsb, golden.LINK_TEST_CODE)
+    check(link_state(b)[0] == "Pending", label, "R16 old site: waits")
+    relay_section(b, nsb, chars_sec(GOLD_T + 5, [char_row(GOLD_GUID, "Testchar", "PRIEST")]))
+    check(link_state(b)[0] == "Pending", label, "R16 old site: not listed yet", list(link_state(b)))
+    relay_section(b, nsb, chars_sec(GOLD_T + 6, [char_row(GOLD_GUID, "Testchar", "PRIEST"), char_row(MEMBER, "Testbench", "MAGE")]))
+    check(link_state(b)[0] == "Accepted" and chip(b, nsb) == "linked", label, "R16 old site: listed after the string was made", list(link_state(b)))
+    b, nsb = member(label, db="{ chars = { ['%s'] = { secret = '%s' } }, outbox = {}, settings = {} }" % (MEMBER, "66" * 32))
+    relay_section(b, nsb, chars_sec(GOLD_T - 100, [char_row(MEMBER, "Testbench", "MAGE")]))
+    b.eval("function(ns, c) return ns.linkStart(c, true).ok end")(nsb, CODE_B)
+    relay_section(b, nsb, chars_sec(GOLD_T + 5, [char_row(MEMBER, "Testbench", "MAGE"), char_row(GOLD_GUID, "Testchar", "PRIEST")]))
+    check(link_state(b)[0] == "Pending" and chip(b, nsb) == "pending", label, "R16 old site relink: can't be told apart, waits for me", list(link_state(b)))
+
+
 TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
-         r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role]
+         r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role,
+         r14_relay_bulk_lib, r15_secret_chat, r16_link_via_guild_chars]
 
 
 def main():
