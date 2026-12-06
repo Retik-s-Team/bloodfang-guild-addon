@@ -22,6 +22,9 @@ R13 raid roles (site src/lib/raid-roles.ts): Tank, Healer, DPS; MELEE and RANGED
     withdraw is unchanged; a pending entry without a role (older addon) still loads and sends.
 R14 relay bulk send: uses the compression library from the addon table or from LibStub; if it is missing, the transfer
     is sent uncompressed with one sync-log warning and does not throw, and the receiver still accepts it.
+R15 secret chat values (WoW Forever / Midnight): issecretvalue / canaccessvalue; a secret CHAT_MSG_SYSTEM / CHAT_MSG_LOOT
+    / CHAT_MSG_RAID / CHAT_MSG_ADDON payload is skipped without throwing; a normal string still parses; older clients
+    without those globals are unchanged.
 """
 import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -880,9 +883,51 @@ def r14_relay_bulk_lib(label):
     check(len(notes) == 1, label, "R14 one missing-library note", log_lines(a))
 
 
+
+def r15_secret_chat(label):
+    """Secret chat/system payloads are skipped without throwing; normal strings still parse."""
+    lua, ns = loot_runtime(label, ml=True)
+    fire = lua.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    # Older client (no issecretvalue / canaccessvalue): parseRoll still works.
+    who, roll, lo, hi = lua.eval("function(ns) return ns.loot.parseRoll('Testwin rolls 96 (1-100)') end")(ns)
+    check((who, roll, lo, hi) == ("Testwin", 96, 1, 100), label, "R15 parseRoll without secret API", (who, roll, lo, hi))
+
+    # issecretvalue true: parseRoll returns nil and CHAT_MSG_SYSTEM / CHAT_MSG_LOOT do not throw.
+    lua.execute("issecretvalue = function() return true end")
+    check(lua.eval("function(ns) return ns.unusable('x') end")(ns) is True, label, "R15 unusable when secret")
+    parsed = lua.eval("function(ns) return ns.loot.parseRoll('Testwin rolls 50 (1-100)') end")(ns)
+    check(parsed is None, label, "R15 parseRoll skips a secret string", parsed)
+    loot_parsed = lua.eval("function(ns) return ns.loot.parseLoot('Testwin receives loot: |Hitem:17204::|h[Eye]|h|r.') end")(ns)
+    check(loot_parsed is None, label, "R15 parseLoot skips a secret string", loot_parsed)
+    ok, err = lua.eval("""function()
+      local ok, err = pcall(function()
+        E2E_FIRE("CHAT_MSG_SYSTEM", "Testwin rolls 50 (1-100)")
+        E2E_FIRE("CHAT_MSG_LOOT", "Testwin receives loot: |cffa335ee|Hitem:17204::|h[Eye]|h|r.")
+        E2E_FIRE("CHAT_MSG_RAID", "pass", "Testwin-Example")
+        E2E_FIRE("CHAT_MSG_ADDON", "GUILDADDON", "HI uploader=1 rev=0a1b2c3d t=1", "GUILD", "Testwin-Example")
+      end)
+      return ok, err
+    end""")()
+    check(ok is True, label, "R15 secret events do not throw", err)
+
+    # canaccessvalue true: a secret value this caller may still operate on is parsed.
+    lua.execute("canaccessvalue = function() return true end")
+    got = lua.eval("function(ns) return ns.loot.parseRoll('Testwin rolls 77 (1-100)') end")(ns)
+    check(list(got)[:2] == ["Testwin", 77], label, "R15 parseRoll when canaccessvalue allows it", got)
+
+    # canaccessvalue false wins over a false issecretvalue (inaccessible for any reason).
+    lua.execute("issecretvalue = function() return false end canaccessvalue = function() return false end")
+    check(lua.eval("function(ns) return ns.loot.parseRoll('Testwin rolls 12 (1-100)') end")(ns) is None, label, "R15 skipped when canaccessvalue is false")
+
+    # Restore: no secret API, a later roll still files (existing behaviour).
+    lua.execute("issecretvalue = nil canaccessvalue = nil")
+    got = lua.eval("function(ns) return ns.loot.parseRoll('Testbench rolls 40 (1-99)') end")(ns)
+    check(list(got)[:2] == ["Testbench", 40], label, "R15 parseRoll after clearing secret API", got)
+
+
 TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
          r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role,
-         r14_relay_bulk_lib]
+         r14_relay_bulk_lib, r15_secret_chat]
 
 
 def main():

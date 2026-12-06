@@ -267,6 +267,20 @@ function ns.on(event, fn)
   table.insert(ns.events[event], fn)
   return true
 end
+-- Secret values (WoW Forever / Midnight): tainted addon code cannot index, match or compare them.
+-- issecretvalue / canaccessvalue are missing on older clients; those values stay usable.
+-- canaccessvalue is the tighter check (whether this caller may operate on the value).
+function ns.unusable(v)
+  if canaccessvalue then
+    local ok, access = pcall(canaccessvalue, v)
+    if ok then return not access end
+  end
+  if issecretvalue then
+    local ok, secret = pcall(issecretvalue, v)
+    if ok and secret then return true end
+  end
+  return false
+end
 ev:SetScript("OnEvent", function(_, event, ...) for _, fn in ipairs(ns.events[event]) do fn(...) end end)
 -- This WoW account's id: random, made once, kept in the account-wide SavedVariables. It doesn't use math.random, so the
 -- addon's other random values (export ids, link nonces) stay as they were.

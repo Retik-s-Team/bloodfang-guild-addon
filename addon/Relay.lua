@@ -407,6 +407,7 @@ local function chunk(sender, kind, msg)
 end
 
 local function onMessage(prefix, msg, channel, sender)
+  if ns.unusable(prefix) or ns.unusable(msg) or ns.unusable(sender) then return end
   if prefix ~= ns.prefix or type(msg) ~= "string" or isMe(sender) then return end
   if channel == "GUILD" then
     local up, rev, t = msg:match("^HI uploader=(%d) rev=(%x+) t=(%d+)$")
@@ -449,7 +450,7 @@ ns.on("CHAT_MSG_ADDON", onMessage)
 -- "<name> has come online." (ERR_FRIEND_ONLINE_SS, for friends and guild members): the name, or nil.
 local onlinePattern
 local function onlineName(msg)
-  if type(msg) ~= "string" then return nil end
+  if ns.unusable(msg) or type(msg) ~= "string" then return nil end
   if not onlinePattern then
     if type(ERR_FRIEND_ONLINE_SS) ~= "string" then return nil end
     local p = ERR_FRIEND_ONLINE_SS:gsub("([%^%$%(%)%.%[%]%*%+%-%?|])", "%%%1")

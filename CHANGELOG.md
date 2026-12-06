@@ -6,6 +6,7 @@ source carries it. Pushing the tag publishes the release.
 ## 0.3.2
 
 - Relay: a bulk feed transfer no longer throws when the compression library is already loaded by another addon (the relay looked only at its own table, not LibStub). If the library is missing entirely, the transfer is sent uncompressed and one warning is written to the sync log, instead of an error. Export strings also return nothing instead of throwing in that case (not verified in game).
+- Chat and system lines the client has marked secret (during a raid encounter or other chat lockdown on WoW Forever) are skipped instead of throwing when the addon tries to read them. That includes /roll parse, loot award chat, "has come online", raid-chat "pass", and addon whispers. Rolls and loot chat still parse when the line is not secret. Not verified in game.
 
 ## 0.3.1 (Dec 4, 2026)
 - Home and Sync layout (not verified in game):
