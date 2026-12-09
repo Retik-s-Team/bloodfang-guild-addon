@@ -7,10 +7,11 @@ local UI = ns.ui
 local K = UI.K
 local api = K.api
 
+-- Not a page of its own any more: Settings draws it as its Characters tab (UI/Settings.lua), with the Characters /
+-- Link this character switch in the header. Its state stays in UI.state("chars"); UI.show("chars", ...) lands there.
 local page = { id = "chars", label = "Characters" }
-local TABS = { { label = "Characters", id = "list" }, { label = "Link this character", id = "link" } }
-function page.tabs() return TABS end
-function page.head() return "Characters", "Link a character to your account on the guild site" end
+page.TABS = { { label = "Characters", id = "list" }, { label = "Link this character", id = "link" } }
+page.sub = "Link a character to your account on the guild site"
 
 local NEEDS = { ["not-linked"] = true, relink = true }
 function page.badge()
@@ -476,4 +477,5 @@ function page.render(c, st, bw, bh, o, ow, oh)
   drawList(c, st, bw, bh)
 end
 
-UI.register(page)
+UI.charsPage = page
+UI.state("chars")

@@ -9,7 +9,11 @@ local UI = ns.ui
 local K = UI.K
 
 UI.pages, UI.pst = UI.pages or {}, UI.pst or {}
-UI.ORDER = { { head = "Guild" }, "home", "chars", "raids", "loot", { head = "Addon" }, "sync", "set" }
+UI.ORDER = { { head = "Guild" }, "home", "raids", "loot", { head = "Addon" }, "sync", "set" }
+-- Old page ids that now live inside another page: Characters is Settings' Characters tab (UI/Settings.lua). Its own state
+-- (the list or the Link view, the link flow) stays in UI.state("chars"), so UI.show("chars", { tab = "link" }) and
+-- `<cmd> show chars` still work and land on Settings > Characters.
+UI.ALIAS = { chars = { page = "set", tab = "chars" } }
 UI.current = "home"
 local W_DEFAULT, H_DEFAULT = 940, 640
 local SIDE_W, FOOT_H = 184, 44
@@ -489,6 +493,16 @@ end
 
 -- ---------------------------------------------------------------- open / close
 function UI.show(id, patch)
+  local alias = id and UI.ALIAS[id]
+  if alias then
+    if patch then
+      local st = UI.state(id)
+      for k, v in pairs(patch) do st[k] = v end
+    end
+    local st = UI.state(alias.page)
+    if st.tab ~= alias.tab then st.tab, st.bodyScroll = alias.tab, 0 end
+    return UI.show(alias.page)
+  end
   build()
   if id and UI.pages[id] and id ~= UI.current then
     UI.current = id
@@ -512,7 +526,7 @@ if ns.commands then
   -- `<cmd> show` (and, once Core routes it, `<cmd>` alone) opens the window.
   ns.commands.show = function(arg)
     local id = arg and arg:lower() or ""
-    UI.show(UI.pages[id] and id or nil)
+    UI.show((UI.pages[id] or UI.ALIAS[id]) and id or nil)
   end
 end
 if ns.on then

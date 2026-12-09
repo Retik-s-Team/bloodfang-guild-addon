@@ -133,7 +133,7 @@ def t_window_size_stable(label):
 
     # nav pages
     for i, (pid, name) in enumerate((
-            ("home", "Home"), ("chars", "Characters"), ("raids", "Raids & Signups"),
+            ("home", "Home"), ("raids", "Raids & Signups"),
             ("loot", "Loot"), ("sync", "Sync"), ("set", "Settings")), start=1):
         visit("nav " + name, lambda i=i: click(side(ns, "nav%d" % i)))
         # every tab on that page
@@ -170,22 +170,22 @@ def t_window_size_stable(label):
 # ---------------------------------------------------------------- chrome: sidebar, header, tabs, footer
 def t_chrome(label):
     lua, ns = F.build(label, "a")
-    labels = [text(side(ns, "nav%dLabel" % i)) for i in range(1, 7)]
-    check(labels == ["Home", "Characters", "Raids & Signups", "Loot", "Sync", "Settings"], label, "nav order", labels)
-    ys = [rect(lua, side(ns, "nav%dLabel" % i))[1] for i in range(1, 7)]
+    labels = [text(side(ns, "nav%dLabel" % i)) for i in range(1, 6)]
+    check(labels == ["Home", "Raids & Signups", "Loot", "Sync", "Settings"], label, "nav order", labels)
+    ys = [rect(lua, side(ns, "nav%dLabel" % i))[1] for i in range(1, 6)]
     check(ys == sorted(ys) and ys[1] - ys[0] > 29, label, "nav rows stacked 30 px", ys)
     check(shown(side(ns, "nav1Bar")) and not shown(side(ns, "nav2Bar")), label, "active bar on Home only")
     bar = rect(lua, side(ns, "nav1Bar"))
     check(abs(bar[2] - 2) < .01 and abs(bar[0] - win_px(lua, ns)[0]) < 1, label, "2 px crimson bar at the left edge", bar)
     check(text(side(ns, "brand")) == "GUILD ADDON" and text(side(ns, "version")).startswith("Guild addon "), label, "brand from ns.title")
-    check(text(side(ns, "nav2Tag").label) == "2", label, "Characters badge counts not linked + relink", text(side(ns, "nav2Tag").label))
-    check(text(side(ns, "nav3Tag").label) == "1", label, "Raids badge: one unanswered upcoming raid")
-    check(shown(side(ns, "nav5Dot")), label, "Sync dot when nothing waits")
+    check(text(side(ns, "nav5Tag").label) == "2", label, "Characters badge (on Settings) counts not linked + relink", text(side(ns, "nav5Tag").label))
+    check(text(side(ns, "nav2Tag").label) == "1", label, "Raids badge: one unanswered upcoming raid")
+    check(shown(side(ns, "nav4Dot")), label, "Sync dot when nothing waits")
     check(text(foot(ns, "text")) == "/ga to open · drag the title to move", label, "footer hint", text(foot(ns, "text")))
     # switching pages
-    click(side(ns, "nav3"))
+    click(side(ns, "nav2"))
     check(ns.ui.current == "raids" and text(head(ns, "title")) == "Raids & Signups", label, "nav switches page")
-    check(shown(side(ns, "nav3Bar")) and not shown(side(ns, "nav1Bar")), label, "active bar moves")
+    check(shown(side(ns, "nav2Bar")) and not shown(side(ns, "nav1Bar")), label, "active bar moves")
     tab2 = head(ns, "tab2Hit")
     click(tab2)
     check(ns.ui.pst.raids.tab == "mine", label, "tab click")
@@ -378,7 +378,7 @@ def t_first_run(label):
     check(ns.ui.current == "sync", label, "overview opens the Sync page")
     lua, ns = F.build(label, "a2")
     click(body(ns, "linkBtn"))
-    check(ns.ui.current == "chars" and ns.ui.pst.chars.tab == "link", label, "goes to the link tab")
+    check(ns.ui.current == "set" and ns.ui.pst.set.tab == "chars" and ns.ui.pst.chars.tab == "link", label, "goes to the link tab")
     # linked, site data present but a raid night coming: the overview names it (first run with no feed shows none)
     lua, ns = F.build(label, "a")
     ev(lua, "function(ns) ns.db().chars[UnitGUID('player')] = nil ns.ui.show('home') end", ns)
@@ -526,7 +526,7 @@ def t_characters_merged(label):
     check(text(tip.GetLine(tip, 1)) == "Linked" and "another WoW account" in text(tip.GetLine(tip, 2)), label, "merged: feed-only tooltip",
           text(tip.GetLine(tip, 2)))
     # the badge still counts this account's characters that need action only
-    check(text(side(ns, "nav2Tag").label) == "2", label, "merged: badge unchanged", text(side(ns, "nav2Tag").label))
+    check(text(side(ns, "nav5Tag").label) == "2", label, "merged: badge unchanged", text(side(ns, "nav5Tag").label))
 
 
 def t_characters_merged_local_unchanged(label):
@@ -770,7 +770,7 @@ def t_loot(label):
     check(text(body(ns, "r1M")) == "MS roll 96", label, "method with roll")
     check(text(body(ns, "r3WN")) == "None yet", label, "needs winner cell")
     check(shown(body(ns, "r1E")) and shown(head(ns, "addRow")), label, "ML edits")
-    check(text(side(ns, "nav4Tag").label) == "12", label, "red loot badge", text(side(ns, "nav4Tag").label))
+    check(text(side(ns, "nav3Tag").label) == "12", label, "red loot badge", text(side(ns, "nav3Tag").label))
     check(text(head(ns, "pendingChip").label) == "12 pending upload", label, "pending chip")
     ys = [rect(lua, body(ns, "r%dT" % i))[1] for i in (1, 2, 3)]
     check(abs((ys[1] - ys[0]) - 34) < 1, label, "rows 34 px")
@@ -871,7 +871,7 @@ def t_sync_page(label):
     check(text(body(ns, "d1C").label) == "Fresh", label, "raids fresh")
     chips = [text(body(ns, "o%dC" % i).label) for i in (1, 2, 3) if body(ns, "o%dC" % i)]
     check("Pending" in chips and "Conflict" in chips and any(c.startswith("Relayed") for c in chips), label, "outbox states", chips)
-    check(text(side(ns, "nav5Tag").label) == "3", label, "amber Sync badge")
+    check(text(side(ns, "nav4Tag").label) == "3", label, "amber Sync badge")
     check(text(side(ns, "foot2")).startswith("Relay: "), label, "sidebar relay line", text(side(ns, "foot2")))
     check(text(foot(ns, "text")).startswith("Site data loads on login or reload"), label, "f1 footer")
     check(foot(ns, "close") is None or not shown(foot(ns, "close")), label, "f1 footer has no Close")
@@ -1648,7 +1648,7 @@ def t_card_subtitle(label):
 
 
 def t_small_text(label):
-    """Item 5: "Fresh · updated 10 min ago"; the main-character tick is green; Past raids has its own subtitle."""
+    """Item 5: "Fresh · updated 10 min ago"; the main-character tick is green; there is no Past raids tab."""
     lua, ns = F.build(label, "c1")
     K = ns.ui.K
     for sec, want in ((30, "updated 1 min ago"), (600, "updated 10 min ago"), (7200, "updated 2 h ago"), (86400, "updated 1 day ago"), (3 * 86400, "updated 3 days ago")):
@@ -1668,9 +1668,9 @@ def t_small_text(label):
     lua, ns = F.build(label, "c1")
     check("check who's going" in text(head(ns, "sub")), label, "raids subtitle")
     F._show(lua, ns, "raids", tab="past")
-    sub = text(head(ns, "sub"))
-    check(sub and "check who's going" not in sub, label, "past raids subtitle", sub)
-    check(shown(body(ns, "past")), label, "past banner unchanged")
+    tabs = [text(head(ns, "tab%d" % i)) for i in range(1, 6) if shown(head(ns, "tab%d" % i))]
+    check("Past raids" not in tabs and ns.ui.pst.raids.tab == "raids", label, "no Past raids tab: a stale past tab shows Raids", tabs)
+    check(not shown(body(ns, "past")), label, "no past banner")
 
 
 def t_side_status(label):
@@ -2824,6 +2824,358 @@ def t_home_next_raid_count_line(label):
     txt = text(body(ns, "tile1Text"))
     check("\n" in txt and txt.split("\n")[-1].endswith("signed up"), label, "signup count on its own line", txt)
 
+
+# ---------------------------------------------------------------- Raids: no Past raids tab
+def t_raids_no_past_tab(label):
+    """The Raids & Signups list has two tabs, Raids and My signups; a stored "past" tab shows Raids."""
+    lua, ns = F.build(label, "c1")
+    tabs = [text(head(ns, "tab%d" % i)) for i in (1, 2, 3) if shown(head(ns, "tab%d" % i))]
+    check(tabs == ["Raids", "My signups"], label, "list tabs", tabs)
+    alltext = " ".join(texts(F.dump_json(lua)))
+    check("Past raids" not in alltext, label, "no Past raids anywhere on the list")
+    F._show(lua, ns, "raids", tab="past")
+    check(ns.ui.pst.raids.tab == "raids", label, "a stored past tab falls back to raids", ns.ui.pst.raids.tab)
+    check(body(ns, "past") is None or not shown(body(ns, "past")), label, "no past banner")
+    check(shown(body(ns, "upSec")) and shown(body(ns, "allSec")), label, "the Raids tab's sections show")
+    check("check who's going" in text(head(ns, "sub")), label, "raids subtitle after the fallback")
+    F._show(lua, ns, "raids", tab="mine")
+    check(text(body(ns, "allSec")) == "MY SIGNUPS", label, "My signups still works", text(body(ns, "allSec")))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+# ---------------------------------------------------------------- Raids: Invite all
+# A group the tests set up: E2E_GROUP nil (solo), "party" or "raid"; E2E_MEMBERS = names in it (the player first);
+# E2E_LEADER, E2E_ASSIST. Invites and conversions are recorded.
+GROUP_STUBS = r'''
+IsInGroup = function() return E2E_GROUP ~= nil end
+IsInRaid = function() return E2E_GROUP == "raid" end
+UnitIsGroupLeader = function(u) return u == "player" and E2E_LEADER == true end
+UnitIsGroupAssistant = function(u) return u == "player" and E2E_ASSIST == true end
+GetNumGroupMembers = function() return E2E_GROUP and #E2E_MEMBERS or 0 end
+GetRaidRosterInfo = function(i) local n = E2E_GROUP == "raid" and E2E_MEMBERS[i] if n then return n, 0, 1, 60, "Priest", "PRIEST" end end
+UnitName = function(u)
+  if u == "player" then return "Testchar", nil end
+  local i = type(u) == "string" and tonumber(u:match("^party(%d+)$"))
+  if i and E2E_GROUP == "party" then return E2E_MEMBERS[i + 1] end
+  local j = type(u) == "string" and tonumber(u:match("^raid(%d+)$"))
+  if j and E2E_GROUP == "raid" then return E2E_MEMBERS[j] end
+end
+E2E_MEMBERS = { "Testchar" }
+E2E_INVITED, E2E_CONVERTED = {}, 0
+C_PartyInfo = { InviteUnit = function(n) E2E_INVITED[#E2E_INVITED + 1] = n end,
+  ConvertToRaid = function() E2E_CONVERTED = E2E_CONVERTED + 1 end }
+'''
+
+
+def invite_rt(label, officer=True, rosters=None):
+    """The roster view of raid 1 with the group stubs; rosters: a replacement for F.rosters()."""
+    old = F.rosters
+    if rosters is not None:
+        F.rosters = lambda: rosters
+    try:
+        lua, ns = F._raids_rt(label, officer=officer)
+    finally:
+        F.rosters = old
+    lua.execute(GROUP_STUBS)
+    ev(lua, "function(ns) ns.ui.openRoster(1) end", ns)
+    return lua, ns
+
+
+def set_group(lua, kind=None, members=("Testchar",), leader=False, assist=False):
+    g = lua.globals()
+    g.E2E_GROUP = kind
+    g.E2E_MEMBERS = lua.table_from(list(members))
+    g.E2E_LEADER = leader
+    g.E2E_ASSIST = assist
+
+
+def invite_btn(ns):
+    b = head(ns, "rInvite")
+    return b if shown(b) else None
+
+
+def t_invite_all_visibility(label):
+    """Invite all: officers who are not in a group, lead the party or raid, or assist in a raid see it; nobody else."""
+    cases = [  # (officer, group kind, leader, assist, visible, what)
+        (True, None, False, False, True, "officer, not in a group"),
+        (True, "party", True, False, True, "officer, party leader"),
+        (True, "raid", True, False, True, "officer, raid leader"),
+        (True, "raid", False, True, True, "officer, raid assistant"),
+        (True, "party", False, False, False, "officer, party member"),
+        (True, "party", False, True, False, "officer, assistant flag in a party (not a raid)"),
+        (True, "raid", False, False, False, "officer, raid member"),
+        (False, None, False, False, False, "non-officer, not in a group"),
+        (False, "party", True, False, False, "non-officer, party leader"),
+        (False, "raid", True, False, False, "non-officer, raid leader"),
+        (False, "raid", False, True, False, "non-officer, raid assistant"),
+        (False, "raid", False, False, False, "non-officer, raid member"),
+    ]
+    rts = {True: invite_rt(label, officer=True), False: invite_rt(label, officer=False)}
+    for officer, kind, leader, assist, visible, what in cases:
+        lua, ns = rts[officer]
+        set_group(lua, kind, ("Testchar", "Testwin") if kind else ("Testchar",), leader, assist)
+        ev(lua, "function(ns) ns.ui.redraw() end", ns)
+        b = invite_btn(ns)
+        check((b is not None) == visible, label, what, "Invite all shown" if b else "Invite all hidden")
+        check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) == visible, label, what, "canInviteAll")
+    lua, ns = rts[True]
+    set_group(lua)
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    b = invite_btn(ns)
+    check(b is not None and text(b.label) == "Invite all" and b.variant == "pri", label, "primary Invite all button")
+    back, edit = head(ns, "rBack"), head(ns, "rEdit")
+    bx, by, bw_, bh_ = rect(lua, b)
+    kx, ky, kw, kh = rect(lua, back)
+    ex, ey, ew, eh = rect(lua, edit)
+    check(bx + bw_ <= kx and kx + kw <= ex, label, "Invite all, Back to raids, Sign up from left to right", bx, kx, ex)
+    check(abs(by - ky) < 1 and abs(bh_ - kh) < 1, label, "Invite all sits on the Back button's row", by, ky)
+    # the raid list has no Invite all
+    F._show(lua, ns, "raids", view=None, tab="raids")
+    ev(lua, "function(ns) ns.ui.pst.raids.view = nil ns.ui.redraw() end", ns)
+    check(invite_btn(ns) is None, label, "no Invite all on the raid list")
+    for lua, ns in rts.values():
+        check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_redraw(label):
+    """The button follows the group: GROUP_ROSTER_UPDATE and PARTY_LEADER_CHANGED redraw the roster."""
+    lua, ns = invite_rt(label)
+    g = lua.globals()
+    check(g.E2E_REGISTERED("GROUP_ROSTER_UPDATE") and g.E2E_REGISTERED("PARTY_LEADER_CHANGED"), label, "events registered")
+    check(invite_btn(ns) is not None, label, "solo officer: shown")
+    set_group(lua, "raid", ("Testwin", "Testchar"), leader=False)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns) is None, label, "joined a raid as a member: hidden after GROUP_ROSTER_UPDATE")
+    g.E2E_LEADER = True
+    g.E2E_FIRE("PARTY_LEADER_CHANGED")
+    check(invite_btn(ns) is not None, label, "made leader: shown after PARTY_LEADER_CHANGED")
+    g.E2E_LEADER = False
+    g.E2E_FIRE("PARTY_LEADER_CHANGED")
+    check(invite_btn(ns) is None, label, "leader passed on: hidden after PARTY_LEADER_CHANGED")
+    g.E2E_ASSIST = True
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns) is not None, label, "made assistant: shown after GROUP_ROSTER_UPDATE")
+    set_group(lua)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns) is not None, label, "left the group: shown")
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def invited(lua):
+    return list(lua.globals().E2E_INVITED.values())
+
+
+def last_print(lua):
+    p = lua.globals().printed
+    return p[len(p)] if len(p) else ""
+
+
+def static_rosters():
+    """Raid 1 open: four signed (two placed, two in the pool), one placed without a signup, the player placed. Raid 3
+    static: six placed (the player one of them) and two on the Bench. Raid 2 open: three, fits in a party."""
+    m = F.member
+    r1 = [m("Testwin", 1, 1), m("Testtide", 1, 2), m("Testchar", 1, 3), m("Testaxe", 2, 1, signed=False),
+          m("Testfrost", None, None), m("Testblade", None, None)]
+    r3 = [m("Testwall", 1, 1), m("Testgrove", 1, 2), m("Testchar", 1, 3), m("Testcurse", 2, 1), m("Testshot", 2, 2),
+          m("Testdagger", 2, 3), m("Testlight", None, None, signed=False), m("Teststorm", None, None)]
+    r2 = [m("Testwin", 1, 1), m("Testtide", 1, 2), m("Testaxe", None, None)]
+    return {"rosters": [{"group": 1, "members": r1}, {"group": 2, "members": r2}, {"group": 3, "members": r3}]}
+
+
+def t_invite_all_who(label):
+    """Who Invite all invites (not the player, not anyone in the group, not the Bench) and its summary line."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    # a raid that fits in a party: solo, three to invite, no raid needed
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+    click(invite_btn(ns))
+    check(invited(lua) == ["Testwin", "Testtide", "Testaxe"] and g.E2E_CONVERTED == 0, label, "fits in a party: invites, no raid", invited(lua))
+    check("Invite all: invited 3." in last_print(lua), label, "party summary", last_print(lua))
+    # open raid, a party leader with Testwin in the party: four more need a raid, so it converts, then invites the other
+    # four (signed or placed) and skips Testwin
+    g.E2E_INVITED = lua.table_from([])
+    ev(lua, "function(ns) ns.ui.openRoster(1) end", ns)
+    set_group(lua, "party", ("Testchar", "Testwin"), leader=True)
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    click(invite_btn(ns))
+    check(invited(lua) == [] and g.E2E_CONVERTED == 1, label, "party of 2 + 4: converts first", invited(lua), g.E2E_CONVERTED)
+    set_group(lua, "raid", ("Testchar", "Testwin"), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invited(lua) == ["Testtide", "Testaxe", "Testfrost", "Testblade"], label, "open: signed or placed, not in the group", invited(lua))
+    check("Invite all: the party is a raid now; invited 4, skipped 1 already in group." in last_print(lua), label, "open summary", last_print(lua))
+    # static raid in a raid: placed members only; the Bench and the player are skipped
+    g.E2E_INVITED = lua.table_from([])
+    set_group(lua, "raid", ("Testchar", "Testwall"), leader=True)
+    n = len(lua.globals().printed)
+    ev(lua, "function(ns) ns.ui.openRoster(3) end", ns)
+    click(invite_btn(ns))
+    check(invited(lua) == ["Testgrove", "Testcurse", "Testshot", "Testdagger"], label, "static: rostered members only", invited(lua))
+    msg = last_print(lua)
+    check("Invite all: invited 4, skipped 1 already in group, skipped 2 bench." in msg, label, "static summary", msg)
+    # the plan itself
+    names, skip = ev(lua, "function(ns) local n, s = ns.ui.invitePlan(3) return n, s end", ns)
+    check(list(names.values()) == ["Testgrove", "Testcurse", "Testshot", "Testdagger"] and skip.inGroup == 1 and skip.bench == 2,
+          label, "invitePlan static", list(names.values()), skip.inGroup, skip.bench)
+    names, skip = ev(lua, "function(ns) local n, s = ns.ui.invitePlan(1) return n, s end", ns)
+    check(list(names.values()) == ["Testwin", "Testtide", "Testaxe", "Testfrost", "Testblade"] and skip.inGroup == 0 and skip.bench == 0,
+          label, "invitePlan open: signed or placed, not the player", list(names.values()))
+    # names with a realm in the group still count as in the group
+    set_group(lua, "raid", ("Testchar", "Testwin-Testrealm", "Testtide"), leader=True)
+    names, skip = ev(lua, "function(ns) local n, s = ns.ui.invitePlan(1) return n, s end", ns)
+    check(list(names.values()) == ["Testaxe", "Testfrost", "Testblade"] and skip.inGroup == 2, label, "realm names match", list(names.values()))
+    # everyone already in: invites nobody
+    g.E2E_INVITED = lua.table_from([])
+    set_group(lua, "raid", ("Testchar", "Testwin", "Testtide", "Testaxe", "Testfrost", "Testblade"), leader=True)
+    ev(lua, "function(ns) ns.ui.openRoster(1) end", ns)
+    click(invite_btn(ns))
+    check(invited(lua) == [] and "Invite all: invited 0, skipped 5 already in group." in last_print(lua), label, "nobody left to invite", last_print(lua))
+    # the summary wording
+    s = ev(lua, "function(ns) return ns.ui.inviteSummary(12, { inGroup = 3, bench = 2 }) end", ns)
+    check(s == "Invite all: invited 12, skipped 3 already in group, skipped 2 bench.", label, "summary text", s)
+    # the older InviteUnit global when C_PartyInfo has none
+    lua.execute("C_PartyInfo = nil InviteUnit = function(n) E2E_INVITED[#E2E_INVITED + 1] = 'old:' .. n end")
+    g.E2E_INVITED = lua.table_from([])
+    set_group(lua, "raid", ("Testchar", "Testwin", "Testtide", "Testaxe", "Testfrost"), leader=True)
+    click(invite_btn(ns))
+    check(invited(lua) == ["old:Testblade"], label, "InviteUnit fallback", invited(lua))
+    # in combat: no invites, a message
+    g.E2E_INVITED = lua.table_from([])
+    g.E2E_COMBAT = True
+    set_group(lua)
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    click(invite_btn(ns))
+    check(invited(lua) == [] and "combat" in last_print(lua), label, "combat: nothing sent", last_print(lua))
+    g.E2E_COMBAT = False
+    # not an officer: the call does nothing even if made
+    lua2, ns2 = invite_rt(label, officer=False, rosters=static_rosters())
+    check(ev(lua2, "function(ns) return ns.ui.inviteAll(1) end", ns2) is False and invited(lua2) == [], label, "non-officer: no invites")
+    check(not errors(ns) and not errors(ns2), label, "no errors", errors(ns), errors(ns2))
+
+
+def t_invite_all_convert(label):
+    """More than a party holds: a party becomes a raid first; a solo player invites 4, then converts when someone joins."""
+    lua, ns = invite_rt(label)  # raid 1: 30 to invite (31 on the roster, the player one of them)
+    g = lua.globals()
+    # solo: 4 invites, then wait
+    click(invite_btn(ns))
+    first = invited(lua)
+    check(len(first) == 4, label, "solo: 4 invites first", first)
+    msg = last_print(lua)
+    check("Invite all: invited 4." in msg and "26 more once someone joins" in msg, label, "solo summary", msg)
+    check(g.E2E_CONVERTED == 0, label, "no conversion while solo")
+    # someone accepts: a party of two led by the player converts
+    set_group(lua, "party", ("Testchar", first[0]), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(g.E2E_CONVERTED == 1 and len(invited(lua)) == 4, label, "converts once someone joins, no new invites yet", g.E2E_CONVERTED)
+    # the raid is there: the rest go out (the one already in is skipped)
+    set_group(lua, "raid", ("Testchar", first[0]), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    allv = invited(lua)
+    check(len(allv) == 30 and len(set(allv)) == 30 and "Testchar" not in allv, label, "everyone but the player invited once", len(allv))
+    check("the party is a raid now; invited 26." in last_print(lua), label, "raid summary", last_print(lua))
+    check(ev(lua, "function(ns) return ns.ui.invitePending() end", ns) is None, label, "nothing pending after")
+    # a party of 3 led by the player: converts at once, then invites on the raid
+    lua, ns = invite_rt(label)
+    g = lua.globals()
+    set_group(lua, "party", ("Testchar", "Testwin", "Testwall"), leader=True)
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    click(invite_btn(ns))
+    check(g.E2E_CONVERTED == 1 and invited(lua) == [], label, "party: converts first", g.E2E_CONVERTED, invited(lua))
+    check("making the party a raid" in last_print(lua), label, "party: says so", last_print(lua))
+    set_group(lua, "raid", ("Testchar", "Testwin", "Testwall"), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(invited(lua)) == 28 and "Testwin" not in invited(lua), label, "party: the rest once it's a raid", len(invited(lua)))
+    check("skipped 2 already in group" in last_print(lua), label, "party: skipped in summary", last_print(lua))
+    # no way to convert: invites what fits and says what to do
+    lua, ns = invite_rt(label)
+    g = lua.globals()
+    lua.execute("C_PartyInfo.ConvertToRaid = nil ConvertToRaid = nil")
+    set_group(lua, "party", ("Testchar", "Testwin"), leader=True)
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    click(invite_btn(ns))
+    p = lua.globals().printed
+    out = " ".join(p[i] for i in range(1, len(p) + 1))
+    check(len(invited(lua)) == 3 and "Convert to Raid" in out, label, "no convert: 3 invites and how to convert", len(invited(lua)), out[-300:])
+    # converting waits for the end of combat
+    lua, ns = invite_rt(label)
+    g = lua.globals()
+    click(invite_btn(ns))
+    g.E2E_COMBAT = True
+    set_group(lua, "party", ("Testchar", invited(lua)[0]), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(g.E2E_CONVERTED == 0, label, "no conversion in combat")
+    g.E2E_COMBAT = False
+    g.E2E_FIRE("PLAYER_REGEN_ENABLED")
+    check(g.E2E_CONVERTED == 1, label, "converts after the fight")
+    # nobody accepts in time: the rest are dropped
+    lua, ns = invite_rt(label)
+    g = lua.globals()
+    click(invite_btn(ns))
+    g.E2E_ADVANCE(200)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(ev(lua, "function(ns) return ns.ui.invitePending() end", ns) is None and "nobody joined in time" in last_print(lua),
+          label, "pending invites expire", last_print(lua))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+# ---------------------------------------------------------------- Settings > Characters
+def t_settings_characters(label):
+    """Characters is a Settings tab: no nav item, the list and Link this character inside it, the badge on Settings."""
+    lua, ns = F.build(label, "a")
+    labels = [text(side(ns, "nav%dLabel" % i)) for i in range(1, 6)]
+    check(labels == ["Home", "Raids & Signups", "Loot", "Sync", "Settings"], label, "nav without Characters", labels)
+    check(side(ns, "nav6Label") is None or not shown(side(ns, "nav6Label")), label, "five nav items")
+    lua, ns = F.build(label, "settings")
+    tabs = [text(head(ns, "tab%d" % i)) for i in (1, 2, 3)]
+    check(tabs == ["General", "Loot", "Characters"], label, "settings tabs", tabs)
+    click(head(ns, "tab3Hit"))
+    check(ns.ui.current == "set" and ns.ui.pst.set.tab == "chars", label, "Characters tab")
+    check(shown(body(ns, "r1Name")) and shown(body(ns, "hd1")), label, "character list inside Settings")
+    check(head(ns, "title") and text(head(ns, "title")) == "Settings", label, "title stays Settings")
+    seg1, seg2 = head(ns, "charTabs1"), head(ns, "charTabs2")
+    check(shown(seg1) and shown(seg2) and text(seg2.label) == "Link this character", label, "Characters / Link this character switch")
+    click(seg2)
+    check(ns.ui.pst.chars.tab == "link" and ns.ui.pst.chars.view in ("done", "copy", "paste"), label, "Link view inside Settings > Characters", ns.ui.pst.chars.view)
+    check(shown(body(ns, "whoName")), label, "the link view draws")
+    click(seg1)
+    check(ns.ui.pst.chars.tab == "list" and shown(body(ns, "r1Name")), label, "back to the list")
+    # other tabs still work
+    click(head(ns, "tab1Hit"))
+    check(shown(body(ns, "locToggle")), label, "General still works")
+    # the old page id lands on Settings > Characters
+    for call, want in (("ns.ui.show('chars', { tab = 'link' })", "link"), ("ns.ui.show('chars', { tab = 'list' })", "list"),
+                       ("ns.ui.showCharacters('link')", "link"), ("ns.commands.show('chars')", "link")):
+        ev(lua, "function(ns) ns.ui.show('home') %s end" % call, ns)
+        check(ns.ui.current == "set" and ns.ui.pst.set.tab == "chars" and ns.ui.pst.chars.tab == want, label, call,
+              ns.ui.current, ns.ui.pst.set.tab, ns.ui.pst.chars.tab)
+    check(ev(lua, "function(ns) return ns.ui.pages.chars end", ns) is None, label, "no Characters page of its own")
+    # Home's links and the Raids banner open it
+    lua, ns = F.build(label, "a2")
+    click(body(ns, "linkBtn"))
+    check(ns.ui.current == "set" and ns.ui.pst.set.tab == "chars" and ns.ui.pst.chars.tab == "link", label, "Home Link this character")
+    lua, ns = F.build(label, "a")
+    ev(lua, "function(ns) ns.db().chars[UnitGUID('player')] = nil ns.ui.show('home') end", ns)
+    click(body(ns, "ov1Btn"))
+    check(ns.ui.current == "set" and ns.ui.pst.set.tab == "chars", label, "Home overview Characters opens Settings > Characters")
+    lua, ns = F._raids_rt(label)
+    ev(lua, "function(ns) ns.db().chars[UnitGUID('player')] = nil ns.ui.show('raids', { tab = 'raids' }) end", ns)
+    act = body(ns, "linkBanAct")
+    check(shown(act), label, "raids link banner has its action")
+    if act is not None:
+        click(act)
+        check(ns.ui.current == "set" and ns.ui.pst.chars.tab == "link", label, "Raids banner opens Settings > Characters > Link")
+    # the badge moved to Settings
+    lua, ns = F.build(label, "a")
+    ev(lua, "function(ns) ns.db().chars = {} ns.ui.redraw() end", ns)
+    tags = {text(side(ns, "nav%dLabel" % i)): side(ns, "nav%dTag" % i) for i in range(1, 6)}
+    st_tag = tags.get("Settings")
+    check(shown(st_tag), label, "badge on Settings")
+    want = ev(lua, "function(ns) local t, n = ns.ui.charsPage.badge() return n end", ns)
+    check(st_tag is not None and want is not None and text(st_tag.label) == str(int(want)), label, "badge count", want)
+    check(not shown(tags.get("Home")), label, "no badge on Home")
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
@@ -2831,7 +3183,8 @@ TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, 
          t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
-         t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens]
+         t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,
+         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_who, t_invite_all_convert, t_settings_characters]
 
 
 def main():

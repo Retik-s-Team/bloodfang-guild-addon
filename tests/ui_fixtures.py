@@ -18,7 +18,9 @@ FRAMES = ["a", "a2", "b1", "b2", "b3", "b4", "b5", "c1", "c2", "c3", "d1", "d2",
           "home-full", "b5-url", "f1-outbox", "f1-log",
           # master loot (mockups addon-loot-v1)
           "ml-e", "ml-e2", "ml-e-pass", "ml-e-pass-done", "ml-e-pass-override", "ml-e-raider", "ml-d2", "ml-d2-raider",
-          "ml-d2-raider-min", "ml-d2-override", "ml-d3", "ml-settings-loot"]
+          "ml-d2-raider-min", "ml-d2-override", "ml-d3", "ml-settings-loot",
+          # roster with Invite all (an officer, not in a group); Settings > Characters
+          "c3-invite", "settings-chars"]
 ACCOUNT = "a1b2c3d4e5f60718"               # db().account of the fixtures' WoW account
 
 ME = harness.GUID                       # Player-4395-0ABCDEF1, "Testchar"
@@ -333,10 +335,10 @@ def _f_b5(label):
     return lua, ns
 
 
-def _raids_rt(label):
+def _raids_rt(label, officer=False):
     outbox = {"signup:4": {"type": "signup", "s": "!BF:signup:v2:x", "t": T0 - 300, "id": "a" * 32, "state": "Pending", "label": "Signup · Onyxia's Lair",
                            "sub": "Testchar · Holy", "group": 4, "guid": ME, "args": {"op": "set", "spec": "Holy"}}}
-    return _runtime(label, outbox=outbox, feed_secs=feed(T0 - 540, T0 - 600))
+    return _runtime(label, outbox=outbox, feed_secs=feed(T0 - 540, T0 - 600, officer=officer))
 
 
 def _f_c1(label):
@@ -354,6 +356,13 @@ def _f_c2(label):
 
 def _f_c3(label):
     lua, ns = _raids_rt(label)
+    call(lua, "function(ns) ns.ui.openRoster(1) end", ns)
+    return lua, ns
+
+
+def _f_c3_invite(label):
+    """c3 for an officer who isn't in a group: the roster's header shows Invite all."""
+    lua, ns = _raids_rt(label, officer=True)
     call(lua, "function(ns) ns.ui.openRoster(1) end", ns)
     return lua, ns
 
@@ -440,6 +449,13 @@ def _f_f1(label):
 def _f_settings(label):
     lua, ns = _home(label)
     _show(lua, ns, "set")
+    return lua, ns
+
+
+def _f_settings_chars(label):
+    """Settings > Characters (the former Characters page, b1's state)."""
+    lua, ns = _home(label)
+    _show(lua, ns, "set", tab="chars")
     return lua, ns
 
 
