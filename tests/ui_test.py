@@ -133,7 +133,7 @@ def t_window_size_stable(label):
 
     # nav pages
     for i, (pid, name) in enumerate((
-            ("home", "Home"), ("chars", "Characters"), ("raids", "Raids & Signups"),
+            ("home", "Home"), ("raids", "Raids & Signups"),
             ("loot", "Loot"), ("sync", "Sync"), ("set", "Settings")), start=1):
         visit("nav " + name, lambda i=i: click(side(ns, "nav%d" % i)))
         # every tab on that page
@@ -170,22 +170,22 @@ def t_window_size_stable(label):
 # ---------------------------------------------------------------- chrome: sidebar, header, tabs, footer
 def t_chrome(label):
     lua, ns = F.build(label, "a")
-    labels = [text(side(ns, "nav%dLabel" % i)) for i in range(1, 7)]
-    check(labels == ["Home", "Characters", "Raids & Signups", "Loot", "Sync", "Settings"], label, "nav order", labels)
-    ys = [rect(lua, side(ns, "nav%dLabel" % i))[1] for i in range(1, 7)]
+    labels = [text(side(ns, "nav%dLabel" % i)) for i in range(1, 6)]
+    check(labels == ["Home", "Raids & Signups", "Loot", "Sync", "Settings"], label, "nav order", labels)
+    ys = [rect(lua, side(ns, "nav%dLabel" % i))[1] for i in range(1, 6)]
     check(ys == sorted(ys) and ys[1] - ys[0] > 29, label, "nav rows stacked 30 px", ys)
     check(shown(side(ns, "nav1Bar")) and not shown(side(ns, "nav2Bar")), label, "active bar on Home only")
     bar = rect(lua, side(ns, "nav1Bar"))
     check(abs(bar[2] - 2) < .01 and abs(bar[0] - win_px(lua, ns)[0]) < 1, label, "2 px crimson bar at the left edge", bar)
     check(text(side(ns, "brand")) == "GUILD ADDON" and text(side(ns, "version")).startswith("Guild addon "), label, "brand from ns.title")
-    check(text(side(ns, "nav2Tag").label) == "2", label, "Characters badge counts not linked + relink", text(side(ns, "nav2Tag").label))
-    check(text(side(ns, "nav3Tag").label) == "1", label, "Raids badge: one unanswered upcoming raid")
-    check(shown(side(ns, "nav5Dot")), label, "Sync dot when nothing waits")
+    check(text(side(ns, "nav5Tag").label) == "2", label, "Characters badge (on Settings) counts not linked + relink", text(side(ns, "nav5Tag").label))
+    check(text(side(ns, "nav2Tag").label) == "1", label, "Raids badge: one unanswered upcoming raid")
+    check(shown(side(ns, "nav4Dot")), label, "Sync dot when nothing waits")
     check(text(foot(ns, "text")) == "/ga to open · drag the title to move", label, "footer hint", text(foot(ns, "text")))
     # switching pages
-    click(side(ns, "nav3"))
+    click(side(ns, "nav2"))
     check(ns.ui.current == "raids" and text(head(ns, "title")) == "Raids & Signups", label, "nav switches page")
-    check(shown(side(ns, "nav3Bar")) and not shown(side(ns, "nav1Bar")), label, "active bar moves")
+    check(shown(side(ns, "nav2Bar")) and not shown(side(ns, "nav1Bar")), label, "active bar moves")
     tab2 = head(ns, "tab2Hit")
     click(tab2)
     check(ns.ui.pst.raids.tab == "mine", label, "tab click")
@@ -378,7 +378,7 @@ def t_first_run(label):
     check(ns.ui.current == "sync", label, "overview opens the Sync page")
     lua, ns = F.build(label, "a2")
     click(body(ns, "linkBtn"))
-    check(ns.ui.current == "chars" and ns.ui.pst.chars.tab == "link", label, "goes to the link tab")
+    check(ns.ui.current == "set" and ns.ui.pst.set.tab == "chars" and ns.ui.pst.chars.tab == "link", label, "goes to the link tab")
     # linked, site data present but a raid night coming: the overview names it (first run with no feed shows none)
     lua, ns = F.build(label, "a")
     ev(lua, "function(ns) ns.db().chars[UnitGUID('player')] = nil ns.ui.show('home') end", ns)
@@ -526,7 +526,7 @@ def t_characters_merged(label):
     check(text(tip.GetLine(tip, 1)) == "Linked" and "another WoW account" in text(tip.GetLine(tip, 2)), label, "merged: feed-only tooltip",
           text(tip.GetLine(tip, 2)))
     # the badge still counts this account's characters that need action only
-    check(text(side(ns, "nav2Tag").label) == "2", label, "merged: badge unchanged", text(side(ns, "nav2Tag").label))
+    check(text(side(ns, "nav5Tag").label) == "2", label, "merged: badge unchanged", text(side(ns, "nav5Tag").label))
 
 
 def t_characters_merged_local_unchanged(label):
@@ -770,7 +770,7 @@ def t_loot(label):
     check(text(body(ns, "r1M")) == "MS roll 96", label, "method with roll")
     check(text(body(ns, "r3WN")) == "None yet", label, "needs winner cell")
     check(shown(body(ns, "r1E")) and shown(head(ns, "addRow")), label, "ML edits")
-    check(text(side(ns, "nav4Tag").label) == "12", label, "red loot badge", text(side(ns, "nav4Tag").label))
+    check(text(side(ns, "nav3Tag").label) == "12", label, "red loot badge", text(side(ns, "nav3Tag").label))
     check(text(head(ns, "pendingChip").label) == "12 pending upload", label, "pending chip")
     ys = [rect(lua, body(ns, "r%dT" % i))[1] for i in (1, 2, 3)]
     check(abs((ys[1] - ys[0]) - 34) < 1, label, "rows 34 px")
@@ -871,7 +871,7 @@ def t_sync_page(label):
     check(text(body(ns, "d1C").label) == "Fresh", label, "raids fresh")
     chips = [text(body(ns, "o%dC" % i).label) for i in (1, 2, 3) if body(ns, "o%dC" % i)]
     check("Pending" in chips and "Conflict" in chips and any(c.startswith("Relayed") for c in chips), label, "outbox states", chips)
-    check(text(side(ns, "nav5Tag").label) == "3", label, "amber Sync badge")
+    check(text(side(ns, "nav4Tag").label) == "3", label, "amber Sync badge")
     check(text(side(ns, "foot2")).startswith("Relay: "), label, "sidebar relay line", text(side(ns, "foot2")))
     check(text(foot(ns, "text")).startswith("Site data loads on login or reload"), label, "f1 footer")
     check(foot(ns, "close") is None or not shown(foot(ns, "close")), label, "f1 footer has no Close")
@@ -1648,7 +1648,7 @@ def t_card_subtitle(label):
 
 
 def t_small_text(label):
-    """Item 5: "Fresh · updated 10 min ago"; the main-character tick is green; Past raids has its own subtitle."""
+    """Item 5: "Fresh · updated 10 min ago"; the main-character tick is green; there is no Past raids tab."""
     lua, ns = F.build(label, "c1")
     K = ns.ui.K
     for sec, want in ((30, "updated 1 min ago"), (600, "updated 10 min ago"), (7200, "updated 2 h ago"), (86400, "updated 1 day ago"), (3 * 86400, "updated 3 days ago")):
@@ -1668,9 +1668,9 @@ def t_small_text(label):
     lua, ns = F.build(label, "c1")
     check("check who's going" in text(head(ns, "sub")), label, "raids subtitle")
     F._show(lua, ns, "raids", tab="past")
-    sub = text(head(ns, "sub"))
-    check(sub and "check who's going" not in sub, label, "past raids subtitle", sub)
-    check(shown(body(ns, "past")), label, "past banner unchanged")
+    tabs = [text(head(ns, "tab%d" % i)) for i in range(1, 6) if shown(head(ns, "tab%d" % i))]
+    check("Past raids" not in tabs and ns.ui.pst.raids.tab == "raids", label, "no Past raids tab: a stale past tab shows Raids", tabs)
+    check(not shown(body(ns, "past")), label, "no past banner")
 
 
 def t_side_status(label):
