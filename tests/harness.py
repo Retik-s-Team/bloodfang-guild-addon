@@ -214,7 +214,9 @@ KNOWN_EVENTS = ["ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER
                 "PLAYER_REGEN_ENABLED", "GET_ITEM_INFO_RECEIVED", "CHARACTER_POINTS_CHANGED", "UI_SCALE_CHANGED",
                 "DISPLAY_SIZE_CHANGED",
                 # master loot (Classic Era 1.15 API names; not checked against the wowless data here)
-                "START_LOOT_ROLL", "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER"]
+                "START_LOOT_ROLL", "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER",
+                # Invite all redraws on a leader change (Classic Era 1.15 API name; not checked against the wowless data here)
+                "PARTY_LEADER_CHANGED"]
 
 
 def toc_files():

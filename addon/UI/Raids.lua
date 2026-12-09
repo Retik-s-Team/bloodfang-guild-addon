@@ -8,7 +8,7 @@ local K = UI.K
 local api = K.api
 
 local page = { id = "raids", label = "Raids & Signups" }
-local LIST_TABS = { { label = "Raids", id = "raids" }, { label = "My signups", id = "mine" }, { label = "Past raids", id = "past" } }
+local LIST_TABS = { { label = "Raids", id = "raids" }, { label = "My signups", id = "mine" } }
 local ROSTER_TABS = { { label = "Roster", id = "roster" }, { label = "Signups", id = "signups" } }
 
 local function raidOf(group) return api("feed", "raid", group) or (function()
@@ -16,7 +16,11 @@ local function raidOf(group) return api("feed", "raid", group) or (function()
 end)() end
 local function modeText(r) return r.mode == "static" and "Static roster" or "Open signups" end
 
-function page.tabs(st) return st.view == "roster" and ROSTER_TABS or LIST_TABS end
+-- The list has no Past raids tab any more (past raids are on the site); a tab id that no longer exists (such as "past"
+-- from before) shows the Raids tab.
+local LIST_TAB = { raids = true, mine = true }
+local function listTab(st) if st.view ~= "roster" and st.tab and not LIST_TAB[st.tab] then st.tab = "raids" end end
+function page.tabs(st) listTab(st) return st.view == "roster" and ROSTER_TABS or LIST_TABS end
 function page.head(st)
   if st.view == "roster" then
     local r = raidOf(st.group) or {}
@@ -28,7 +32,6 @@ function page.head(st)
     if count then parts[#parts + 1] = count .. (r.mode == "static" and " on roster" or " signed up") end
     return (r.instance or "Raid") .. " · " .. (r.name or ""), table.concat(parts, " · ")
   end
-  if st.tab == "past" then return "Raids & Signups", "Raids that have ended" end
   return "Raids & Signups", "Sign up, check who's going, see the roster"
 end
 local FRESH = { fresh = { "ok", "Fresh", true }, aging = { "warn", "Aging" }, stale = { "bad", "Stale" } }
@@ -49,8 +52,19 @@ function page.right(c, x, y, st)
       _, w = c:button("rEdit", x, y, label, { variant = "pri", sm = true, right = true, mid = 26,
         disabled = not K.canSignUp(), onClick = function() UI.openSignup(st.group) end })
     end
-    c:button("rBack", x - w - (w > 0 and 8 or 0), y, "Back to raids", { variant = "ghost", sm = true, right = true, mid = 26,
+    local bx = x - w - (w > 0 and 8 or 0)
+    local _, bw2 = c:button("rBack", bx, y, "Back to raids", { variant = "ghost", sm = true, right = true, mid = 26,
       onClick = function() st.view, st.tab, st.group = nil, "raids", nil UI.redraw() end })
+    -- Invite all: officers who can invite (UI.canInviteAll); hidden for everyone else.
+    if UI.canInviteAll() then
+      local g = st.group
+      c:button("rInvite", bx - bw2 - 8, y, "Invite all", { variant = "pri", sm = true, right = true, mid = 26,
+        onClick = function() UI.inviteAll(g) end,
+        tip = function(tt)
+          tt:SetText("Invite all", 1, 1, 1)
+          K.tipLine(tt, "Invites everyone on this raid's roster who isn't in your group yet. Bench players are skipped.", "ink2", true)
+        end })
+    end
     return
   end
   local f = api("feed", "freshness", "raids") or "none"
@@ -58,6 +72,182 @@ function page.right(c, x, y, st)
   local t = FRESH[f]
   if t then c:chip("fresh", x, y, t[1], t[2] .. (api("feed", "asOf", "raids") and (" · " .. K.when(api("feed", "asOf", "raids"))) or ""), { check = t[3], right = true, mid = 26 }) end
 end
+
+-- ---------------------------------------------------------------- Invite all (roster view)
+-- Shown only to guild officers (the site's officer section, feed.isOfficer) who can invite: not in a group, the party or
+-- raid leader, or a raid assistant. Everyone else doesn't see the button.
+function UI.canInviteAll()
+  if not api("feed", "isOfficer") then return false end
+  local inGroup
+  if IsInGroup then inGroup = IsInGroup() else inGroup = (GetNumGroupMembers and GetNumGroupMembers() or 0) > 0 end
+  if not inGroup then return true end
+  if UnitIsGroupLeader and UnitIsGroupLeader("player") then return true end
+  if IsInRaid and IsInRaid() and UnitIsGroupAssistant and UnitIsGroupAssistant("player") then return true end
+  return false
+end
+
+local PARTY_MAX, RAID_MAX = 5, 40
+local INVITE_WAIT = 120 -- seconds a solo player's first invites have to be accepted before the rest are dropped
+local function short(name) return name and (tostring(name):match("^([^%-]+)") or tostring(name)):lower() or nil end
+local function inviteFn() return (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit end
+local function convertFn() return (C_PartyInfo and C_PartyInfo.ConvertToRaid) or ConvertToRaid end
+local function inCombat() return InCombatLockdown and InCombatLockdown() or false end
+local function groupSize()
+  local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+  return math.max(1, n)
+end
+local function inRaid() return IsInRaid and IsInRaid() or false end
+local function isLeader() return UnitIsGroupLeader and UnitIsGroupLeader("player") or false end
+-- Short, lower-case names of everyone in the player's party or raid (the player included).
+local function groupNames()
+  local out = {}
+  local me = short(UnitName and UnitName("player"))
+  if me then out[me] = true end
+  local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+  if inRaid() then
+    for i = 1, n do
+      local name = GetRaidRosterInfo and GetRaidRosterInfo(i)
+      if not name and UnitName then name = UnitName("raid" .. i) end
+      if name then out[short(name)] = true end
+    end
+  else
+    for i = 1, 4 do
+      local name = UnitName and UnitName("party" .. i)
+      if name then out[short(name)] = true end
+    end
+  end
+  return out
+end
+
+-- Who Invite all invites for a raid: in open mode everyone signed up (or placed in a group), in static mode everyone
+-- placed in a group; the static pool (party = nil) is the Bench and is skipped. The player and anyone already in the
+-- group are skipped. Returns the names to invite and the counts { inGroup, bench }.
+function UI.invitePlan(group)
+  local r = raidOf(group)
+  local members = r and api("feed", "roster", group) or nil
+  if not members then return nil end
+  local static = K.isStatic(r)
+  local have = groupNames()
+  local meGuid = UnitGUID and UnitGUID("player")
+  local names, seen, skip = {}, {}, { inGroup = 0, bench = 0 }
+  for _, m in ipairs(members) do
+    local key = short(m.name)
+    if key and not seen[key] and not (meGuid and m.guid == meGuid) and key ~= short(UnitName and UnitName("player")) then
+      seen[key] = true
+      local onRaid = static and m.party ~= nil or (not static and (m.signed or m.party ~= nil))
+      if static and m.party == nil then skip.bench = skip.bench + 1
+      elseif not onRaid then -- open mode: in the pool without a signup; not part of the raid
+      elseif have[key] then skip.inGroup = skip.inGroup + 1
+      else names[#names + 1] = m.name end
+    end
+  end
+  return names, skip
+end
+
+-- "Invite all: invited 12, skipped 3 already in group, skipped 2 bench." (extra: a sentence after it)
+local function summary(invited, skip, extra, lead)
+  local parts = { "invited " .. invited }
+  if (skip.inGroup or 0) > 0 then parts[#parts + 1] = "skipped " .. skip.inGroup .. " already in group" end
+  if (skip.bench or 0) > 0 then parts[#parts + 1] = "skipped " .. skip.bench .. " bench" end
+  if (skip.full or 0) > 0 then parts[#parts + 1] = "skipped " .. skip.full .. " (raid full)" end
+  return "Invite all: " .. (lead or "") .. table.concat(parts, ", ") .. "." .. (extra and (" " .. extra) or "")
+end
+UI.inviteSummary = summary
+
+-- Invites names (up to `room`) with the client's invite call; returns how many were sent.
+local function invite(names, room)
+  local f = inviteFn()
+  local n = 0
+  for _, name in ipairs(names) do
+    if n >= room then break end
+    if f then pcall(f, name) end
+    n = n + 1
+  end
+  return n
+end
+
+-- Asks the client to turn the party into a raid. Returns true when it did, else prints what the player can do.
+local CONVERT_HELP = "Make the party a raid (right-click your portrait, Convert to Raid), then click Invite all again."
+local function convert()
+  local f = convertFn()
+  if inCombat() then ns.print("Invite all: a party can't become a raid in combat. Click Invite all again after the fight.") return false end
+  if not f or not isLeader() then ns.print("Invite all: only the party leader can make it a raid. " .. CONVERT_HELP) return false end
+  if not pcall(f) then ns.print("Invite all: the party couldn't be made a raid. " .. CONVERT_HELP) return false end
+  return true
+end
+
+local pending -- invites waiting for the raid: { names, at, converting, skip }
+local function now() return GetTime and GetTime() or 0 end
+
+-- Click: invites everyone UI.invitePlan lists. A party holds 5. When more are coming and the player isn't in a raid yet:
+-- a party of two or more becomes a raid now and the invites go out once the client reports the raid (GROUP_ROSTER_UPDATE);
+-- a solo player invites 4 first (a raid needs a group), then the party becomes a raid when someone joins and the rest
+-- follow. Nothing runs in combat. Prints one summary line per step.
+function UI.inviteAll(group)
+  if not UI.canInviteAll() then return false end
+  if inCombat() then ns.print("Invite all can't run in combat. Try again after the fight.") return false end
+  local names, skip = UI.invitePlan(group)
+  if not names then ns.print("Invite all: this raid has no roster in the site data yet.") return false end
+  pending = nil
+  local size = groupSize()
+  if inRaid() then
+    local n = invite(names, math.max(0, RAID_MAX - size))
+    skip.full = #names - n
+    ns.print(summary(n, skip))
+    return true
+  end
+  local room = math.max(0, PARTY_MAX - size)
+  if #names <= room then
+    ns.print(summary(invite(names, room), skip))
+    return true
+  end
+  if size >= 2 then
+    if not convert() then
+      local n = invite(names, room)
+      ns.print(summary(n, skip, (#names - n) .. " not invited: a party holds 5."))
+      return true
+    end
+    pending = { names = names, at = now(), converting = true, skip = skip }
+    ns.print(("Invite all: making the party a raid, then inviting %d."):format(#names))
+    return true
+  end
+  local n = invite(names, room)
+  local rest = {}
+  for i = n + 1, #names do rest[#rest + 1] = names[i] end
+  pending = { names = rest, at = now(), skip = { inGroup = 0, bench = 0 } }
+  ns.print(summary(n, skip, ("%d more once someone joins and the party becomes a raid."):format(#rest)))
+  return true
+end
+
+-- GROUP_ROSTER_UPDATE (and the end of combat) moves a waiting Invite all along: someone joined, so the party becomes a
+-- raid; it's a raid now, so the rest are invited. Invites the client sent expire after about two minutes, so a wait
+-- longer than INVITE_WAIT drops the rest.
+function UI.invitePending() return pending end
+local function onGroupChange()
+  if not pending then return end
+  if now() - (pending.at or 0) > INVITE_WAIT then
+    ns.print(("Invite all: nobody joined in time, so %d weren't invited. Click Invite all again."):format(#pending.names))
+    pending = nil
+    return
+  end
+  if inCombat() then return end -- PLAYER_REGEN_ENABLED comes back here
+  if inRaid() then
+    local p = pending
+    pending = nil
+    local have = groupNames()
+    local todo, already = {}, 0
+    for _, name in ipairs(p.names) do if have[short(name)] then already = already + 1 else todo[#todo + 1] = name end end
+    local n = invite(todo, math.max(0, RAID_MAX - groupSize()))
+    local skip = { inGroup = (p.skip.inGroup or 0) + already, bench = p.skip.bench or 0, full = #todo - n }
+    ns.print(summary(n, skip, nil, "the party is a raid now; "))
+    return
+  end
+  if pending.converting then return end
+  if (GetNumGroupMembers and GetNumGroupMembers() or 0) >= 2 then
+    if convert() then pending.converting = true else pending = nil end
+  end
+end
+
 function page.badge()
   if not K.canSignUp() then return nil end
   local n = 0
@@ -223,14 +413,10 @@ local function drawList(c, st, bw, bh)
   if not ok then
     local me = K.me()
     local _, h = c:banner("linkBan", 0, 0, bw, "warn", why == "level" and "Signups are for level 60 characters." or ("Link " .. (me.name or "this character") .. " to sign up."),
-      "You can still see every raid and roster.", why ~= "level" and { action = "Link this character", onAction = function() UI.show("chars", { tab = "link" }) end } or nil)
+      "You can still see every raid and roster.", why ~= "level" and { action = "Link this character", onAction = function() UI.showCharacters("link") end } or nil)
     y = h + 12
   end
   local raids = api("feed", "raids") or {}
-  if st.tab == "past" then
-    c:banner("past", 0, y, bw, "info", "Past raids are on the site.", "This window shows the raids coming up; their loot history is on the Loot page.")
-    return
-  end
   local last = api("feed", "lastUpdate")
   local up = K.upcoming(3)
   local upcomingSet = {}
@@ -603,8 +789,19 @@ local function drawPanel(o, st, ow, oh)
 end
 
 function page.render(c, st, bw, bh, o, ow, oh)
+  listTab(st)
   if st.view == "roster" then drawRoster(c, st, bw, bh) else drawList(c, st, bw, bh) end
   if st.panel then drawPanel(o, st, ow, oh) end
 end
 
 UI.register(page)
+
+-- The Invite all button follows the group: redraw the roster when the group or its leader changes.
+local function redrawRoster()
+  if UI.shown and UI.shown() and UI.current == "raids" and UI.state("raids").view == "roster" then UI.redraw() end
+end
+if ns.on then
+  ns.on("GROUP_ROSTER_UPDATE", function() onGroupChange() redrawRoster() end)
+  ns.on("PARTY_LEADER_CHANGED", redrawRoster)
+  ns.on("PLAYER_REGEN_ENABLED", onGroupChange)
+end

@@ -202,7 +202,7 @@ local function drawOverview(c, y, bw)
   local last = api("feed", "lastUpdate")
   local wait = api("outbox", "waiting") or 0
   local rows = {
-    { "Characters", ("%d of %d characters linked"):format(linked, #toons), "Characters", function() UI.show("chars") end },
+    { "Characters", ("%d of %d characters linked"):format(linked, #toons), "Characters", function() UI.showCharacters() end },
     { "Next raid night", up and ("%s · %s %s"):format(up.raid.instance or up.raid.name or "?", K.day(up.start), K.range(up.start, up["end"]))
       or "No raid nights in the site data", up and "Raids" or nil, function() UI.show("raids") end },
     { "Sync", table.concat({ s.line2 ~= "" and s.line2 or "No uploader, no relay online",
@@ -268,7 +268,7 @@ local function drawWelcome(c, st, bw, notLinked, noFeed)
   if notLinked then
     local pad, tx = 16, 16 + 34 + 14
     local btn, w = c:button("linkBtn", bw - pad, pad, "Link this character", { variant = "pri", right = true,
-      onClick = function() UI.show("chars", { tab = "link" }) end })
+      onClick = function() UI.showCharacters("link") end })
     local tw = bw - pad - w - 24 - tx
     c:classIcon("linkIcon", pad, pad, 34, me.class)
     c:text("linkTitle", "Link " .. (me.name or "this character") .. " to get started", tx, pad - 1, { size = 15, color = "gold", w = tw })
