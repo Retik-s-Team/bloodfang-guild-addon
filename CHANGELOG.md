@@ -3,7 +3,7 @@
 The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
 source carries it. Pushing the tag publishes the release.
 
-## 0.3.4 (unreleased)
+## 0.3.4 (Dec 10, 2026)
 
 - Raid roster, Invite all: invites now go out one at a time, about 0.3 s apart, instead of all in the same moment. Testing on a Classic-era client showed that inviting everyone at once didn't work (not verified in game).
   - While it runs, the button reads "Stop · 7/12" and a click stops it. Clicking Invite all on another raid's roster stops the current run and starts that raid's. Chat shows a line at the start and a summary at the end.
