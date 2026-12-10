@@ -9,7 +9,8 @@ source carries it. Pushing the tag publishes the release.
   - While it runs, the button reads "Stop · 7/12" and a click stops it. Clicking Invite all on another raid's roster stops the current run and starts that raid's. Chat shows a line at the start and a summary at the end.
   - Anyone who joins while the invites go out is skipped. On your own with more than 5 to invite, the first 4 go out, the party becomes a raid once someone joins, and the rest follow when the client reports the raid. A fight pauses the run and it carries on afterwards, with a chat line for each. If you stop being the leader or an assistant, the run stops.
   - A missing or failing invite call prints a chat line instead of failing silently. Names on your own realm are invited without the realm. "Already in your group" ignores the realm and upper or lower case.
-- Raid roster: characters already in your party or raid get a green tint and a green bar at the left of their row, on the groups board and on the Signups tab. Names keep their class colour, and your own rows keep the gold "You" look. A note under the board says how many are in your group. The marks update as people join or leave (not verified in game).
+- Raid roster: characters already in your party or raid get a green tint and a green bar at the left of their row, on the groups board and on the Signups tab. Names keep their class colour. A note under the board says how many are in your group. The marks update as people join or leave (not verified in game).
+- Raid roster: your own row now has a thin red border all the way round, with a red "You" chip, instead of the gold tint. The name keeps its class colour and the row has no background colour, also when you're in a group. This applies to the groups board, the Signups or Bench list and the Signups tab (not verified in game).
 
 ## 0.3.3 (Dec 9, 2026)
 

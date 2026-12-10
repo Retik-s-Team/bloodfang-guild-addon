@@ -3454,6 +3454,120 @@ def t_roster_in_group_color(label):
     check(not errors(ns), label, "no errors", errors(ns))
 
 
+def self_frame_problems(lua, ns, key, box):
+    """What is wrong with the red frame around the row `key` (your own row), drawn inside the rectangle `box`."""
+    out = []
+    red = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col('redHi') end", ns))[:3]
+    parts = {s: body(ns, key + "Self" + s) for s in "TBLR"}
+    if not all(shown(t) for t in parts.values()):
+        return ["frame sides missing: " + ",".join(s for s, t in parts.items() if not shown(t))]
+    for s, t in parts.items():
+        if tex_rgba(lua, t)[:3] != red or tex_rgba(lua, t)[3] != 1:
+            out.append("side %s not opaque redHi %r" % (s, tex_rgba(lua, t)))
+    rt, rb, rl, rr = (rect(lua, parts[s]) for s in "TBLR")
+    x0, y0 = rl[0], rt[1]
+    x1, y1 = rr[0] + rr[2], rb[1] + rb[3]
+    if not (rt[3] == rb[3] == rl[2] == rr[2] and 1 <= rt[3] <= 2):
+        out.append("sides not 1-2 px %r" % ((rt[3], rb[3], rl[2], rr[2]),))
+    if abs(rt[0] - x0) > EPS or abs(rt[0] + rt[2] - x1) > EPS or abs(rb[0] - x0) > EPS or abs(rb[0] + rb[2] - x1) > EPS:
+        out.append("top/bottom don't span the row")
+    if abs(rl[1] - y0) > EPS or abs(rl[1] + rl[3] - y1) > EPS or abs(rr[1] - y0) > EPS or abs(rr[1] + rr[3] - y1) > EPS:
+        out.append("left/right don't span the row")
+    if x0 < box[0] - EPS or y0 < box[1] - EPS or x1 > box[0] + box[2] + EPS or y1 > box[1] + box[3] + EPS:
+        out.append("frame outside %r: %r" % (box, (x0, y0, x1 - x0, y1 - y0)))
+    if x1 - x0 < 40 or y1 - y0 < 16:
+        out.append("frame too small %r" % ((x1 - x0, y1 - y0),))
+    # no background fill: no tint of any colour on the row (the old gold one, the green one or any other)
+    if shown(body(ns, key + "Me")) or shown(body(ns, key + "Grp")) or shown(body(ns, key + "GrpBar")):
+        out.append("background marks on the row")
+    for k, w in ns.ui.canvas.body.w.items():
+        if not (isinstance(k, str) and k.startswith(key) and not k[len(key):][:1].isdigit()) or k.startswith(key + "Self"):
+            continue
+        if lua.eval("function(t) return type(t) == 'table' and t._color ~= nil and t.IsVisible ~= nil and t:IsVisible() and t.GetDrawLayer ~= nil end")(w):
+            wx, wy, ww, wh = rect(lua, w)
+            if ww >= (x1 - x0) / 2 and wh >= (y1 - y0) / 2:
+                out.append("fill %s %r" % (k, tex_rgba(lua, w)))
+    return out
+
+
+def t_roster_self_frame(label):
+    """Your own roster row: a crisp red frame on all four sides, no background fill, the name in its class colour, a
+    readable You chip; other rows in your group keep the green tint and bar. Groups board, pool and Signups tab."""
+    lua, ns = invite_rt(label)  # raid 1: group 1 is Testwin, Testwall, Testtide, Testchar (you, PRIEST), Testaxe
+    g = lua.globals()
+    priest = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col(ns.ui.K.classHex('PRIEST')) end", ns))[:3]
+    ok = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col('ok') end", ns))[:3]
+
+    def name_rgb(key):
+        n = body(ns, key + "N")
+        return tuple(round(v, 3) for v in n.GetTextColor(n))[:3]
+
+    def you_ok(key):
+        you = body(ns, key + "You")
+        if not (you is not None and shown(you.bg) and text(you.label) == "You"):
+            return False
+        fg = tuple(round(v, 3) for v in you.label.GetTextColor(you.label))[:3]
+        bg = tex_rgba(lua, you.bg)
+        # readable: the label differs clearly from the chip's fill (solid chip) or the fill is faint
+        return bg[3] < 0.3 or sum(abs(a - b) for a, b in zip(fg, bg[:3])) > 1.0
+
+    for grouped in (False, True):
+        what = "in a raid" if grouped else "solo"
+        if grouped:
+            set_group(lua, "raid", ("Testchar", "Testwin", "Testtide"), leader=True)
+            g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+        check(text(body(ns, "g1m4N")) == "Testchar", label, what, "my row", text(body(ns, "g1m4N")))
+        p = self_frame_problems(lua, ns, "g1m4", rect(lua, body(ns, "g1").bg))
+        check(not p, label, what, "board: red frame, no fill", p)
+        check(name_rgb("g1m4") == priest, label, what, "board: my name in its class colour", name_rgb("g1m4"), priest)
+        check(you_ok("g1m4"), label, what, "board: You chip readable")
+        nr, yr = rect(lua, body(ns, "g1m4N")), rect(lua, body(ns, "g1m4You").bg)
+        check(nr[0] + nr[2] <= yr[0] + EPS, label, what, "board: name left of the chip")
+        fr = rect(lua, body(ns, "g1m4SelfR"))
+        check(yr[0] + yr[2] <= fr[0] + EPS, label, what, "board: chip inside the frame")
+        for i in (1, 2, 3, 5):
+            check(not shown(body(ns, "g1m%dSelfT" % i)), label, what, "board: no frame on g1m%d" % i)
+    for key in ("g1m1", "g1m3"):  # Testwin and Testtide: in your group
+        bar, tint = body(ns, key + "GrpBar"), body(ns, key + "Grp")
+        check(shown(bar) and shown(tint) and tex_rgba(lua, bar)[:3] == ok and tex_rgba(lua, tint)[:3] == ok, label, key, "board: green tint and bar kept")
+    check(text(body(ns, "cntGrp")) == "3 in your group (green)", label, "legend unchanged", text(body(ns, "cntGrp")))
+    # the Signups tab
+    ev(lua, "function(ns) ns.ui.pst.raids.tab = 'signups' ns.ui.redraw() end", ns)
+    rows = {text(body(ns, "s%dN" % i)): i for i in range(1, 40) if shown(body(ns, "s%dN" % i))}
+    i = rows.get("Testchar")
+    check(i is not None, label, "signups: my row", sorted(rows))
+    if i is not None:
+        key = "s%d" % i
+        p = self_frame_problems(lua, ns, key, (rect(lua, body(ns, "sTop"))[0], rect(lua, body(ns, key + "N"))[1] - 14, rect(lua, body(ns, "sTop"))[2], 28 + 14))
+        check(not p, label, "signups: red frame, no fill", p)
+        lr, br = rect(lua, body(ns, key + "L")), rect(lua, body(ns, key + "SelfB"))
+        check(br[1] + br[3] <= lr[1] + EPS, label, "signups: frame above the row line", br, lr)
+        check(name_rgb(key) == priest, label, "signups: my name in its class colour", name_rgb(key))
+        check(you_ok(key), label, "signups: You chip readable")
+    for n in ("Testwin", "Testtide"):
+        j = rows.get(n)
+        check(j is not None and shown(body(ns, "s%dGrp" % j)) and shown(body(ns, "s%dGrpBar" % j))
+              and not shown(body(ns, "s%dSelfT" % j)), label, n, "signups: green tint and bar kept, no frame")
+    check(not text_problems(lua, ns), label, "signups: text fits", text_problems(lua, ns))
+    check(not errors(ns), label, "no errors", errors(ns))
+    # the pool: my row there gets the same frame, inside the pool box (a signed-up, unplaced row of yours also carries
+    # the Signed up chip, so a long name is shortened there; text fit isn't asserted for this row)
+    ros = F.rosters()
+    for m in ros["rosters"][0]["members"]:
+        if m["name"] == "Testchar":
+            m["party"], m["slot"] = None, None
+    lua, ns = invite_rt(label, rosters=ros)
+    pi = [i for i in range(1, 20) if shown(body(ns, "p%dN" % i)) and text(body(ns, "p%dN" % i)) == "Testchar"]
+    check(pi, label, "pool: my row")
+    if pi:
+        key = "p%d" % pi[0]
+        p = self_frame_problems(lua, ns, key, rect(lua, body(ns, "pool").bg))
+        check(not p, label, "pool: red frame, no fill", p)
+        check(name_rgb(key) == priest, label, "pool: my name in its class colour", name_rgb(key))
+        check(you_ok(key), label, "pool: You chip readable")
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
 # ---------------------------------------------------------------- Settings > Characters
 def t_settings_characters(label):
     """Characters is a Settings tab: no nav item, the list and Link this character inside it, the badge on Settings."""
@@ -3522,7 +3636,8 @@ TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, 
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,
          t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_who, t_invite_all_convert, t_settings_characters,
          t_invite_all_sequential, t_invite_all_onupdate, t_invite_all_solo_to_raid, t_invite_all_group_match,
-         t_invite_all_joined_midway, t_invite_all_cancel, t_invite_all_errors, t_roster_in_group_color]
+         t_invite_all_joined_midway, t_invite_all_cancel, t_invite_all_errors, t_roster_in_group_color,
+         t_roster_self_frame]
 
 
 def main():

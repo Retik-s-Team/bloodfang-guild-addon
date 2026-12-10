@@ -1,7 +1,7 @@
 -- Raids & Signups (mockup frames c1-c3): the next three raid nights as cards and every raid in a table with my status,
 -- the sign-up panel (character, spec with the active talents preselected, the raid role for this raid - Tank, Healer or DPS,
 -- starting as the spec's role - and a note for officers; close X, Cancel or Esc), and the roster (groups by party, the Signups / Bench pool; your own characters
--- in gold with a You chip). Groups are edited on the site only (Q6).
+-- framed in red with a You chip). Groups are edited on the site only (Q6).
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -639,25 +639,35 @@ local function drawList(c, st, bw, bh)
 end
 
 -- ---------------------------------------------------------------- c3: roster
--- Already in your party or raid: a green (ok) tint and a green bar at the left edge. Names keep their class colour; your
--- own rows keep the gold tint and get only the bar.
-local function inGroupMark(c, key, x, y, w, h, mine)
-  if not mine then c:rect(key .. "Grp", x, y, w, h, "ok", .08, "BORDER", -3) end
+-- Already in your party or raid: a green (ok) tint and a green bar at the left edge. Names keep their class colour.
+-- Your own rows don't get these (they have the red frame below, and you are always in your own group).
+local function inGroupMark(c, key, x, y, w, h)
+  c:rect(key .. "Grp", x, y, w, h, "ok", .08, "BORDER", -3)
   c:rect(key .. "GrpBar", x, y, 3, h, "ok", 1, "BORDER", 1)
 end
+-- Your own row: a crisp 2 px red (redHi) frame on all four sides, drawn inside the row's box so it never covers the
+-- next row, the group box's edge or the row line below. No background fill: the name keeps its class colour.
+local SELF_EDGE = 2
+local function selfFrame(c, key, x, y, w, h)
+  local e = SELF_EDGE
+  c:rect(key .. "SelfT", x, y, w, e, "redHi", 1, "BORDER", 3)
+  c:rect(key .. "SelfB", x, y + h - e, w, e, "redHi", 1, "BORDER", 3)
+  c:rect(key .. "SelfL", x, y, e, h, "redHi", 1, "BORDER", 3)
+  c:rect(key .. "SelfR", x + w - e, y, e, h, "redHi", 1, "BORDER", 3)
+end
 -- One member in a group box or the pool. o.chipW: room kept at the right for the pool's chip; o.mine: one of your own
--- characters: a gold tint, a gold name and a You chip in the role icon's place (the Signups tab still shows the role), so
--- you see at once that you're in.
+-- characters: the red frame and a red You chip in the role icon's place (the Signups tab still shows the role), so you
+-- see at once that you're in.
 local function memberRow(c, key, x, y, w, h, m, o)
   o = o or {}
   local chipW = o.chipW or 0
   local keep = chipW > 0 and (chipW + 4) or 0
-  if o.inGroup then inGroupMark(c, key, x + 1, y, w - 2, h, o.mine) end
+  if o.inGroup and not o.mine then inGroupMark(c, key, x + 1, y, w - 2, h) end
   c:classIcon(key .. "I", x + 8, y, 14, m.class, { mid = h })
   if o.mine then
-    c:rect(key .. "Me", x + 1, y, w - 2, h, "gold", .10, "BORDER", -2)
-    local _, cw = c:chip(key .. "You", x + w - 8 - keep, y, "gold", "You", { right = true, mid = h, h = 16 })
-    c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = "gold", mid = h, w = w - 28 - 8 - keep - cw - 4 })
+    selfFrame(c, key, x + 1, y, w - 2, h)
+    local _, cw = c:chip(key .. "You", x + w - 8 - keep, y, "red", "You", { right = true, mid = h, h = 16 })
+    c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 8 - keep - cw - 4 })
   else
     c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 - chipW })
     c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, ns.raidRole(m.role), { mid = h })
@@ -694,11 +704,10 @@ local function drawRoster(c, st, bw, bh)
       local m = list[first + i]
       local ry = y + (i - 1) * 29
       local own = mine[m.guid]
-      if own then c:rect("s" .. i .. "Me", 0, ry, bw, 28, "gold", .10, "BORDER", -2) end
-      if here(m) then inGroupMark(c, "s" .. i, 0, ry, bw, 28, own) end
+      if own then selfFrame(c, "s" .. i, 0, ry, bw, 28) elseif here(m) then inGroupMark(c, "s" .. i, 0, ry, bw, 28) end
       c:classIcon("s" .. i .. "I", xs[1], ry, 14, m.class, { mid = 28 })
-      local nm = c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = own and "gold" or K.classHex(m.class), mid = 28 })
-      if own then c:chip("s" .. i .. "You", xs[1] + 21 + math.ceil(nm:GetStringWidth()) + 8, ry, "gold", "You", { mid = 28, h = 16 }) end
+      local nm = c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = K.classHex(m.class), mid = 28 })
+      if own then c:chip("s" .. i .. "You", xs[1] + 21 + math.ceil(nm:GetStringWidth()) + 8, ry, "red", "You", { mid = 28, h = 16 }) end
       c:text("s" .. i .. "S", m.spec or "-", xs[2], ry, { size = 12, color = "ink2", mid = 28 })
       c:roleIcon("s" .. i .. "R", xs[3], ry, 13, ns.raidRole(m.role), { mid = 28 })
       c:text("s" .. i .. "G", m.party and ("Group " .. m.party) or "not placed", xs[4], ry, { size = 12, color = "ink3", mid = 28 })
