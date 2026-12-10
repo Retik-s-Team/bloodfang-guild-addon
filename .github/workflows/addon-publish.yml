@@ -1,0 +1,60 @@
+name: addon publish
+# Merge = publish (AD17): on every push to main, publish the addon version CHANGELOG.md's top heading names, once. No
+# tag push and no commit back to main: addon-release.yml builds, tests, creates the tag addon-v<version> with its GitHub
+# release, and uploads to CurseForge. A tag made with GITHUB_TOKEN starts no workflow, so this calls it directly.
+# Nothing to publish (a docs-only merge, a top heading still "(unreleased)", a version already tagged or released) ends
+# green with a notice. Runs on push to main only, never on pull requests (tests/workflows_check.py R3, R8); ci.yml's
+# `version` job makes an addon PR bring a new version before it can merge.
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+# One publish at a time, never cancelled midway. Not addon-release.yml's group (addon-release-<tag ref>): sharing it would
+# deadlock the call.
+concurrency:
+  group: addon-publish
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      # changelog_version.py asks origin for the tag (git ls-remote), so the shallow checkout needs no tags.
+      # Exit 1 (no releasable top heading) and 3 (tag exists) mean "nothing to publish"; anything else is a real failure.
+      - name: Version to publish
+        id: plan
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if version=$(python3 scripts/ci/changelog_version.py --check-untagged 2>err.txt); then code=0; else code=$?; fi
+          case $code in
+            0) ;;
+            1|3) echo "::notice title=addon publish::Not publishing: $(cat err.txt)"
+                 echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) echo "::error title=addon publish::$(cat err.txt)"; exit 1 ;;
+          esac
+          if gh release view "addon-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice title=addon publish::Not publishing: a release addon-v$version already exists"
+            echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "::notice title=addon publish::Publishing addon $version as addon-v$version from $GITHUB_SHA"
+          { echo "publish=true"; echo "version=$version"; } >> "$GITHUB_OUTPUT"
+
+  # The called workflow's build job needs these; a caller's permissions cap the called workflow's.
+  release:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/addon-release.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+    secrets: inherit

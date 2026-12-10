@@ -1,22 +1,68 @@
 name: addon release
+# Builds, releases and uploads one addon version. Three ways in, one path after `resolve`:
+#  - addon-publish.yml calls it when a merge to main brings a new top heading in CHANGELOG.md (the usual way; AD17).
+#    It has to be a call: the tag this run creates is made with GITHUB_TOKEN, and such a push starts no workflow.
+#  - a manual `addon-v*` tag push, and workflow_dispatch with the version: fallbacks for the owner.
 on:
   push:
     tags: ["addon-v*"]
+  workflow_call:
+    inputs:
+      version: { description: "Addon version, X.Y.Z", required: true, type: string }
+  workflow_dispatch:
+    inputs:
+      version: { description: "Addon version, X.Y.Z (CHANGELOG.md needs its section)", required: true, type: string }
 permissions:
   contents: read
+# One run per version, whichever way it came in: a tag push and a call for the same version share the group, so they
+# queue instead of racing to create the release. Never cancelled midway. The caller (addon-publish.yml) uses another
+# group name; a shared one would deadlock, the caller holding the group the called workflow waits for.
+concurrency:
+  group: addon-release-${{ inputs.version && format('refs/tags/addon-v{0}', inputs.version) || github.ref }}
+  cancel-in-progress: false
 jobs:
+  # The version, worked out once: the input when called or dispatched (in a called workflow GITHUB_REF is the caller's,
+  # refs/heads/main), else the pushed tag's name. Same digits-and-dots rule as build-addon.sh. Every later job reads
+  # needs.resolve.outputs.version, never GITHUB_REF_NAME (tests/workflows_check.py R6).
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - name: Resolve the version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            v=$INPUT_VERSION
+          elif [ "$GITHUB_REF_TYPE" = tag ] && [ "${GITHUB_REF_NAME#addon-v}" != "$GITHUB_REF_NAME" ]; then
+            v=${GITHUB_REF_NAME#addon-v}
+          else
+            echo "::error::no version: not called with one and $GITHUB_REF is not an addon-v* tag"; exit 1
+          fi
+          case "$v" in *[!0-9.]*|"") echo "::error::bad version '$v' (digits and dots, e.g. 1.2.3)"; exit 1;; esac
+          echo "Addon $v, tag addon-v$v, commit $GITHUB_SHA"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
   checks:
     uses: ./.github/workflows/addon-checks.yml
   build:
-    needs: checks
+    needs: [resolve, checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
       attestations: write
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      # Before anything is published: the CurseForge upload needs these notes, and failing there would leave a GitHub
+      # release without its CurseForge file.
+      - name: CHANGELOG.md has this version's section
+        run: python3 scripts/ci/changelog_version.py --section "$VERSION"
       - name: Build tools
         run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q lupa==2.4 pillow==11.0.0
       - name: No branding
@@ -31,21 +77,31 @@ jobs:
           ADDON_ICON: ${{ vars.ADDON_ICON }}
           ADDON_SITE_URL: ${{ vars.ADDON_SITE_URL }}
           ADDON_SITE_PUBKEY: ${{ vars.ADDON_SITE_PUBKEY }}
-        run: PATH=/tmp/v/bin:$PATH scripts/build-addon.sh "${GITHUB_REF_NAME#addon-v}"
+        run: PATH=/tmp/v/bin:$PATH scripts/build-addon.sh "$VERSION"
       - name: SHA256SUMS
         run: cd dist && cat *.sha256 > SHA256SUMS
       - uses: actions/attest-build-provenance@v2
         with: { subject-path: "dist/*.zip" }
+      # Creates the tag at the commit just built (--target) when it doesn't exist yet; on a tag push it already does. An
+      # existing release is left as it is. An existing tag on another commit stops the run: its release would carry a
+      # zip built from a different commit than the tag names.
       - name: Release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          title="Addon ${GITHUB_REF_NAME#addon-v}"
+          tag="addon-v$VERSION"
+          built=$(git rev-parse HEAD)
+          title="Addon $VERSION"
           notes="SHA-256 is in SHA256SUMS. Verify provenance with: gh attestation verify <zip> --repo ${{ github.repository }}"
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "Release $GITHUB_REF_NAME already exists; leaving its assets unchanged."
-          else
-            gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 dist/SHA256SUMS --title "$title" --notes "$notes"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; leaving its assets unchanged."
+            exit 0
           fi
+          at=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | awk 'END { print $1 }')  # ^{}: an annotated tag's commit
+          if [ -n "$at" ] && [ "$at" != "$built" ]; then
+            echo "::error::tag $tag already points at $at, not at $built (the commit built here); not releasing"
+            exit 1
+          fi
+          gh release create "$tag" dist/*.zip dist/*.sha256 dist/SHA256SUMS --target "$built" --title "$title" --notes "$notes"
 
   # Uploads the zip the release above carries (the same file, checked against its .sha256) to CurseForge project 1842680.
   # CurseForge's own packager is off, so this is the only way a build gets there. It's a job of its own so a CurseForge
@@ -53,13 +109,14 @@ jobs:
   # up from the zip's `## Interface` line on every run, never hard-coded. Without the CURSEFORGE_API_TOKEN secret (forks,
   # dry runs) it skips with a notice. The token goes only to the upload step, in its environment, and is never printed.
   curseforge:
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
     env:
       HAS_CF_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN != '' }}
+      VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - name: No CurseForge token
         if: env.HAS_CF_TOKEN != 'true'
@@ -71,7 +128,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           mkdir dist && cd dist
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --pattern '*.zip.sha256'
+          gh release download "addon-v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --pattern '*.zip.sha256'
           sha256sum -c ./*.zip.sha256
       - name: Upload to CurseForge
         if: env.HAS_CF_TOKEN == 'true'
@@ -80,7 +137,7 @@ jobs:
           CF_API: https://wow.curseforge.com/api
           CF_PROJECT: "1842680"
         run: |
-          python3 - "${GITHUB_REF_NAME#addon-v}" <<'PY'
+          python3 - "$VERSION" <<'PY'
           import glob, json, os, re, sys, urllib.error, urllib.request, uuid, zipfile
 
           version = sys.argv[1]

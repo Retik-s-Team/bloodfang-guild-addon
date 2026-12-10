@@ -25,7 +25,7 @@ Every command prints failures plus one summary line.
 6. **Update checks:** `update.rs` and `app_update.rs` against recorded release JSON: never offer a draft, a prerelease (unless opted in) or a downgrade.
 7. **Uploader UI (AD11):** Playwright (Chromium only, pinned) serves `uploader/app/ui/` with `fake-tauri.js`. One test per state: first run, connecting, connected idle, uploading, done, each reason in `reasons.json`, game not found, addon missing or outdated, update available, account switch. Each asserts `toMatchAriaSnapshot()` (YAML reviewed like code) and the layout: no scrollbars, nothing clipped at the `tauri.conf.json` window size with the longest string.
 8. **Native (AD12):** Windows and macOS builds run `--smoke`; CI asserts on the JSON (window title, visible state, versions, no error). No window screenshots.
-9. **Manual (AD13):** `docs/testing/in-game-checklist.md` and `docs/testing/native-checklist.md`, short numbered steps with expected results, run by the owner before a release; the release PR records client or OS version and result.
+9. **Manual (AD13, AD17):** `docs/testing/in-game-checklist.md` and `docs/testing/native-checklist.md`, short numbered steps with expected results, run by the owner before a release; the release PR records client or OS version and result. For the addon that is before merging the PR (merging publishes it), on a build of the PR's branch.
 
 ## 3. CI
 `ci.yml` on `pull_request` and push to `main`, in the org's shape (`ci` repo, `AGENTS.md` and `docs/PLAN.md` §5, §7.1): `changes` (path filter) → area jobs → **`ci-ok`** → `ready`.
@@ -33,13 +33,14 @@ Every command prints failures plus one summary line.
 | Job | Runs when these change | Runner |
 |---|---|---|
 | `branding` | anything (secret-dependent; skips on fork PRs, runs on `main`) | ubuntu |
-| `workflows` | `.github/**`, `scripts/ci/**`, `tests/workflows_check.py`, `tests/ready_test.py` | ubuntu: the workflow rules (timeouts, runners, triggers, `ci-ok` wiring) and the ready step's tests |
+| `workflows` | `.github/**`, `scripts/ci/**`, `tests/workflows_check.py`, `tests/ready_test.py`, `tests/changelog_version_test.py` | ubuntu: the workflow rules (timeouts, runners, triggers, `ci-ok` wiring, the publish path), the ready step's tests and the CHANGELOG version parser's |
 | `addon` | `addon/**`, `tests/**`, `contract/**`, `scripts/build-addon.sh` | ubuntu: luacheck, api-check, run.py, package-check, golden add-only rule |
 | `wowless` | same as `addon` | ubuntu, Docker; wowless image built from a pinned commit and cached |
 | `core` | `uploader/core/**`, `uploader/Cargo.*`, `contract/**` | ubuntu: fmt, clippy, test (incl. mock-server tests) |
 | `ui` | `uploader/app/ui/**`, `contract/golden/uploader/**` | ubuntu: node --test, Playwright |
 | `app` | `uploader/app/src-tauri/**`, `uploader/Cargo.*`, `uploader/core/**` | ubuntu with Tauri Linux deps: clippy, test |
 | `native` | `uploader/app/**`, `uploader/core/**`, `uploader/Cargo.*`, or label `native-build` | reusable workflow: windows-2022 + macos-15, build, `launch-smoke.ps1`, `--smoke` JSON, dmg check, no signing |
+| `version` | `addon/**`, `scripts/build-addon.sh` (PRs only) | ubuntu: CHANGELOG.md's top heading is a dated `## X.Y.Z (Mon D, YYYY)` whose `addon-vX.Y.Z` tag doesn't exist yet, since merging publishes it (AD17) |
 | `ci-ok` | always | needs all; skipped counts as success; **the required check**. `pr-wait`, `pr-automerge` and `ready` read only it |
 | `ready` | PRs from this repo, after `ci-ok` | adds `ready-for-review` (green) or `ci-failed` (red) to a non-draft PR and removes the opposite label; `ready.yml` does the same when a draft is marked ready |
 
@@ -47,6 +48,7 @@ Every command prints failures plus one summary line.
 - **Every job has `timeout-minutes`**, at most 120 (the gates `changes`, `ci-ok` and `ready` at most 5). `tests/workflows_check.py` enforces it, as the `ci` repo's `check-workflow-timeouts` does for the private repos (a public repo's CI can't read the private `ci` repo).
 - A label read by a job (`native-build`, `golden-break`) is read from the PR when the job runs, so adding it and choosing "Re-run failed jobs" is enough.
 - Tag workflows (`addon-v*`, `uploader-v*`, `uploader-app-v*`) call the same jobs, then build and publish with their existing write permissions. `pull_request:` is removed from the release workflow.
+- The addon publishes on merge (AD17): on push to `main`, `addon-publish.yml` reads the version from CHANGELOG.md's top heading and, when its tag doesn't exist yet, calls `addon-release.yml` (the same `addon-checks.yml` tests, then build, GitHub release with the new tag, CurseForge). A manual `addon-v*` tag push and `workflow_dispatch` with the version still work as fallbacks. `tests/workflows_check.py` R6–R9 keep this wiring.
 - `dependabot.yml` for cargo, github-actions and pip.
 - **Step summary:** one Markdown table, one row per failure (job › test › first error line). Agents read this, not logs.
 
