@@ -37,6 +37,7 @@ jobs:
       app: ${{ github.event_name != 'pull_request' || steps.f.outputs.app == 'true' }}
       workflows: ${{ github.event_name != 'pull_request' || steps.f.outputs.workflows == 'true' }}
       contract: ${{ github.event_name == 'pull_request' && steps.f.outputs.contract == 'true' }}
+      shipped: ${{ github.event_name == 'pull_request' && steps.f.outputs.shipped == 'true' }}
       native: ${{ steps.f.outputs.native == 'true' || steps.labels.outputs.native == 'true' }}
       labels: ${{ steps.labels.outputs.names }}
     steps:
@@ -50,8 +51,9 @@ jobs:
             ui: ['uploader/app/ui/**', 'contract/golden/uploader/**', '.github/workflows/ci.yml']
             app: ['uploader/app/src-tauri/**', 'uploader/Cargo.*', 'uploader/core/**', '.github/workflows/ci.yml']
             native: ['uploader/app/**', 'uploader/core/**', 'uploader/Cargo.*', '.github/workflows/uploader-app-build.yml']
-            workflows: ['.github/**', 'scripts/ci/**', 'tests/workflows_check.py', 'tests/ready_test.py']
+            workflows: ['.github/**', 'scripts/ci/**', 'tests/workflows_check.py', 'tests/ready_test.py', 'tests/changelog_version_test.py']
             contract: ['contract/**', 'tests/golden-add-only.sh']
+            shipped: ['addon/**', 'scripts/build-addon.sh']
       # Read now, not from the event: a re-run keeps the labels the PR had when it was opened or pushed, so a label
       # added afterwards (native-build, golden-break) takes effect on "Re-run failed jobs".
       - name: Read the PR's labels
@@ -75,8 +77,8 @@ jobs:
         env: { BRANDING_WORDS: "${{ secrets.BRANDING_WORDS }}" }
         run: scripts/check-no-branding.sh
 
-  # The workflows themselves: timeouts, runners, triggers, and the ready step's logic (tests/workflows_check.py,
-  # tests/ready_test.py). The ci repo's check-workflow-timeouts can't be read from here (private repo), so this repo
+  # The workflows themselves: timeouts, runners, triggers, the ready step's logic and the CHANGELOG version parser
+  # (tests/workflows_check.py, tests/ready_test.py, tests/changelog_version_test.py). The ci repo's check-workflow-timeouts can't be read from here (private repo), so this repo
   # carries the same rules.
   workflows:
     needs: changes
@@ -90,6 +92,7 @@ jobs:
       - run: python -m pip install -q pyyaml==6.0.2
       - run: python tests/workflows_check.py
       - run: python tests/ready_test.py
+      - run: python tests/changelog_version_test.py
 
   addon:
     needs: changes
@@ -160,11 +163,33 @@ jobs:
     if: needs.changes.outputs.native == 'true'
     uses: ./.github/workflows/uploader-app-build.yml
 
+  # Merging a PR that changes what ships publishes the addon (addon-publish.yml, AD17), so such a PR must bring its version:
+  # CHANGELOG.md's top heading a dated '## X.Y.Z (Mon D, YYYY)' whose tag addon-vX.Y.Z doesn't exist yet. No ordering
+  # check: a new version is enough. The tag is looked up on origin, so the checkout needs no tags.
+  version:
+    needs: changes
+    if: needs.changes.outputs.shipped == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: CHANGELOG.md names a new addon version
+        run: |
+          if version=$(python3 scripts/ci/changelog_version.py --check-untagged 2>err.txt); then
+            echo "Merging this PR publishes addon $version (tag addon-v$version)."
+          else
+            latest=$(git ls-remote --tags --refs origin 'refs/tags/addon-v*' | sed 's|.*refs/tags/||' | sort -V | tail -n 1)
+            echo "::error title=CHANGELOG.md version::$(cat err.txt). This PR changes the addon, and merging it publishes the version in CHANGELOG.md's top heading: add a new top '## X.Y.Z (Mon D, YYYY)' section, newer than the latest tag (${latest:-none})."
+            exit 1
+          fi
+
   # The verdict: passes when every job above succeeded or was skipped on purpose (path filter), else fails, and prints
   # one table (also in the step summary).
   ci-ok:
     if: ${{ !cancelled() }}   # not always(): a run cancelled by a newer push or a base change must not report a red ci-ok
-    needs: [changes, branding, workflows, addon, core, ui, app, contract, native]
+    needs: [changes, branding, workflows, addon, core, ui, app, contract, native, version]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

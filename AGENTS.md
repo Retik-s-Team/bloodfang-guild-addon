@@ -21,8 +21,9 @@ Use neutral names ("Example Guild", "Testchar", `https://guild.example`) and onl
 | `uploader/app/src-tauri/` | Rust crate `guild-uploader-app` (Tauri desktop app, updater binary). |
 | `uploader/app/ui/` | Plain HTML/JS window UI, tested with `node --test`. |
 | `contract/` | `SPEC.md` (the wire format) and, after A2, `golden/` fixtures. |
-| `.github/workflows/` | `ci.yml` (PRs and `main`: path-filtered jobs, `ci-ok`, `ready`), `ready.yml`, reusable `addon-checks.yml` and `uploader-app-build.yml`, and the release workflows (tags). |
+| `.github/workflows/` | `ci.yml` (PRs and `main`: path-filtered jobs, `ci-ok`, `ready`), `ready.yml`, reusable `addon-checks.yml` and `uploader-app-build.yml`, `addon-publish.yml` (push to `main`: publishes the version CHANGELOG.md's top heading names, through `addon-release.yml`), and the release workflows (tags). |
 | `scripts/ci/ready.py`, `tests/workflows_check.py` | The ready step (labels a PR from its `ci-ok`) and the rules every workflow must follow (rule 14). |
+| `scripts/ci/changelog_version.py` | The addon version: CHANGELOG.md's top heading. A PR that changes `addon/**` or `scripts/build-addon.sh` adds a new dated `## X.Y.Z (Mon D, YYYY)` section at the top; merging it publishes that version (AD17). |
 
 ## Commands
 Run the ones for the area you touched. Each prints failures and a summary line.
@@ -35,6 +36,7 @@ PATH=$PWD/v/bin:$PATH sh tests/package-check.sh                 # addon packagin
 (cd uploader/app/ui && node --test)                             # window UI logic
 scripts/check-no-branding.sh                                    # config names; CI adds BRANDING_WORDS (repo secret)
 python3 tests/workflows_check.py && python3 tests/ready_test.py # workflow rules, ready step (needs PyYAML)
+python3 tests/changelog_version_test.py                         # CHANGELOG version parser
 ../ci/tools/pr-wait <repo> <pr>                                 # after every push, in the background (rule 3)
 ```
 Planned (see `docs/workflow/06-plan.md`; use them once they exist): luacheck, `cargo fmt --check`, clippy (A1.2),

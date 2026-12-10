@@ -1,7 +1,8 @@
 # Addon changelog
 
-The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
-source carries it. Pushing the tag publishes the release.
+The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing in the source carries it. Merging a PR
+publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
+so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
 ## 0.3.4 (Dec 10, 2026)
 
