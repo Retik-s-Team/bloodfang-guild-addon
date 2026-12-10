@@ -2989,6 +2989,8 @@ def t_invite_all_who(label):
     # a raid that fits in a party: solo, three to invite, no raid needed
     ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
     click(invite_btn(ns))
+    check("Invite all: inviting 3, one at a time." in last_print(lua), label, "party start line", last_print(lua))
+    g.E2E_ADVANCE(5)  # one invite per tick (t_invite_all_sequential): let the run finish
     check(invited(lua) == ["Testwin", "Testtide", "Testaxe"] and g.E2E_CONVERTED == 0, label, "fits in a party: invites, no raid", invited(lua))
     check("Invite all: invited 3." in last_print(lua), label, "party summary", last_print(lua))
     # open raid, a party leader with Testwin in the party: four more need a raid, so it converts, then invites the other
@@ -3001,14 +3003,18 @@ def t_invite_all_who(label):
     check(invited(lua) == [] and g.E2E_CONVERTED == 1, label, "party of 2 + 4: converts first", invited(lua), g.E2E_CONVERTED)
     set_group(lua, "raid", ("Testchar", "Testwin"), leader=True)
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check("Invite all: the party is a raid now; inviting 4, skipped 1 already in group." in last_print(lua), label, "open: raid line", last_print(lua))
+    g.E2E_ADVANCE(5)
     check(invited(lua) == ["Testtide", "Testaxe", "Testfrost", "Testblade"], label, "open: signed or placed, not in the group", invited(lua))
-    check("Invite all: the party is a raid now; invited 4, skipped 1 already in group." in last_print(lua), label, "open summary", last_print(lua))
+    check("Invite all: invited 4, skipped 1 already in group." in last_print(lua), label, "open summary", last_print(lua))
     # static raid in a raid: placed members only; the Bench and the player are skipped
     g.E2E_INVITED = lua.table_from([])
     set_group(lua, "raid", ("Testchar", "Testwall"), leader=True)
     n = len(lua.globals().printed)
     ev(lua, "function(ns) ns.ui.openRoster(3) end", ns)
     click(invite_btn(ns))
+    check("Invite all: inviting 4, one at a time." in last_print(lua), label, "static start line", last_print(lua))
+    g.E2E_ADVANCE(5)
     check(invited(lua) == ["Testgrove", "Testcurse", "Testshot", "Testdagger"], label, "static: rostered members only", invited(lua))
     msg = last_print(lua)
     check("Invite all: invited 4, skipped 1 already in group, skipped 2 bench." in msg, label, "static summary", msg)
@@ -3058,10 +3064,11 @@ def t_invite_all_convert(label):
     g = lua.globals()
     # solo: 4 invites, then wait
     click(invite_btn(ns))
+    g.E2E_ADVANCE(5)
     first = invited(lua)
     check(len(first) == 4, label, "solo: 4 invites first", first)
     msg = last_print(lua)
-    check("Invite all: invited 4." in msg and "26 more once someone joins" in msg, label, "solo summary", msg)
+    check("Invite all: inviting 4 now" in msg and "26 more once someone joins" in msg, label, "solo start line", msg)
     check(g.E2E_CONVERTED == 0, label, "no conversion while solo")
     # someone accepts: a party of two led by the player converts
     set_group(lua, "party", ("Testchar", first[0]), leader=True)
@@ -3070,9 +3077,11 @@ def t_invite_all_convert(label):
     # the raid is there: the rest go out (the one already in is skipped)
     set_group(lua, "raid", ("Testchar", first[0]), leader=True)
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check("the party is a raid now; inviting 26." in last_print(lua), label, "raid line", last_print(lua))
+    g.E2E_ADVANCE(30)
     allv = invited(lua)
     check(len(allv) == 30 and len(set(allv)) == 30 and "Testchar" not in allv, label, "everyone but the player invited once", len(allv))
-    check("the party is a raid now; invited 26." in last_print(lua), label, "raid summary", last_print(lua))
+    check("Invite all: invited 30." in last_print(lua), label, "raid summary", last_print(lua))
     check(ev(lua, "function(ns) return ns.ui.invitePending() end", ns) is None, label, "nothing pending after")
     # a party of 3 led by the player: converts at once, then invites on the raid
     lua, ns = invite_rt(label)
@@ -3084,6 +3093,7 @@ def t_invite_all_convert(label):
     check("making the party a raid" in last_print(lua), label, "party: says so", last_print(lua))
     set_group(lua, "raid", ("Testchar", "Testwin", "Testwall"), leader=True)
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    g.E2E_ADVANCE(30)
     check(len(invited(lua)) == 28 and "Testwin" not in invited(lua), label, "party: the rest once it's a raid", len(invited(lua)))
     check("skipped 2 already in group" in last_print(lua), label, "party: skipped in summary", last_print(lua))
     # no way to convert: invites what fits and says what to do
@@ -3093,6 +3103,7 @@ def t_invite_all_convert(label):
     set_group(lua, "party", ("Testchar", "Testwin"), leader=True)
     ev(lua, "function(ns) ns.ui.redraw() end", ns)
     click(invite_btn(ns))
+    g.E2E_ADVANCE(5)
     p = lua.globals().printed
     out = " ".join(p[i] for i in range(1, len(p) + 1))
     check(len(invited(lua)) == 3 and "Convert to Raid" in out, label, "no convert: 3 invites and how to convert", len(invited(lua)), out[-300:])
@@ -3121,7 +3132,7 @@ def t_invite_all_convert(label):
 # ---------------------------------------------------------------- Raids: Invite all, one invite at a time
 # In-game report (Classic-era client): invites sent all at once in one frame didn't go out. Invite all now sends one
 # invite per tick, UI.INVITE_GAP (0.3 s) apart, from C_Timer.After or, where the client has no C_Timer, a frame's
-# OnUpdate. These tests are new; the older Invite all tests above are unchanged.
+# OnUpdate. The older Invite all tests above step the clock after each click for the same reason.
 TIMED_INVITES = r'''
 E2E_INVITE_AT = {}
 C_PartyInfo.InviteUnit = function(n) E2E_INVITED[#E2E_INVITED + 1] = n E2E_INVITE_AT[#E2E_INVITE_AT + 1] = GetTime() end
