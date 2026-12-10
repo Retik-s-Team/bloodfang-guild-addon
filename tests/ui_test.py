@@ -732,25 +732,30 @@ def t_raids(label):
     check(text(head(ns, "title")) == "Molten Core · Raid 1", label, "roster title", text(head(ns, "title")))
     check(body(ns, "ro") is None or not shown(body(ns, "ro")), label, "R3: no Read-only banner")
     check(abs(rect(lua, body(ns, "g1").bg)[1] - rect(lua, ns.ui.win.body)[1]) < 1, label, "groups start at the top of the body")
-    # R3 (item 3): my own character stands out: gold name, a tint from the palette and a You chip
+    # R3 (item 3): my own character stands out: a red frame round the row (no tint), the class-coloured name and a You
+    # chip (owner, PR 39: the red frame replaces the gold name and tint; t_roster_self_frame checks the frame in detail)
     me_n = body(ns, "g1m4N")
     check(text(me_n) == "Testchar", label, "my row", text(me_n))
-    gold = tuple(round(v, 3) for v in ev(lua, "function(ns) return { ns.ui.K.col('gold') } end", ns).values())[:3]
+    priest = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col(ns.ui.K.classHex('PRIEST')) end", ns))[:3]
     col = tuple(round(v, 3) for v in me_n.GetTextColor(me_n))[:3]
-    check(col == gold, label, "my name in gold", col, gold)
+    check(col == priest, label, "my name in its class colour", col, priest)
+    gold = tuple(round(v, 3) for v in ev(lua, "function(ns) return { ns.ui.K.col('gold') } end", ns).values())[:3]
     other = body(ns, "g1m1N")
     check(tuple(round(v, 3) for v in other.GetTextColor(other))[:3] != gold, label, "others keep class colours")
-    you, tint = body(ns, "g1m4You"), body(ns, "g1m4Me")
+    check(not shown(body(ns, "g1m4Me")), label, "my row not tinted")
+    you = body(ns, "g1m4You")
     check(you is not None and shown(you.bg) and text(you.label) == "You", label, "You chip")
-    check(tint is not None and shown(tint), label, "my row tinted")
+    gr = rect(lua, body(ns, "g1").bg)
+    p = self_frame_problems(lua, ns, "g1m4", gr)
+    check(not p, label, "my row framed in red, inside the group box", p)
     check(body(ns, "g1m1You") is None or not shown(body(ns, "g1m1You").bg), label, "no chip on other rows")
-    tr, gr = rect(lua, tint), rect(lua, body(ns, "g1").bg)
-    check(tr[0] >= gr[0] - EPS and tr[0] + tr[2] <= gr[0] + gr[2] + EPS, label, "tint inside the group box")
+    check(not shown(body(ns, "g1m1SelfT")), label, "no frame on other rows")
     nr, yr = rect(lua, me_n), rect(lua, you.bg)
     check(nr[0] + nr[2] <= yr[0] + EPS, label, "name left of the chip")
     click(head(ns, "tab2Hit"))
     idx = [i for i in range(1, 40) if body(ns, "s%dN" % i) is not None and shown(body(ns, "s%dN" % i)) and text(body(ns, "s%dN" % i)) == "Testchar"]
-    check(idx and shown(body(ns, "s%dYou" % idx[0]).bg) and shown(body(ns, "s%dMe" % idx[0])), label, "You chip on the Signups tab")
+    check(idx and shown(body(ns, "s%dYou" % idx[0]).bg) and shown(body(ns, "s%dSelfT" % idx[0])) and not shown(body(ns, "s%dMe" % idx[0])),
+          label, "You chip and red frame on the Signups tab")
     click(head(ns, "tab1Hit"))
     check(all(body(ns, "g%d" % g) is not None for g in range(1, 9)), label, "8 groups for 40")
     check(text(body(ns, "poolH")) == "SIGNUPS" and text(body(ns, "poolN")) == "1 not placed", label, "Signups pool")
@@ -3429,9 +3434,10 @@ def t_roster_in_group_color(label):
         check(bx < rx and abs(by + bh / 2 - (ry + rh / 2)) < 3, label, key, "bar at the row's left edge")
     check(ev(lua, "function(fs) return fs:GetTextColor() end", body(ns, "g1m1N")) == name_color, label, "class colour kept")
     check(not shown(body(ns, "g1m2GrpBar")) and not shown(body(ns, "g1m5GrpBar")), label, "others unmarked")
-    # you: the gold tint and You chip stay, plus the bar (no green tint over the gold)
-    check(shown(body(ns, "g1m4GrpBar")) and shown(body(ns, "g1m4Me")) and shown(body(ns, "g1m4You")) and not shown(body(ns, "g1m4Grp")),
-          label, "you: gold kept, bar added")
+    # you: the red frame and You chip, no green tint or bar (owner, PR 39: your own row has no background marks)
+    check(shown(body(ns, "g1m4SelfT")) and shown(body(ns, "g1m4You")) and not shown(body(ns, "g1m4Me"))
+          and not shown(body(ns, "g1m4Grp")) and not shown(body(ns, "g1m4GrpBar")),
+          label, "you: red frame and chip, no green marks")
     check(shown(body(ns, "cntGrp")) and text(body(ns, "cntGrp")) == "3 in your group (green)", label, "legend", text(body(ns, "cntGrp")))
     lx = rect(lua, body(ns, "cntGrp"))
     fx = rect(lua, body(ns, "cntFrom")) if shown(body(ns, "cntFrom")) else None
@@ -3440,11 +3446,13 @@ def t_roster_in_group_color(label):
     set_group(lua, "raid", ("Testchar", "Testwin", "Testtide", "Testaxe"), leader=True)
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
     check(shown(body(ns, "g1m5GrpBar")) and text(body(ns, "cntGrp")) == "4 in your group (green)", label, "joined: lit up live")
-    # the Signups tab marks them too
+    # the Signups tab marks them too (your own row has the red frame instead)
     ev(lua, "function(ns) ns.ui.pst.raids.tab = 'signups' ns.ui.redraw() end", ns)
     marked = [i for i in range(1, 20) if shown(body(ns, "s%dGrpBar" % i))]
     names = [text(body(ns, "s%dN" % i)) for i in marked]
-    check(sorted(names) == ["Testaxe", "Testchar", "Testtide", "Testwin"], label, "signups tab marks", names)
+    check(sorted(names) == ["Testaxe", "Testtide", "Testwin"], label, "signups tab marks", names)
+    framed = [text(body(ns, "s%dN" % i)) for i in range(1, 20) if shown(body(ns, "s%dSelfT" % i))]
+    check(framed == ["Testchar"], label, "signups tab: red frame on your row", framed)
     # leaving the group clears every mark
     ev(lua, "function(ns) ns.ui.pst.raids.tab = 'roster' ns.ui.redraw() end", ns)
     set_group(lua)
