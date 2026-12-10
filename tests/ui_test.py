@@ -732,25 +732,30 @@ def t_raids(label):
     check(text(head(ns, "title")) == "Molten Core · Raid 1", label, "roster title", text(head(ns, "title")))
     check(body(ns, "ro") is None or not shown(body(ns, "ro")), label, "R3: no Read-only banner")
     check(abs(rect(lua, body(ns, "g1").bg)[1] - rect(lua, ns.ui.win.body)[1]) < 1, label, "groups start at the top of the body")
-    # R3 (item 3): my own character stands out: gold name, a tint from the palette and a You chip
+    # R3 (item 3): my own character stands out: a red frame round the row (no tint), the class-coloured name and a You
+    # chip (owner, PR 39: the red frame replaces the gold name and tint; t_roster_self_frame checks the frame in detail)
     me_n = body(ns, "g1m4N")
     check(text(me_n) == "Testchar", label, "my row", text(me_n))
-    gold = tuple(round(v, 3) for v in ev(lua, "function(ns) return { ns.ui.K.col('gold') } end", ns).values())[:3]
+    priest = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col(ns.ui.K.classHex('PRIEST')) end", ns))[:3]
     col = tuple(round(v, 3) for v in me_n.GetTextColor(me_n))[:3]
-    check(col == gold, label, "my name in gold", col, gold)
+    check(col == priest, label, "my name in its class colour", col, priest)
+    gold = tuple(round(v, 3) for v in ev(lua, "function(ns) return { ns.ui.K.col('gold') } end", ns).values())[:3]
     other = body(ns, "g1m1N")
     check(tuple(round(v, 3) for v in other.GetTextColor(other))[:3] != gold, label, "others keep class colours")
-    you, tint = body(ns, "g1m4You"), body(ns, "g1m4Me")
+    check(not shown(body(ns, "g1m4Me")), label, "my row not tinted")
+    you = body(ns, "g1m4You")
     check(you is not None and shown(you.bg) and text(you.label) == "You", label, "You chip")
-    check(tint is not None and shown(tint), label, "my row tinted")
+    gr = rect(lua, body(ns, "g1").bg)
+    p = self_frame_problems(lua, ns, "g1m4", gr)
+    check(not p, label, "my row framed in red, inside the group box", p)
     check(body(ns, "g1m1You") is None or not shown(body(ns, "g1m1You").bg), label, "no chip on other rows")
-    tr, gr = rect(lua, tint), rect(lua, body(ns, "g1").bg)
-    check(tr[0] >= gr[0] - EPS and tr[0] + tr[2] <= gr[0] + gr[2] + EPS, label, "tint inside the group box")
+    check(not shown(body(ns, "g1m1SelfT")), label, "no frame on other rows")
     nr, yr = rect(lua, me_n), rect(lua, you.bg)
     check(nr[0] + nr[2] <= yr[0] + EPS, label, "name left of the chip")
     click(head(ns, "tab2Hit"))
     idx = [i for i in range(1, 40) if body(ns, "s%dN" % i) is not None and shown(body(ns, "s%dN" % i)) and text(body(ns, "s%dN" % i)) == "Testchar"]
-    check(idx and shown(body(ns, "s%dYou" % idx[0]).bg) and shown(body(ns, "s%dMe" % idx[0])), label, "You chip on the Signups tab")
+    check(idx and shown(body(ns, "s%dYou" % idx[0]).bg) and shown(body(ns, "s%dSelfT" % idx[0])) and not shown(body(ns, "s%dMe" % idx[0])),
+          label, "You chip and red frame on the Signups tab")
     click(head(ns, "tab1Hit"))
     check(all(body(ns, "g%d" % g) is not None for g in range(1, 9)), label, "8 groups for 40")
     check(text(body(ns, "poolH")) == "SIGNUPS" and text(body(ns, "poolN")) == "1 not placed", label, "Signups pool")
@@ -2989,6 +2994,8 @@ def t_invite_all_who(label):
     # a raid that fits in a party: solo, three to invite, no raid needed
     ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
     click(invite_btn(ns))
+    check("Invite all: inviting 3, one at a time." in last_print(lua), label, "party start line", last_print(lua))
+    g.E2E_ADVANCE(5)  # one invite per tick (t_invite_all_sequential): let the run finish
     check(invited(lua) == ["Testwin", "Testtide", "Testaxe"] and g.E2E_CONVERTED == 0, label, "fits in a party: invites, no raid", invited(lua))
     check("Invite all: invited 3." in last_print(lua), label, "party summary", last_print(lua))
     # open raid, a party leader with Testwin in the party: four more need a raid, so it converts, then invites the other
@@ -3001,14 +3008,18 @@ def t_invite_all_who(label):
     check(invited(lua) == [] and g.E2E_CONVERTED == 1, label, "party of 2 + 4: converts first", invited(lua), g.E2E_CONVERTED)
     set_group(lua, "raid", ("Testchar", "Testwin"), leader=True)
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check("Invite all: the party is a raid now; inviting 4, skipped 1 already in group." in last_print(lua), label, "open: raid line", last_print(lua))
+    g.E2E_ADVANCE(5)
     check(invited(lua) == ["Testtide", "Testaxe", "Testfrost", "Testblade"], label, "open: signed or placed, not in the group", invited(lua))
-    check("Invite all: the party is a raid now; invited 4, skipped 1 already in group." in last_print(lua), label, "open summary", last_print(lua))
+    check("Invite all: invited 4, skipped 1 already in group." in last_print(lua), label, "open summary", last_print(lua))
     # static raid in a raid: placed members only; the Bench and the player are skipped
     g.E2E_INVITED = lua.table_from([])
     set_group(lua, "raid", ("Testchar", "Testwall"), leader=True)
     n = len(lua.globals().printed)
     ev(lua, "function(ns) ns.ui.openRoster(3) end", ns)
     click(invite_btn(ns))
+    check("Invite all: inviting 4, one at a time." in last_print(lua), label, "static start line", last_print(lua))
+    g.E2E_ADVANCE(5)
     check(invited(lua) == ["Testgrove", "Testcurse", "Testshot", "Testdagger"], label, "static: rostered members only", invited(lua))
     msg = last_print(lua)
     check("Invite all: invited 4, skipped 1 already in group, skipped 2 bench." in msg, label, "static summary", msg)
@@ -3058,10 +3069,11 @@ def t_invite_all_convert(label):
     g = lua.globals()
     # solo: 4 invites, then wait
     click(invite_btn(ns))
+    g.E2E_ADVANCE(5)
     first = invited(lua)
     check(len(first) == 4, label, "solo: 4 invites first", first)
     msg = last_print(lua)
-    check("Invite all: invited 4." in msg and "26 more once someone joins" in msg, label, "solo summary", msg)
+    check("Invite all: inviting 4 now" in msg and "26 more once someone joins" in msg, label, "solo start line", msg)
     check(g.E2E_CONVERTED == 0, label, "no conversion while solo")
     # someone accepts: a party of two led by the player converts
     set_group(lua, "party", ("Testchar", first[0]), leader=True)
@@ -3070,9 +3082,11 @@ def t_invite_all_convert(label):
     # the raid is there: the rest go out (the one already in is skipped)
     set_group(lua, "raid", ("Testchar", first[0]), leader=True)
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check("the party is a raid now; inviting 26." in last_print(lua), label, "raid line", last_print(lua))
+    g.E2E_ADVANCE(30)
     allv = invited(lua)
     check(len(allv) == 30 and len(set(allv)) == 30 and "Testchar" not in allv, label, "everyone but the player invited once", len(allv))
-    check("the party is a raid now; invited 26." in last_print(lua), label, "raid summary", last_print(lua))
+    check("Invite all: invited 30." in last_print(lua), label, "raid summary", last_print(lua))
     check(ev(lua, "function(ns) return ns.ui.invitePending() end", ns) is None, label, "nothing pending after")
     # a party of 3 led by the player: converts at once, then invites on the raid
     lua, ns = invite_rt(label)
@@ -3084,6 +3098,7 @@ def t_invite_all_convert(label):
     check("making the party a raid" in last_print(lua), label, "party: says so", last_print(lua))
     set_group(lua, "raid", ("Testchar", "Testwin", "Testwall"), leader=True)
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    g.E2E_ADVANCE(30)
     check(len(invited(lua)) == 28 and "Testwin" not in invited(lua), label, "party: the rest once it's a raid", len(invited(lua)))
     check("skipped 2 already in group" in last_print(lua), label, "party: skipped in summary", last_print(lua))
     # no way to convert: invites what fits and says what to do
@@ -3093,6 +3108,7 @@ def t_invite_all_convert(label):
     set_group(lua, "party", ("Testchar", "Testwin"), leader=True)
     ev(lua, "function(ns) ns.ui.redraw() end", ns)
     click(invite_btn(ns))
+    g.E2E_ADVANCE(5)
     p = lua.globals().printed
     out = " ".join(p[i] for i in range(1, len(p) + 1))
     check(len(invited(lua)) == 3 and "Convert to Raid" in out, label, "no convert: 3 invites and how to convert", len(invited(lua)), out[-300:])
@@ -3115,6 +3131,629 @@ def t_invite_all_convert(label):
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
     check(ev(lua, "function(ns) return ns.ui.invitePending() end", ns) is None and "nobody joined in time" in last_print(lua),
           label, "pending invites expire", last_print(lua))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+# ---------------------------------------------------------------- Raids: Invite all, one invite at a time
+# In-game report (Classic-era client): invites sent all at once in one frame didn't go out. Invite all now sends one
+# invite per tick, UI.INVITE_GAP (0.3 s) apart, from C_Timer.After or, where the client has no C_Timer, a frame's
+# OnUpdate. The older Invite all tests above step the clock after each click for the same reason.
+TIMED_INVITES = r'''
+E2E_INVITE_AT = {}
+C_PartyInfo.InviteUnit = function(n) E2E_INVITED[#E2E_INVITED + 1] = n E2E_INVITE_AT[#E2E_INVITE_AT + 1] = GetTime() end
+'''
+
+
+def invite_times(lua):
+    return list(lua.globals().E2E_INVITE_AT.values())
+
+
+def prints_since(lua, n):
+    p = lua.globals().printed
+    return [p[i] for i in range(n + 1, len(p) + 1)]
+
+
+def run_state(lua, ns, group=None):
+    return ev(lua, "function(ns, g) return ns.ui.inviteState(g) end", ns, group)
+
+
+def t_invite_all_sequential(label):
+    """One invite per tick, 0.3 s apart: the click sends the first only; the summary comes after the last."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    lua.execute(TIMED_INVITES)
+    g = lua.globals()
+    check(abs(ev(lua, "function(ns) return ns.ui.INVITE_GAP end", ns) - 0.3) < 1e-9, label, "gap is 0.3 s")
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)  # three to invite, solo: fits in a party
+    n0 = len(g.printed)
+    timers0 = g.E2E_PENDING_TIMERS()
+    click(invite_btn(ns))
+    check(invited(lua) == ["Testwin"], label, "click frame: the first invite only", invited(lua))
+    check(any("Invite all: inviting 3, one at a time." in p for p in prints_since(lua, n0)), label, "start line", prints_since(lua, n0))
+    b = invite_btn(ns)
+    check(b is not None and text(b.label) == "Stop · 1/3" and b.variant == "danger", label, "button shows progress and stops", text(b.label) if b else None)
+    g.E2E_ADVANCE(0.29)
+    check(invited(lua) == ["Testwin"], label, "nothing before 0.3 s", invited(lua))
+    g.E2E_ADVANCE(0.02)
+    check(invited(lua) == ["Testwin", "Testtide"], label, "second at 0.3 s", invited(lua))
+    check(text(invite_btn(ns).label) == "Stop · 2/3", label, "label follows", text(invite_btn(ns).label))
+    check("Invite all: invited" not in last_print(lua), label, "no summary while running", last_print(lua))
+    g.E2E_ADVANCE(0.3)
+    check(invited(lua) == ["Testwin", "Testtide", "Testaxe"], label, "third at 0.6 s", invited(lua))
+    check("Invite all: invited 3." in last_print(lua), label, "summary after the last", last_print(lua))
+    t = invite_times(lua)
+    gaps = [round(t[i + 1] - t[i], 6) for i in range(len(t) - 1)]
+    check(gaps == [0.3, 0.3], label, "0.3 s apart", gaps)
+    check(run_state(lua, ns) is None and text(invite_btn(ns).label) == "Invite all" and invite_btn(ns).variant == "pri",
+          label, "done: button back to Invite all", text(invite_btn(ns).label))
+    check(g.E2E_PENDING_TIMERS() == timers0, label, "no invite timer left", g.E2E_PENDING_TIMERS(), timers0)
+    g.E2E_ADVANCE(5)
+    check(len(invited(lua)) == 3, label, "nothing more later", invited(lua))
+    # a raid leader inviting 4 into the raid: one per tick too
+    g.E2E_INVITED, g.E2E_INVITE_AT = lua.table_from([]), lua.table_from([])
+    set_group(lua, "raid", ("Testchar", "Testwall"), leader=True)
+    ev(lua, "function(ns) ns.ui.openRoster(3) end", ns)
+    click(invite_btn(ns))
+    check(invited(lua) == ["Testgrove"], label, "raid: first only", invited(lua))
+    g.E2E_ADVANCE(2)
+    check(invited(lua) == ["Testgrove", "Testcurse", "Testshot", "Testdagger"], label, "raid: all four", invited(lua))
+    t = invite_times(lua)
+    check(all(abs(t[i + 1] - t[i] - 0.3) < 1e-6 for i in range(len(t) - 1)), label, "raid: 0.3 s apart", t)
+    check("Invite all: invited 4, skipped 1 already in group, skipped 2 bench." in last_print(lua), label, "raid summary", last_print(lua))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_onupdate(label):
+    """No C_Timer on the client: a frame's OnUpdate paces the invites the same way."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    lua.execute("E2E_SAVED_TIMER = C_Timer C_Timer = nil")
+    tick = lua.eval("""function(ns, dt)
+      local d = ns.ui.inviteDriver()
+      local f = d and d:GetScript("OnUpdate")
+      if not f then return false end
+      f(d, dt)
+      return true
+    end""")
+    try:
+        ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+        click(invite_btn(ns))
+        check(invited(lua) == ["Testwin"], label, "OnUpdate: first at the click", invited(lua))
+        check(tick(ns, 0.1) and tick(ns, 0.1) and invited(lua) == ["Testwin"], label, "OnUpdate: nothing at 0.2 s", invited(lua))
+        tick(ns, 0.15)
+        check(invited(lua) == ["Testwin", "Testtide"], label, "OnUpdate: second after 0.3 s", invited(lua))
+        tick(ns, 0.2)
+        check(len(invited(lua)) == 2, label, "OnUpdate: not yet", invited(lua))
+        tick(ns, 0.1)
+        check(invited(lua) == ["Testwin", "Testtide", "Testaxe"], label, "OnUpdate: third", invited(lua))
+        check("Invite all: invited 3." in last_print(lua), label, "OnUpdate: summary", last_print(lua))
+        check(not tick(ns, 1), label, "OnUpdate: the frame stops ticking when done")
+    finally:
+        lua.execute("C_Timer = E2E_SAVED_TIMER")
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_solo_to_raid(label):
+    """Solo, 30 to invite: 4 one at a time, wait for someone to join, convert, wait for the raid, then the rest."""
+    lua, ns = invite_rt(label)
+    lua.execute(TIMED_INVITES)
+    g = lua.globals()
+    click(invite_btn(ns))
+    check(len(invited(lua)) == 1, label, "click: one invite", invited(lua))
+    check("inviting 4 now, 26 more once someone joins" in last_print(lua), label, "solo start line", last_print(lua))
+    g.E2E_ADVANCE(1.0)
+    first = invited(lua)
+    check(len(first) == 4, label, "4 invites by 0.9 s", first)
+    g.E2E_ADVANCE(10)
+    check(len(invited(lua)) == 4 and g.E2E_CONVERTED == 0, label, "solo: waits after 4, no conversion", len(invited(lua)))
+    p = ev(lua, "function(ns) return ns.ui.invitePending() end", ns)
+    check(p is not None and not p.converting, label, "pending: waiting for a join")
+    check(text(invite_btn(ns).label) == "Stop · 4/30", label, "label while waiting", text(invite_btn(ns).label))
+    # someone joins: the party becomes a raid; no invite in the event's frame
+    set_group(lua, "party", ("Testchar", first[1]), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(g.E2E_CONVERTED == 1 and len(invited(lua)) == 4, label, "converts on the join, no invite", g.E2E_CONVERTED, len(invited(lua)))
+    check(ev(lua, "function(ns) return ns.ui.invitePending().converting end", ns) is True, label, "pending: converting")
+    g.E2E_ADVANCE(2)
+    check(len(invited(lua)) == 4 and g.E2E_CONVERTED == 1, label, "no invites until the client reports the raid", len(invited(lua)))
+    # the raid is there
+    set_group(lua, "raid", ("Testchar", first[1]), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check("Invite all: the party is a raid now; inviting 26." in last_print(lua), label, "raid line", last_print(lua))
+    check(len(invited(lua)) == 4, label, "raid event: no invite in its frame", len(invited(lua)))
+    check(ev(lua, "function(ns) return ns.ui.invitePending() end", ns) is None, label, "nothing pending once inviting")
+    g.E2E_ADVANCE(0.3)
+    check(len(invited(lua)) == 5, label, "the rest start on the next tick", len(invited(lua)))
+    g.E2E_ADVANCE(30)
+    allv = invited(lua)
+    check(len(allv) == 30 and len(set(allv)) == 30 and "Testchar" not in allv, label, "everyone once", len(allv), len(set(allv)))
+    t = invite_times(lua)
+    check(all(t[i + 1] - t[i] >= 0.3 - 1e-6 for i in range(len(t) - 1)), label, "never closer than 0.3 s", t)
+    check("Invite all: invited 30." in last_print(lua), label, "final summary", last_print(lua))
+    check(g.E2E_CONVERTED == 1 and run_state(lua, ns) is None, label, "one conversion, run over")
+    # a GROUP_ROSTER_UPDATE storm while inviting doesn't send extra invites or stall the run
+    lua, ns = invite_rt(label)
+    lua.execute(TIMED_INVITES)
+    g = lua.globals()
+    set_group(lua, "raid", ("Testchar",), leader=True)
+    click(invite_btn(ns))
+    for _ in range(20):
+        g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(invited(lua)) == 1, label, "events never send", len(invited(lua)))
+    g.E2E_ADVANCE(0.3)
+    check(len(invited(lua)) == 2, label, "the tick still comes", len(invited(lua)))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_group_match(label):
+    """In the group: names match without the realm and in any case, over player, party1..4 and raid1..40."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    inm = lua.eval("function(ns, n) return ns.ui.inMyGroup(n) end")
+    set_group(lua, "raid", ("Testchar", "testwin-Other Realm", "TESTTIDE"), leader=True)
+    check(inm(ns, "Testwin") and inm(ns, "TestWin-Testrealm") and inm(ns, "Testtide") and inm(ns, "testchar"), label, "raid: realm and case ignored")
+    check(not inm(ns, "Testaxe") and not inm(ns, "Testwinner"), label, "raid: others not in")
+    set_group(lua, "party", ("Testchar", "Testaxe-Testrealm"), leader=True)
+    check(inm(ns, "testaxe") and not inm(ns, "Testwin"), label, "party units read")
+    set_group(lua)
+    check(not inm(ns, "Testchar"), label, "solo: nobody is in your group")
+    # invitePlan uses the same matching
+    set_group(lua, "raid", ("Testchar", "TESTWIN", "testtide-Other Realm"), leader=True)
+    names, skip = ev(lua, "function(ns) local n, s = ns.ui.invitePlan(1) return n, s end", ns)
+    check(list(names.values()) == ["Testaxe", "Testfrost", "Testblade"] and skip.inGroup == 2, label, "plan: case and realm", list(names.values()))
+    # the name sent: bare for this realm, Name-Realm for another
+    nm = lua.eval("function(ns, n) return ns.ui.inviteName(n) end")
+    check(nm(ns, "Testwin-Testrealm") == "Testwin" and nm(ns, "Testwin") == "Testwin" and nm(ns, "Testwin-Other Realm") == "Testwin-Other Realm",
+          label, "invite name", nm(ns, "Testwin-Testrealm"), nm(ns, "Testwin-Other Realm"))
+    # a client without IsInGroup / IsInRaid / GetNumGroupMembers: the older party and raid counts
+    lua.execute("""IsInGroup, IsInRaid, GetNumGroupMembers = nil, nil, nil
+      GetNumPartyMembers = function() return E2E_GROUP == "party" and #E2E_MEMBERS - 1 or 0 end
+      GetNumRaidMembers = function() return E2E_GROUP == "raid" and #E2E_MEMBERS or 0 end""")
+    set_group(lua, "party", ("Testchar", "Testwin"), leader=True)
+    check(inm(ns, "Testwin") and ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns), label, "old counts: party seen, leader can invite")
+    set_group(lua, "party", ("Testchar", "Testwin"), leader=False)
+    check(not ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns), label, "old counts: party member can't")
+    set_group(lua)
+    check(not inm(ns, "Testchar") and ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns), label, "old counts: solo")
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_joined_midway(label):
+    """Who joins while the queue runs is skipped at their turn (realm and case ignored) and counted as in the group."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    set_group(lua, "raid", ("Testchar", "Testwall"), leader=True)
+    ev(lua, "function(ns) ns.ui.openRoster(3) end", ns)
+    click(invite_btn(ns))
+    check(invited(lua) == ["Testgrove"], label, "first sent", invited(lua))
+    set_group(lua, "raid", ("Testchar", "Testwall", "testcurse", "TESTSHOT-Testrealm"), leader=True)
+    g.E2E_ADVANCE(0.3)
+    check(invited(lua) == ["Testgrove", "Testdagger"], label, "joined ones skipped, next sent on the same tick", invited(lua))
+    g.E2E_ADVANCE(2)
+    check(invited(lua) == ["Testgrove", "Testdagger"], label, "nothing more", invited(lua))
+    check("Invite all: invited 2, skipped 3 already in group, skipped 2 bench." in last_print(lua), label, "summary counts them", last_print(lua))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_cancel(label):
+    """A click while the run goes stops it (no second queue); a click on another raid's roster replaces it."""
+    lua, ns = invite_rt(label)
+    g = lua.globals()
+    set_group(lua, "raid", ("Testchar",), leader=True)
+    click(invite_btn(ns))
+    check(len(invited(lua)) == 1 and text(invite_btn(ns).label) == "Stop · 1/30", label, "running", text(invite_btn(ns).label))
+    g.E2E_ADVANCE(0.3)
+    click(invite_btn(ns))
+    msg = last_print(lua)
+    check("Invite all: stopped; invited 2." in msg and "28 not invited." in msg, label, "stop line", msg)
+    check(run_state(lua, ns) is None and text(invite_btn(ns).label) == "Invite all", label, "stopped: button back")
+    g.E2E_ADVANCE(10)
+    check(len(invited(lua)) == 2, label, "nothing after the stop", len(invited(lua)))
+    # start again, then open another raid's roster: its button is Invite all, and a click replaces the run
+    click(invite_btn(ns))
+    check(run_state(lua, ns, 1) is not None, label, "raid 1 running")
+    ev(lua, "function(ns) ns.ui.openRoster(3) end", ns)
+    check(text(invite_btn(ns).label) == "Invite all", label, "other raid: Invite all", text(invite_btn(ns).label))
+    n0 = len(g.printed)
+    click(invite_btn(ns))
+    out = " ".join(prints_since(lua, n0))
+    check("stopped the invites for Molten Core" in out, label, "replaced: says so", out)
+    check(run_state(lua, ns, 1) is None and run_state(lua, ns, 3) is not None, label, "only the new run")
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_errors(label):
+    """A missing invite call or one that errors prints a line instead of failing silently; combat pauses a run."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+    lua.execute("E2E_SAVED_PI = C_PartyInfo C_PartyInfo = nil InviteUnit = nil")
+    r = ev(lua, "function(ns) return ns.ui.inviteAll(2) end", ns)
+    check(r is False and invited(lua) == [] and "no invite call" in last_print(lua), label, "missing invite call: says so", last_print(lua))
+    check(run_state(lua, ns) is None, label, "missing invite call: no run")
+    # the call errors for one name: the others still go, the error is printed, the summary counts it
+    lua.execute("""C_PartyInfo = { InviteUnit = function(n) if n == "Testtide" then error("boom") end E2E_INVITED[#E2E_INVITED + 1] = n end,
+      ConvertToRaid = E2E_SAVED_PI.ConvertToRaid }""")
+    n0 = len(g.printed)
+    click(invite_btn(ns))
+    g.E2E_ADVANCE(2)
+    out = " ".join(prints_since(lua, n0))
+    check(invited(lua) == ["Testwin", "Testaxe"] and "inviting Testtide failed" in out and "boom" in out, label, "error printed", out)
+    check("Invite all: invited 2, 1 failed." in last_print(lua), label, "summary counts the failure", last_print(lua))
+    # the call disappears mid-run
+    g.E2E_INVITED = lua.table_from([])
+    lua.execute("C_PartyInfo = E2E_SAVED_PI")
+    click(invite_btn(ns))
+    lua.execute("C_PartyInfo = nil InviteUnit = nil")
+    g.E2E_ADVANCE(1)
+    check(invited(lua) == ["Testwin"] and "no invite call" in last_print(lua) and run_state(lua, ns) is None, label, "mid-run: stops and says so", last_print(lua))
+    lua.execute("C_PartyInfo = E2E_SAVED_PI")
+    # combat starts mid-run: paused with a line, nothing sent in combat, carries on after the fight
+    g.E2E_INVITED = lua.table_from([])
+    set_group(lua, "raid", ("Testchar", "Testwall"), leader=True)
+    ev(lua, "function(ns) ns.ui.openRoster(3) end", ns)
+    click(invite_btn(ns))
+    g.E2E_COMBAT = True
+    g.E2E_ADVANCE(3)
+    check(invited(lua) == ["Testgrove"] and "paused for combat" in last_print(lua), label, "combat: paused", last_print(lua))
+    check(run_state(lua, ns).paused is True, label, "state says paused")
+    g.E2E_COMBAT = False
+    g.E2E_FIRE("PLAYER_REGEN_ENABLED")
+    check(invited(lua) == ["Testgrove"] and "fight is over" in last_print(lua), label, "after the fight: says so, no burst", last_print(lua))
+    g.E2E_ADVANCE(2)
+    check(len(invited(lua)) == 4, label, "after the fight: the rest", invited(lua))
+    # losing the lead mid-run stops it
+    g.E2E_INVITED = lua.table_from([])
+    set_group(lua, "raid", ("Testchar",), leader=True)
+    ev(lua, "function(ns) ns.ui.openRoster(1) end", ns)
+    click(invite_btn(ns))
+    g.E2E_LEADER = False
+    g.E2E_ADVANCE(1)
+    check(len(invited(lua)) == 1 and "only the group leader or a raid assistant" in last_print(lua), label, "lost the lead: stops", last_print(lua))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+# ---------------------------------------------------------------- Raids: Invite all, names on other realms
+# In-game report (PR 39): nobody was invited. The site's roster has bare names, and the guild spans connected realms; an
+# invite by a bare name finds only a character on the player's own realm. UI.inviteTarget gives the name the invite call
+# needs: from the member's GUID (GetPlayerInfoByGUID), else the guild roster, else the bare name. Chat shows each invite
+# and the client's "not found" replies. The stubs below exist only in these tests.
+def guid_info_stub(entries):
+    """GetPlayerInfoByGUID for {guid: (name, realm)}; other GUIDs give nothing (not in the client's cache)."""
+    rows = ", ".join("[%r] = { %r, %r }" % (gd, n, r) for gd, (n, r) in entries.items())
+    return "local info = { %s }\nGetPlayerInfoByGUID = function(g) local x = info[g] if x then return 'Warrior', 'WARRIOR', 'Human', 'Human', 2, x[1], x[2] end end" % rows
+
+
+def guild_roster_stub(entries):
+    """GetGuildRosterInfo for [(full name, guid or None)], the GUID as the 17th value; asks counted in E2E_GROSTER_ASKED."""
+    rows = ", ".join("{ %r, %s }" % (n, ("%r" % gd) if gd else "nil") for n, gd in entries)
+    return ("local m = { %s }\nGetNumGuildMembers = function() return #m, #m end\n"
+            "GetGuildRosterInfo = function(i) local x = m[i] if x then return x[1], 'Member', 1, 60, 'Warrior', 'Zone', '', '', true, 0, "
+            "'WARRIOR', 0, 0, false, false, 0, x[2] end end\n"
+            "E2E_GROSTER_ASKED = 0\nC_GuildInfo = { GuildRoster = function() E2E_GROSTER_ASKED = E2E_GROSTER_ASKED + 1 end }") % rows
+
+
+def t_invite_all_realm_names(label):
+    """The invite name: Name-Realm (realm without spaces) for another realm, the bare name for your own; GUID, guild, bare."""
+    P = F.PEOPLE
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    lua.execute(guid_info_stub({P["Testwin"][0]: ("Testwin", "Other Realm"), P["Testtide"][0]: ("Testtide", ""),
+                                P["Testfrost"][0]: ("Testfrost", "Test Realm"), P["Testblade"][0]: ("Testblade", "Far-Away Realm")}))
+    tgt = lua.eval("function(ns, n, gd) local t, src = ns.ui.inviteTarget(n, gd) return t, src end")
+    check(tuple(tgt(ns, "Testwin", P["Testwin"][0])) == ("Testwin-OtherRealm", "guid"), label, "GUID, other realm: Name-Realm", tgt(ns, "Testwin", P["Testwin"][0]))
+    check(tuple(tgt(ns, "Testtide", P["Testtide"][0])) == ("Testtide", "guid"), label, "GUID, realm empty: bare", tgt(ns, "Testtide", P["Testtide"][0]))
+    check(tuple(tgt(ns, "Testfrost", P["Testfrost"][0])) == ("Testfrost", "guid"), label, "GUID, own realm spelled with a space: bare",
+          tgt(ns, "Testfrost", P["Testfrost"][0]))
+    check(tgt(ns, "Testblade", P["Testblade"][0])[0] == "Testblade-FarAwayRealm", label, "spaces and hyphens removed from the realm",
+          tgt(ns, "Testblade", P["Testblade"][0]))
+    # nothing known: the bare name, as before (own realm stripped)
+    check(tuple(tgt(ns, "Testaxe", P["Testaxe"][0])) == ("Testaxe", "name"), label, "nothing known: bare", tgt(ns, "Testaxe", P["Testaxe"][0]))
+    check(tgt(ns, "Testaxe-Testrealm", None)[0] == "Testaxe", label, "nothing known: own realm stripped")
+    # the guild roster: by name (keeps the realm), by GUID, and the bare name for the player's own realm
+    lua.execute(guild_roster_stub([("Testaxe-FarRealm", None), ("Testgrove-Testrealm", None), ("Testnew-OtherRealm", "Player-9999-00000001"),
+                                   ("Testtwin-Testrealm", None), ("Testtwin-OtherRealm", None)]))
+    g.E2E_FIRE("GUILD_ROSTER_UPDATE")
+    check(tuple(tgt(ns, "Testaxe", P["Testaxe"][0])) == ("Testaxe-FarRealm", "guild"), label, "guild roster: Name-Realm", tgt(ns, "Testaxe", P["Testaxe"][0]))
+    check(tuple(tgt(ns, "TESTAXE", None)) == ("Testaxe-FarRealm", "guild"), label, "guild roster: name in any case")
+    check(tgt(ns, "Testgrove", None)[0] == "Testgrove", label, "guild roster, own realm: bare", tgt(ns, "Testgrove", None))
+    check(tuple(tgt(ns, "Testold", "Player-9999-00000001")) == ("Testnew-OtherRealm", "guild"), label, "guild roster by GUID",
+          tgt(ns, "Testold", "Player-9999-00000001"))
+    check(tgt(ns, "Testtwin", None)[0] == "Testtwin", label, "same name on two realms: your own realm wins", tgt(ns, "Testtwin", None))
+    check(tgt(ns, "Testwin", P["Testwin"][0])[0] == "Testwin-OtherRealm", label, "the GUID comes before the guild roster")
+    check(tuple(tgt(ns, "Testnobody", None)) == ("Testnobody", "name"), label, "not in the guild roster: bare")
+    # a whole run sends those names and echoes each one
+    n0 = len(g.printed)
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)  # Testwin, Testtide, Testaxe
+    click(invite_btn(ns))
+    g.E2E_ADVANCE(2)
+    check(invited(lua) == ["Testwin-OtherRealm", "Testtide", "Testaxe-FarRealm"], label, "run: names as resolved", invited(lua))
+    out = prints_since(lua, n0)
+    check(any("Invite all: inviting 3, one at a time. Inviting Testwin-OtherRealm (1/3)." in p for p in out), label, "echo: first, with the start line", out)
+    check(any(p.endswith("Invite all: inviting Testtide (2/3)") for p in out), label, "echo: second", out)
+    check(any(p.endswith("Invite all: inviting Testaxe-FarRealm (3/3)") for p in out), label, "echo: third", out)
+    check("Invite all: invited 3." in last_print(lua), label, "summary last", last_print(lua))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_guild_roster_ask(label):
+    """A click asks the server for the guild roster when ours is empty or a few minutes old, not otherwise. Other parts of
+    the addon ask too (on GUILD_ROSTER_UPDATE and on timers), so only the calls the click itself makes are counted."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+
+    def click_asks(counter="E2E_GROSTER_ASKED"):
+        g[counter] = 0
+        click(invite_btn(ns))
+        n = g[counter]
+        g.E2E_ADVANCE(2)
+        return n
+    lua.execute(guild_roster_stub([]))
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+    n = click_asks()
+    check(n == 1, label, "empty roster: asked once", n)
+    lua.execute(guild_roster_stub([("Testwin-OtherRealm", None)]))
+    g.E2E_FIRE("GUILD_ROSTER_UPDATE")
+    g.E2E_INVITED = lua.table_from([])
+    n = click_asks()
+    check(n == 0 and invited(lua)[0] == "Testwin-OtherRealm", label, "fresh roster: not asked, used", n, invited(lua))
+    g.E2E_ADVANCE(600)
+    n = click_asks()
+    check(n == 1, label, "old roster: asked again", n)
+    # GuildRoster where C_GuildInfo has none
+    lua.execute("C_GuildInfo = nil GuildRoster = function() E2E_OLD_ASKED = E2E_OLD_ASKED + 1 end")
+    g.E2E_ADVANCE(600)
+    n = click_asks("E2E_OLD_ASKED")
+    check(n == 1, label, "GuildRoster fallback", n)
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_unreadable(label):
+    """A name the client won't let addons read (canaccessvalue false) is never sent: skipped, said, counted."""
+    P = F.PEOPLE
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    tgt = lua.eval("function(ns, n, gd) local t, src = ns.ui.inviteTarget(n, gd) return t, src end")
+    try:
+        ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+        click(invite_btn(ns))  # Testwin goes out
+        lua.execute("canaccessvalue = function(v) return v ~= 'Testtide' and v ~= 'Testsecret' end")
+        n0 = len(g.printed)
+        g.E2E_ADVANCE(2)
+        out = prints_since(lua, n0)
+        check(invited(lua) == ["Testwin", "Testaxe"], label, "unreadable name not sent", invited(lua))
+        check(any("Invite all: skipped a name the client won't let addons read (2/3)." in p for p in out), label, "chat line", out)
+        check("Invite all: invited 2, skipped 1 (name not readable)." in last_print(lua), label, "summary counts it", last_print(lua))
+        # a secret name from GetPlayerInfoByGUID isn't used; the next source is
+        lua.execute(guid_info_stub({P["Testwin"][0]: ("Testsecret", "Other Realm")}))
+        check(tuple(tgt(ns, "Testwin", P["Testwin"][0])) == ("Testwin", "name"), label, "secret GUID name: falls back", tgt(ns, "Testwin", P["Testwin"][0]))
+        check(tgt(ns, "Testsecret", None)[0] is None, label, "secret name and nothing else: nil")
+    finally:
+        lua.execute("canaccessvalue = nil")
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_replies(label):
+    """The client's replies (CHAT_MSG_SYSTEM) are counted during a run and 5 s after its last invite, never otherwise."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    fire = lambda m: g.E2E_FIRE("CHAT_MSG_SYSTEM", m)
+    hint = "Invite all: the client could not find that name; if the character is on another realm, make sure the guild roster has loaded (open the guild window once) and click again."
+    # before any run: ignored
+    n0 = len(g.printed)
+    fire("No player named 'Testwin' is currently playing.")
+    check(len(g.printed) == n0, label, "no run: reply ignored", prints_since(lua, n0))
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+    click(invite_btn(ns))
+    n0 = len(g.printed)
+    fire("No player named 'Testwin' is currently playing.")
+    check(len(prints_since(lua, n0)) == 1 and last_print(lua).endswith(hint), label,
+          "first call fine but not found: the hint", prints_since(lua, n0))
+    fire("No player named 'Testsomeone' is currently playing.")  # a whisper to someone else, say
+    fire("Testchar rolls 50 (1-100)")
+    check(len(g.printed) == n0 + 1, label, "other system lines: nothing", prints_since(lua, n0))
+    g.E2E_ADVANCE(0.3)
+    fire("Testtide is already in a group.")
+    fire("No player named 'Testtide' is currently playing.")
+    g.E2E_ADVANCE(0.3)
+    msg = last_print(lua)
+    check("Invite all: invited 3, 2 not found (wrong realm or offline), 1 already in another group." in msg, label, "summary counts replies", msg)
+    check(sum(1 for p in prints_since(lua, n0) if p.endswith(hint)) == 1, label, "hint once")
+    # after the summary, within 5 s: a line of its own
+    fire("No player named 'Testaxe' is currently playing.")
+    check("Invite all: Testaxe not found (wrong realm or offline); 3 not found in this run." in last_print(lua), label, "late reply", last_print(lua))
+    # 5 s after the last invite: ignored
+    g.E2E_ADVANCE(6)
+    n1 = len(g.printed)
+    fire("No player named 'Testaxe' is currently playing.")
+    check(len(g.printed) == n1, label, "after the window: ignored", prints_since(lua, n1))
+    # the client's own string (ERR_CHAT_PLAYER_NOT_FOUND_S) when it has one, %1$s too; a secret line is skipped
+    lua.execute("ERR_CHAT_PLAYER_NOT_FOUND_S = 'Kein Spieler namens \"%s\" spielt gerade.' ERR_ALREADY_IN_GROUP_S = '%1$s ist schon in einer Gruppe.'")
+    try:
+        click(invite_btn(ns))
+        fire('Kein Spieler namens "Testwin" spielt gerade.')
+        lua.execute("canaccessvalue = function(v) return v ~= 'Testtide ist schon in einer Gruppe.' end")
+        fire("Testtide ist schon in einer Gruppe.")
+        lua.execute("canaccessvalue = nil")
+        fire("Testwin ist schon in einer Gruppe.")
+        g.E2E_ADVANCE(2)
+        check("Invite all: invited 3, 1 not found (wrong realm or offline), 1 already in another group." in last_print(lua), label,
+              "global strings; secret line skipped", last_print(lua))
+    finally:
+        lua.execute("ERR_CHAT_PLAYER_NOT_FOUND_S = nil ERR_ALREADY_IN_GROUP_S = nil canaccessvalue = nil")
+    p = ev(lua, "function(ns) return ns.ui.inviteReplyPattern(\"No player named '%s' is currently playing.\") end", ns)
+    check(p == "^No player named '(.+)' is currently playing%.$", label, "pattern escaped", p)
+    # the first invite call failed: no hint (the error line says what happened)
+    lua.execute("E2E_PI = C_PartyInfo C_PartyInfo = { InviteUnit = function(n) if n == 'Testwin' then error('boom') end end }")
+    n2 = len(g.printed)
+    click(invite_btn(ns))
+    fire("No player named 'Testwin' is currently playing.")
+    g.E2E_ADVANCE(2)
+    lua.execute("C_PartyInfo = E2E_PI")
+    check(not any(p.endswith(hint) for p in prints_since(lua, n2)), label, "first call failed: no hint", prints_since(lua, n2))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def tex_rgba(lua, t):
+    return tuple(round(v, 3) for v in lua.eval("function(t) local c = t._color or {} return c[1], c[2], c[3], c[4] end")(t))
+
+
+def t_roster_in_group_color(label):
+    """Roster rows of characters already in your party or raid get a green tint and bar, live on GROUP_ROSTER_UPDATE."""
+    lua, ns = invite_rt(label)  # raid 1: group 1 is Testwin, Testwall, Testtide, Testchar (you), Testaxe
+    g = lua.globals()
+    ok = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col('ok') end", ns))[:3]
+    check(not shown(body(ns, "g1m1GrpBar")) and not shown(body(ns, "cntGrp")), label, "solo: no marks, no legend")
+    name_color = ev(lua, "function(fs) return fs:GetTextColor() end", body(ns, "g1m1N"))
+    set_group(lua, "raid", ("Testchar", "testwin-Other Realm", "TESTTIDE"), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    for key in ("g1m1", "g1m3"):
+        bar, tint = body(ns, key + "GrpBar"), body(ns, key + "Grp")
+        check(shown(bar) and shown(tint), label, key, "in group: bar and tint")
+        check(tex_rgba(lua, bar)[:3] == ok and tex_rgba(lua, tint)[:3] == ok and tex_rgba(lua, tint)[3] < 0.2, label, key, "green (ok token)", tex_rgba(lua, tint))
+        bx, by, bw_, bh = rect(lua, bar)
+        rx, ry, rw, rh = rect(lua, body(ns, key + "N"))
+        check(bx < rx and abs(by + bh / 2 - (ry + rh / 2)) < 3, label, key, "bar at the row's left edge")
+    check(ev(lua, "function(fs) return fs:GetTextColor() end", body(ns, "g1m1N")) == name_color, label, "class colour kept")
+    check(not shown(body(ns, "g1m2GrpBar")) and not shown(body(ns, "g1m5GrpBar")), label, "others unmarked")
+    # you: the red frame and You chip, no green tint or bar (owner, PR 39: your own row has no background marks)
+    check(shown(body(ns, "g1m4SelfT")) and shown(body(ns, "g1m4You")) and not shown(body(ns, "g1m4Me"))
+          and not shown(body(ns, "g1m4Grp")) and not shown(body(ns, "g1m4GrpBar")),
+          label, "you: red frame and chip, no green marks")
+    check(shown(body(ns, "cntGrp")) and text(body(ns, "cntGrp")) == "3 in your group (green)", label, "legend", text(body(ns, "cntGrp")))
+    lx = rect(lua, body(ns, "cntGrp"))
+    fx = rect(lua, body(ns, "cntFrom")) if shown(body(ns, "cntFrom")) else None
+    check(fx is None or lx[0] + lx[2] <= fx[0], label, "legend left of the site line", lx, fx)
+    # someone joins: the row lights up on GROUP_ROSTER_UPDATE
+    set_group(lua, "raid", ("Testchar", "Testwin", "Testtide", "Testaxe"), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(shown(body(ns, "g1m5GrpBar")) and text(body(ns, "cntGrp")) == "4 in your group (green)", label, "joined: lit up live")
+    # the Signups tab marks them too (your own row has the red frame instead)
+    ev(lua, "function(ns) ns.ui.pst.raids.tab = 'signups' ns.ui.redraw() end", ns)
+    marked = [i for i in range(1, 20) if shown(body(ns, "s%dGrpBar" % i))]
+    names = [text(body(ns, "s%dN" % i)) for i in marked]
+    check(sorted(names) == ["Testaxe", "Testtide", "Testwin"], label, "signups tab marks", names)
+    framed = [text(body(ns, "s%dN" % i)) for i in range(1, 20) if shown(body(ns, "s%dSelfT" % i))]
+    check(framed == ["Testchar"], label, "signups tab: red frame on your row", framed)
+    # leaving the group clears every mark
+    ev(lua, "function(ns) ns.ui.pst.raids.tab = 'roster' ns.ui.redraw() end", ns)
+    set_group(lua)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(not any(shown(body(ns, "g1m%dGrpBar" % i)) for i in range(1, 6)) and not shown(body(ns, "cntGrp")), label, "left: marks gone")
+    check(not text_problems(lua, ns), label, "text fits", text_problems(lua, ns))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def self_frame_problems(lua, ns, key, box):
+    """What is wrong with the red frame around the row `key` (your own row), drawn inside the rectangle `box`."""
+    out = []
+    red = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col('redHi') end", ns))[:3]
+    parts = {s: body(ns, key + "Self" + s) for s in "TBLR"}
+    if not all(shown(t) for t in parts.values()):
+        return ["frame sides missing: " + ",".join(s for s, t in parts.items() if not shown(t))]
+    for s, t in parts.items():
+        if tex_rgba(lua, t)[:3] != red or tex_rgba(lua, t)[3] != 1:
+            out.append("side %s not opaque redHi %r" % (s, tex_rgba(lua, t)))
+    rt, rb, rl, rr = (rect(lua, parts[s]) for s in "TBLR")
+    x0, y0 = rl[0], rt[1]
+    x1, y1 = rr[0] + rr[2], rb[1] + rb[3]
+    if not (rt[3] == rb[3] == rl[2] == rr[2] and 1 <= rt[3] <= 2):
+        out.append("sides not 1-2 px %r" % ((rt[3], rb[3], rl[2], rr[2]),))
+    if abs(rt[0] - x0) > EPS or abs(rt[0] + rt[2] - x1) > EPS or abs(rb[0] - x0) > EPS or abs(rb[0] + rb[2] - x1) > EPS:
+        out.append("top/bottom don't span the row")
+    if abs(rl[1] - y0) > EPS or abs(rl[1] + rl[3] - y1) > EPS or abs(rr[1] - y0) > EPS or abs(rr[1] + rr[3] - y1) > EPS:
+        out.append("left/right don't span the row")
+    if x0 < box[0] - EPS or y0 < box[1] - EPS or x1 > box[0] + box[2] + EPS or y1 > box[1] + box[3] + EPS:
+        out.append("frame outside %r: %r" % (box, (x0, y0, x1 - x0, y1 - y0)))
+    if x1 - x0 < 40 or y1 - y0 < 16:
+        out.append("frame too small %r" % ((x1 - x0, y1 - y0),))
+    # no background fill: no tint of any colour on the row (the old gold one, the green one or any other)
+    if shown(body(ns, key + "Me")) or shown(body(ns, key + "Grp")) or shown(body(ns, key + "GrpBar")):
+        out.append("background marks on the row")
+    for k, w in ns.ui.canvas.body.w.items():
+        if not (isinstance(k, str) and k.startswith(key) and not k[len(key):][:1].isdigit()) or k.startswith(key + "Self"):
+            continue
+        if lua.eval("function(t) return type(t) == 'table' and t._color ~= nil and t.IsVisible ~= nil and t:IsVisible() and t.GetDrawLayer ~= nil end")(w):
+            wx, wy, ww, wh = rect(lua, w)
+            if ww >= (x1 - x0) / 2 and wh >= (y1 - y0) / 2:
+                out.append("fill %s %r" % (k, tex_rgba(lua, w)))
+    return out
+
+
+def t_roster_self_frame(label):
+    """Your own roster row: a crisp red frame on all four sides, no background fill, the name in its class colour, a
+    readable You chip; other rows in your group keep the green tint and bar. Groups board, pool and Signups tab."""
+    lua, ns = invite_rt(label)  # raid 1: group 1 is Testwin, Testwall, Testtide, Testchar (you, PRIEST), Testaxe
+    g = lua.globals()
+    priest = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col(ns.ui.K.classHex('PRIEST')) end", ns))[:3]
+    ok = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col('ok') end", ns))[:3]
+
+    def name_rgb(key):
+        n = body(ns, key + "N")
+        return tuple(round(v, 3) for v in n.GetTextColor(n))[:3]
+
+    def you_ok(key):
+        you = body(ns, key + "You")
+        if not (you is not None and shown(you.bg) and text(you.label) == "You"):
+            return False
+        fg = tuple(round(v, 3) for v in you.label.GetTextColor(you.label))[:3]
+        bg = tex_rgba(lua, you.bg)
+        # readable: the label differs clearly from the chip's fill (solid chip) or the fill is faint
+        return bg[3] < 0.3 or sum(abs(a - b) for a, b in zip(fg, bg[:3])) > 1.0
+
+    for grouped in (False, True):
+        what = "in a raid" if grouped else "solo"
+        if grouped:
+            set_group(lua, "raid", ("Testchar", "Testwin", "Testtide"), leader=True)
+            g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+        check(text(body(ns, "g1m4N")) == "Testchar", label, what, "my row", text(body(ns, "g1m4N")))
+        p = self_frame_problems(lua, ns, "g1m4", rect(lua, body(ns, "g1").bg))
+        check(not p, label, what, "board: red frame, no fill", p)
+        check(name_rgb("g1m4") == priest, label, what, "board: my name in its class colour", name_rgb("g1m4"), priest)
+        check(you_ok("g1m4"), label, what, "board: You chip readable")
+        nr, yr = rect(lua, body(ns, "g1m4N")), rect(lua, body(ns, "g1m4You").bg)
+        check(nr[0] + nr[2] <= yr[0] + EPS, label, what, "board: name left of the chip")
+        fr = rect(lua, body(ns, "g1m4SelfR"))
+        check(yr[0] + yr[2] <= fr[0] + EPS, label, what, "board: chip inside the frame")
+        for i in (1, 2, 3, 5):
+            check(not shown(body(ns, "g1m%dSelfT" % i)), label, what, "board: no frame on g1m%d" % i)
+    for key in ("g1m1", "g1m3"):  # Testwin and Testtide: in your group
+        bar, tint = body(ns, key + "GrpBar"), body(ns, key + "Grp")
+        check(shown(bar) and shown(tint) and tex_rgba(lua, bar)[:3] == ok and tex_rgba(lua, tint)[:3] == ok, label, key, "board: green tint and bar kept")
+    check(text(body(ns, "cntGrp")) == "3 in your group (green)", label, "legend unchanged", text(body(ns, "cntGrp")))
+    # the Signups tab
+    ev(lua, "function(ns) ns.ui.pst.raids.tab = 'signups' ns.ui.redraw() end", ns)
+    rows = {text(body(ns, "s%dN" % i)): i for i in range(1, 40) if shown(body(ns, "s%dN" % i))}
+    i = rows.get("Testchar")
+    check(i is not None, label, "signups: my row", sorted(rows))
+    if i is not None:
+        key = "s%d" % i
+        p = self_frame_problems(lua, ns, key, (rect(lua, body(ns, "sTop"))[0], rect(lua, body(ns, key + "N"))[1] - 14, rect(lua, body(ns, "sTop"))[2], 28 + 14))
+        check(not p, label, "signups: red frame, no fill", p)
+        lr, br = rect(lua, body(ns, key + "L")), rect(lua, body(ns, key + "SelfB"))
+        check(br[1] + br[3] <= lr[1] + EPS, label, "signups: frame above the row line", br, lr)
+        check(name_rgb(key) == priest, label, "signups: my name in its class colour", name_rgb(key))
+        check(you_ok(key), label, "signups: You chip readable")
+    for n in ("Testwin", "Testtide"):
+        j = rows.get(n)
+        check(j is not None and shown(body(ns, "s%dGrp" % j)) and shown(body(ns, "s%dGrpBar" % j))
+              and not shown(body(ns, "s%dSelfT" % j)), label, n, "signups: green tint and bar kept, no frame")
+    check(not text_problems(lua, ns), label, "signups: text fits", text_problems(lua, ns))
+    check(not errors(ns), label, "no errors", errors(ns))
+    # the pool: my row there gets the same frame, inside the pool box (a signed-up, unplaced row of yours also carries
+    # the Signed up chip, so a long name is shortened there; text fit isn't asserted for this row)
+    ros = F.rosters()
+    for m in ros["rosters"][0]["members"]:
+        if m["name"] == "Testchar":
+            m["party"], m["slot"] = None, None
+    lua, ns = invite_rt(label, rosters=ros)
+    pi = [i for i in range(1, 20) if shown(body(ns, "p%dN" % i)) and text(body(ns, "p%dN" % i)) == "Testchar"]
+    check(pi, label, "pool: my row")
+    if pi:
+        key = "p%d" % pi[0]
+        p = self_frame_problems(lua, ns, key, rect(lua, body(ns, "pool").bg))
+        check(not p, label, "pool: red frame, no fill", p)
+        check(name_rgb(key) == priest, label, "pool: my name in its class colour", name_rgb(key))
+        check(you_ok(key), label, "pool: You chip readable")
     check(not errors(ns), label, "no errors", errors(ns))
 
 
@@ -3184,7 +3823,11 @@ TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, 
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,
-         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_who, t_invite_all_convert, t_settings_characters]
+         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_who, t_invite_all_convert, t_settings_characters,
+         t_invite_all_sequential, t_invite_all_onupdate, t_invite_all_solo_to_raid, t_invite_all_group_match,
+         t_invite_all_joined_midway, t_invite_all_cancel, t_invite_all_errors, t_roster_in_group_color,
+         t_roster_self_frame, t_invite_all_realm_names, t_invite_all_guild_roster_ask, t_invite_all_unreadable,
+         t_invite_all_replies]
 
 
 def main():

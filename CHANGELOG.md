@@ -3,6 +3,16 @@
 The release version comes from the `addon-v<version>` tag (see `.github/workflows/addon-release.yml`); nothing in the
 source carries it. Pushing the tag publishes the release.
 
+## 0.3.4 (unreleased)
+
+- Raid roster, Invite all: invites now go out one at a time, about 0.3 s apart, instead of all in the same moment. Testing on a Classic-era client showed that inviting everyone at once didn't work (not verified in game).
+  - While it runs, the button reads "Stop · 7/12" and a click stops it. Clicking Invite all on another raid's roster stops the current run and starts that raid's. Chat shows a line at the start and a summary at the end.
+  - Anyone who joins while the invites go out is skipped. On your own with more than 5 to invite, the first 4 go out, the party becomes a raid once someone joins, and the rest follow when the client reports the raid. A fight pauses the run and it carries on afterwards, with a chat line for each. If you stop being the leader or an assistant, the run stops.
+  - A missing or failing invite call prints a chat line instead of failing silently. Names on your own realm are invited without the realm. "Already in your group" ignores the realm and upper or lower case.
+  - Characters on other (connected) realms are now invited as Name-Realm. The realm comes from the character's GUID, else from the guild roster; a click asks for the guild roster when it is empty or a few minutes old. Chat shows each invite with the exact name sent ("Invite all: inviting Testwin-OtherRealm (3/12)"). The client's "No player named ... is currently playing" and "already in a group" replies are counted in the summary ("3 not found (wrong realm or offline)"), with a hint about the guild roster the first time a name isn't found. A name the client won't let addons read is skipped and counted (not verified in game).
+- Raid roster: characters already in your party or raid get a green tint and a green bar at the left of their row, on the groups board and on the Signups tab. Names keep their class colour. A note under the board says how many are in your group. The marks update as people join or leave (not verified in game).
+- Raid roster: your own row now has a thin red border all the way round, with a red "You" chip, instead of the gold tint. The name keeps its class colour and the row has no background colour, also when you're in a group. This applies to the groups board, the Signups or Bench list and the Signups tab (not verified in game).
+
 ## 0.3.3 (Dec 9, 2026)
 
 - Raids & Signups: the "Past raids" tab is gone. It only said that past raids are on the site. The page has the Raids and My signups tabs (not verified in game).
