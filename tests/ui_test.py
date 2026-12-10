@@ -3412,6 +3412,187 @@ def t_invite_all_errors(label):
     check(not errors(ns), label, "no errors", errors(ns))
 
 
+# ---------------------------------------------------------------- Raids: Invite all, names on other realms
+# In-game report (PR 39): nobody was invited. The site's roster has bare names, and the guild spans connected realms; an
+# invite by a bare name finds only a character on the player's own realm. UI.inviteTarget gives the name the invite call
+# needs: from the member's GUID (GetPlayerInfoByGUID), else the guild roster, else the bare name. Chat shows each invite
+# and the client's "not found" replies. The stubs below exist only in these tests.
+def guid_info_stub(entries):
+    """GetPlayerInfoByGUID for {guid: (name, realm)}; other GUIDs give nothing (not in the client's cache)."""
+    rows = ", ".join("[%r] = { %r, %r }" % (gd, n, r) for gd, (n, r) in entries.items())
+    return "local info = { %s }\nGetPlayerInfoByGUID = function(g) local x = info[g] if x then return 'Warrior', 'WARRIOR', 'Human', 'Human', 2, x[1], x[2] end end" % rows
+
+
+def guild_roster_stub(entries):
+    """GetGuildRosterInfo for [(full name, guid or None)], the GUID as the 17th value; asks counted in E2E_GROSTER_ASKED."""
+    rows = ", ".join("{ %r, %s }" % (n, ("%r" % gd) if gd else "nil") for n, gd in entries)
+    return ("local m = { %s }\nGetNumGuildMembers = function() return #m, #m end\n"
+            "GetGuildRosterInfo = function(i) local x = m[i] if x then return x[1], 'Member', 1, 60, 'Warrior', 'Zone', '', '', true, 0, "
+            "'WARRIOR', 0, 0, false, false, 0, x[2] end end\n"
+            "E2E_GROSTER_ASKED = 0\nC_GuildInfo = { GuildRoster = function() E2E_GROSTER_ASKED = E2E_GROSTER_ASKED + 1 end }") % rows
+
+
+def t_invite_all_realm_names(label):
+    """The invite name: Name-Realm (realm without spaces) for another realm, the bare name for your own; GUID, guild, bare."""
+    P = F.PEOPLE
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    lua.execute(guid_info_stub({P["Testwin"][0]: ("Testwin", "Other Realm"), P["Testtide"][0]: ("Testtide", ""),
+                                P["Testfrost"][0]: ("Testfrost", "Test Realm"), P["Testblade"][0]: ("Testblade", "Far-Away Realm")}))
+    tgt = lua.eval("function(ns, n, gd) local t, src = ns.ui.inviteTarget(n, gd) return t, src end")
+    check(tuple(tgt(ns, "Testwin", P["Testwin"][0])) == ("Testwin-OtherRealm", "guid"), label, "GUID, other realm: Name-Realm", tgt(ns, "Testwin", P["Testwin"][0]))
+    check(tuple(tgt(ns, "Testtide", P["Testtide"][0])) == ("Testtide", "guid"), label, "GUID, realm empty: bare", tgt(ns, "Testtide", P["Testtide"][0]))
+    check(tuple(tgt(ns, "Testfrost", P["Testfrost"][0])) == ("Testfrost", "guid"), label, "GUID, own realm spelled with a space: bare",
+          tgt(ns, "Testfrost", P["Testfrost"][0]))
+    check(tgt(ns, "Testblade", P["Testblade"][0])[0] == "Testblade-FarAwayRealm", label, "spaces and hyphens removed from the realm",
+          tgt(ns, "Testblade", P["Testblade"][0]))
+    # nothing known: the bare name, as before (own realm stripped)
+    check(tuple(tgt(ns, "Testaxe", P["Testaxe"][0])) == ("Testaxe", "name"), label, "nothing known: bare", tgt(ns, "Testaxe", P["Testaxe"][0]))
+    check(tgt(ns, "Testaxe-Testrealm", None)[0] == "Testaxe", label, "nothing known: own realm stripped")
+    # the guild roster: by name (keeps the realm), by GUID, and the bare name for the player's own realm
+    lua.execute(guild_roster_stub([("Testaxe-FarRealm", None), ("Testgrove-Testrealm", None), ("Testnew-OtherRealm", "Player-9999-00000001"),
+                                   ("Testtwin-Testrealm", None), ("Testtwin-OtherRealm", None)]))
+    g.E2E_FIRE("GUILD_ROSTER_UPDATE")
+    check(tuple(tgt(ns, "Testaxe", P["Testaxe"][0])) == ("Testaxe-FarRealm", "guild"), label, "guild roster: Name-Realm", tgt(ns, "Testaxe", P["Testaxe"][0]))
+    check(tuple(tgt(ns, "TESTAXE", None)) == ("Testaxe-FarRealm", "guild"), label, "guild roster: name in any case")
+    check(tgt(ns, "Testgrove", None)[0] == "Testgrove", label, "guild roster, own realm: bare", tgt(ns, "Testgrove", None))
+    check(tuple(tgt(ns, "Testold", "Player-9999-00000001")) == ("Testnew-OtherRealm", "guild"), label, "guild roster by GUID",
+          tgt(ns, "Testold", "Player-9999-00000001"))
+    check(tgt(ns, "Testtwin", None)[0] == "Testtwin", label, "same name on two realms: your own realm wins", tgt(ns, "Testtwin", None))
+    check(tgt(ns, "Testwin", P["Testwin"][0])[0] == "Testwin-OtherRealm", label, "the GUID comes before the guild roster")
+    check(tuple(tgt(ns, "Testnobody", None)) == ("Testnobody", "name"), label, "not in the guild roster: bare")
+    # a whole run sends those names and echoes each one
+    n0 = len(g.printed)
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)  # Testwin, Testtide, Testaxe
+    click(invite_btn(ns))
+    g.E2E_ADVANCE(2)
+    check(invited(lua) == ["Testwin-OtherRealm", "Testtide", "Testaxe-FarRealm"], label, "run: names as resolved", invited(lua))
+    out = prints_since(lua, n0)
+    check(any("Invite all: inviting 3, one at a time. Inviting Testwin-OtherRealm (1/3)." in p for p in out), label, "echo: first, with the start line", out)
+    check(any(p.endswith("Invite all: inviting Testtide (2/3)") for p in out), label, "echo: second", out)
+    check(any(p.endswith("Invite all: inviting Testaxe-FarRealm (3/3)") for p in out), label, "echo: third", out)
+    check("Invite all: invited 3." in last_print(lua), label, "summary last", last_print(lua))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_guild_roster_ask(label):
+    """A click asks the server for the guild roster when ours is empty or a few minutes old, not otherwise. Other parts of
+    the addon ask too (on GUILD_ROSTER_UPDATE and on timers), so only the calls the click itself makes are counted."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+
+    def click_asks(counter="E2E_GROSTER_ASKED"):
+        g[counter] = 0
+        click(invite_btn(ns))
+        n = g[counter]
+        g.E2E_ADVANCE(2)
+        return n
+    lua.execute(guild_roster_stub([]))
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+    n = click_asks()
+    check(n == 1, label, "empty roster: asked once", n)
+    lua.execute(guild_roster_stub([("Testwin-OtherRealm", None)]))
+    g.E2E_FIRE("GUILD_ROSTER_UPDATE")
+    g.E2E_INVITED = lua.table_from([])
+    n = click_asks()
+    check(n == 0 and invited(lua)[0] == "Testwin-OtherRealm", label, "fresh roster: not asked, used", n, invited(lua))
+    g.E2E_ADVANCE(600)
+    n = click_asks()
+    check(n == 1, label, "old roster: asked again", n)
+    # GuildRoster where C_GuildInfo has none
+    lua.execute("C_GuildInfo = nil GuildRoster = function() E2E_OLD_ASKED = E2E_OLD_ASKED + 1 end")
+    g.E2E_ADVANCE(600)
+    n = click_asks("E2E_OLD_ASKED")
+    check(n == 1, label, "GuildRoster fallback", n)
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_unreadable(label):
+    """A name the client won't let addons read (canaccessvalue false) is never sent: skipped, said, counted."""
+    P = F.PEOPLE
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    tgt = lua.eval("function(ns, n, gd) local t, src = ns.ui.inviteTarget(n, gd) return t, src end")
+    try:
+        ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+        click(invite_btn(ns))  # Testwin goes out
+        lua.execute("canaccessvalue = function(v) return v ~= 'Testtide' and v ~= 'Testsecret' end")
+        n0 = len(g.printed)
+        g.E2E_ADVANCE(2)
+        out = prints_since(lua, n0)
+        check(invited(lua) == ["Testwin", "Testaxe"], label, "unreadable name not sent", invited(lua))
+        check(any("Invite all: skipped a name the client won't let addons read (2/3)." in p for p in out), label, "chat line", out)
+        check("Invite all: invited 2, skipped 1 (name not readable)." in last_print(lua), label, "summary counts it", last_print(lua))
+        # a secret name from GetPlayerInfoByGUID isn't used; the next source is
+        lua.execute(guid_info_stub({P["Testwin"][0]: ("Testsecret", "Other Realm")}))
+        check(tuple(tgt(ns, "Testwin", P["Testwin"][0])) == ("Testwin", "name"), label, "secret GUID name: falls back", tgt(ns, "Testwin", P["Testwin"][0]))
+        check(tgt(ns, "Testsecret", None)[0] is None, label, "secret name and nothing else: nil")
+    finally:
+        lua.execute("canaccessvalue = nil")
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
+def t_invite_all_replies(label):
+    """The client's replies (CHAT_MSG_SYSTEM) are counted during a run and 5 s after its last invite, never otherwise."""
+    lua, ns = invite_rt(label, rosters=static_rosters())
+    g = lua.globals()
+    fire = lambda m: g.E2E_FIRE("CHAT_MSG_SYSTEM", m)
+    hint = "Invite all: the client could not find that name; if the character is on another realm, make sure the guild roster has loaded (open the guild window once) and click again."
+    # before any run: ignored
+    n0 = len(g.printed)
+    fire("No player named 'Testwin' is currently playing.")
+    check(len(g.printed) == n0, label, "no run: reply ignored", prints_since(lua, n0))
+    ev(lua, "function(ns) ns.ui.openRoster(2) end", ns)
+    click(invite_btn(ns))
+    n0 = len(g.printed)
+    fire("No player named 'Testwin' is currently playing.")
+    check(len(prints_since(lua, n0)) == 1 and last_print(lua).endswith(hint), label,
+          "first call fine but not found: the hint", prints_since(lua, n0))
+    fire("No player named 'Testsomeone' is currently playing.")  # a whisper to someone else, say
+    fire("Testchar rolls 50 (1-100)")
+    check(len(g.printed) == n0 + 1, label, "other system lines: nothing", prints_since(lua, n0))
+    g.E2E_ADVANCE(0.3)
+    fire("Testtide is already in a group.")
+    fire("No player named 'Testtide' is currently playing.")
+    g.E2E_ADVANCE(0.3)
+    msg = last_print(lua)
+    check("Invite all: invited 3, 2 not found (wrong realm or offline), 1 already in another group." in msg, label, "summary counts replies", msg)
+    check(sum(1 for p in prints_since(lua, n0) if p.endswith(hint)) == 1, label, "hint once")
+    # after the summary, within 5 s: a line of its own
+    fire("No player named 'Testaxe' is currently playing.")
+    check("Invite all: Testaxe not found (wrong realm or offline); 3 not found in this run." in last_print(lua), label, "late reply", last_print(lua))
+    # 5 s after the last invite: ignored
+    g.E2E_ADVANCE(6)
+    n1 = len(g.printed)
+    fire("No player named 'Testaxe' is currently playing.")
+    check(len(g.printed) == n1, label, "after the window: ignored", prints_since(lua, n1))
+    # the client's own string (ERR_CHAT_PLAYER_NOT_FOUND_S) when it has one, %1$s too; a secret line is skipped
+    lua.execute("ERR_CHAT_PLAYER_NOT_FOUND_S = 'Kein Spieler namens \"%s\" spielt gerade.' ERR_ALREADY_IN_GROUP_S = '%1$s ist schon in einer Gruppe.'")
+    try:
+        click(invite_btn(ns))
+        fire('Kein Spieler namens "Testwin" spielt gerade.')
+        lua.execute("canaccessvalue = function(v) return v ~= 'Testtide ist schon in einer Gruppe.' end")
+        fire("Testtide ist schon in einer Gruppe.")
+        lua.execute("canaccessvalue = nil")
+        fire("Testwin ist schon in einer Gruppe.")
+        g.E2E_ADVANCE(2)
+        check("Invite all: invited 3, 1 not found (wrong realm or offline), 1 already in another group." in last_print(lua), label,
+              "global strings; secret line skipped", last_print(lua))
+    finally:
+        lua.execute("ERR_CHAT_PLAYER_NOT_FOUND_S = nil ERR_ALREADY_IN_GROUP_S = nil canaccessvalue = nil")
+    p = ev(lua, "function(ns) return ns.ui.inviteReplyPattern(\"No player named '%s' is currently playing.\") end", ns)
+    check(p == "^No player named '(.+)' is currently playing%.$", label, "pattern escaped", p)
+    # the first invite call failed: no hint (the error line says what happened)
+    lua.execute("E2E_PI = C_PartyInfo C_PartyInfo = { InviteUnit = function(n) if n == 'Testwin' then error('boom') end end }")
+    n2 = len(g.printed)
+    click(invite_btn(ns))
+    fire("No player named 'Testwin' is currently playing.")
+    g.E2E_ADVANCE(2)
+    lua.execute("C_PartyInfo = E2E_PI")
+    check(not any(p.endswith(hint) for p in prints_since(lua, n2)), label, "first call failed: no hint", prints_since(lua, n2))
+    check(not errors(ns), label, "no errors", errors(ns))
+
+
 def tex_rgba(lua, t):
     return tuple(round(v, 3) for v in lua.eval("function(t) local c = t._color or {} return c[1], c[2], c[3], c[4] end")(t))
 
@@ -3645,7 +3826,8 @@ TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, 
          t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_who, t_invite_all_convert, t_settings_characters,
          t_invite_all_sequential, t_invite_all_onupdate, t_invite_all_solo_to_raid, t_invite_all_group_match,
          t_invite_all_joined_midway, t_invite_all_cancel, t_invite_all_errors, t_roster_in_group_color,
-         t_roster_self_frame]
+         t_roster_self_frame, t_invite_all_realm_names, t_invite_all_guild_roster_ask, t_invite_all_unreadable,
+         t_invite_all_replies]
 
 
 def main():

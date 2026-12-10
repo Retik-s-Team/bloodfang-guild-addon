@@ -181,10 +181,77 @@ local function inviteName(name)
 end
 UI.inviteName = inviteName
 
+-- The name the invite call needs for a roster member. The site's roster has bare names, and an invite by a bare name only
+-- finds a character on the player's own realm, so a character on another (connected) realm needs Name-Realm. In order:
+--   1. the member's GUID: GetPlayerInfoByGUID gives the name and realm ("" or nil: the player's own realm);
+--   2. the guild roster (GetGuildRosterInfo names are "Name-Realm" for other realms), by GUID, then by name;
+--   3. the bare name, as before (UI.inviteName).
+-- Name-Realm is written without spaces or hyphens in the realm, the form the invite call takes. Every game call is
+-- guarded; a value the client won't let addons read (a secret value) is never used. Returns the name and where it came
+-- from ("guid", "guild" or "name"), or nil when the only name there is can't be read.
+local function readable(v) return v ~= nil and not ns.unusable(v) and type(v) == "string" and v ~= "" end
+local function withRealm(base, realm)
+  if not readable(realm) then return base end
+  local r = realm:gsub("[%s%-]", "")
+  if r == "" or r:lower() == myRealm() then return base end
+  return base .. "-" .. r
+end
+local function rosterTarget(full)
+  local base, realm = full:match("^([^%-]+)%-(.+)$")
+  if not base then return full end
+  return withRealm(base, realm)
+end
+-- The guild roster's names, read again the next time a name is needed after GUILD_ROSTER_UPDATE (dirty).
+local guild = { dirty = true }
+local GUILD_STALE = 180 -- seconds: an older (or empty) roster is asked for again when Invite all is clicked
+local function now() return GetTime and GetTime() or 0 end
+local function guildRoster()
+  local c = guild
+  if not c.dirty then return c end
+  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return c end
+  local okN, n = pcall(GetNumGuildMembers)
+  n = okN and tonumber(n) or 0
+  local byName, byGuid, any = {}, {}, false
+  for i = 1, n do
+    local r = { pcall(GetGuildRosterInfo, i) }
+    local full, guid = r[2], r[18] -- name is the 1st value, the GUID the 17th (current clients)
+    if r[1] and readable(full) then
+      local k, t = short(full), rosterTarget(full)
+      -- the same name on two realms: the one on the player's own realm (the bare name) wins
+      if k and (byName[k] == nil or not t:find("-", 1, true)) then byName[k] = t any = true end
+      if readable(guid) then byGuid[guid] = t end
+    end
+  end
+  -- nothing read (no guild, or the roster hasn't loaded): read again next time
+  if any then c.byName, c.byGuid, c.at, c.dirty = byName, byGuid, now(), false end
+  return c
+end
+-- Asks the server for the guild roster when the one we have is empty or a few minutes old (once per click at most).
+local function askGuildRoster()
+  local c = guildRoster()
+  if c.byName and c.at and now() - c.at < GUILD_STALE then return false end
+  local f = (C_GuildInfo and C_GuildInfo.GuildRoster) or GuildRoster
+  if type(f) ~= "function" then return false end
+  return (pcall(f))
+end
+function UI.inviteTarget(name, guid)
+  if readable(guid) and type(GetPlayerInfoByGUID) == "function" then
+    local ok, _, _, _, _, _, n, realm = pcall(GetPlayerInfoByGUID, guid)
+    if ok and readable(n) then return withRealm(n:match("^([^%-]+)") or n, realm), "guid" end
+  end
+  local c = guildRoster()
+  local t = readable(guid) and c.byGuid and c.byGuid[guid]
+  if t then return t, "guild" end
+  if not readable(name) then return nil end
+  t = c.byName and c.byName[short(name)]
+  if t then return t, "guild" end
+  return inviteName(name), "name"
+end
+
 -- Who Invite all invites for a raid: in open mode everyone signed up (or placed in a group), in static mode everyone
 -- placed in a group; the static pool (party = nil) is the Bench and is skipped. The player and anyone already in the
 -- group are skipped. Returns the names to invite and the counts { inGroup, bench }.
-function UI.invitePlan(group)
+local function plan(group)
   local r = raidOf(group)
   local roster = r and api("feed", "roster", group) or nil
   if not roster then return nil end
@@ -192,7 +259,7 @@ function UI.invitePlan(group)
   local have = groupNames()
   local meGuid = UnitGUID and UnitGUID("player")
   local me = short(unitName("player"))
-  local names, seen, skip = {}, {}, { inGroup = 0, bench = 0 }
+  local names, seen, skip, guids = {}, {}, { inGroup = 0, bench = 0 }, {}
   for _, m in ipairs(roster) do
     local key = short(m.name)
     if key and not seen[key] and not (meGuid and m.guid == meGuid) and key ~= me then
@@ -201,9 +268,13 @@ function UI.invitePlan(group)
       if static and m.party == nil then skip.bench = skip.bench + 1
       elseif not onRaid then -- open mode: in the pool without a signup; not part of the raid
       elseif have[key] then skip.inGroup = skip.inGroup + 1
-      else names[#names + 1] = m.name end
+      else names[#names + 1] = m.name guids[m.name] = m.guid end
     end
   end
+  return names, skip, guids
+end
+function UI.invitePlan(group)
+  local names, skip = plan(group)
   return names, skip
 end
 
@@ -214,6 +285,9 @@ local function summary(invited, skip, extra, lead)
   if (skip.bench or 0) > 0 then parts[#parts + 1] = "skipped " .. skip.bench .. " bench" end
   if (skip.full or 0) > 0 then parts[#parts + 1] = "skipped " .. skip.full .. " (raid full)" end
   if (skip.failed or 0) > 0 then parts[#parts + 1] = skip.failed .. " failed" end
+  if (skip.unreadable or 0) > 0 then parts[#parts + 1] = "skipped " .. skip.unreadable .. " (name not readable)" end
+  if (skip.notFound or 0) > 0 then parts[#parts + 1] = skip.notFound .. " not found (wrong realm or offline)" end
+  if (skip.grouped or 0) > 0 then parts[#parts + 1] = skip.grouped .. " already in another group" end
   return "Invite all: " .. (lead or "") .. table.concat(parts, ", ") .. "." .. (extra and (" " .. extra) or "")
 end
 UI.inviteSummary = summary
@@ -241,7 +315,6 @@ end
 --   q.needRaid: more are coming than a party holds; q.soloCap: invites a solo player sends before a raid is needed
 --   q.cap: the most invites this run may send (room in the party or raid); q.at: when a wait began
 local queue
-local function now() return GetTime and GetTime() or 0 end
 local step
 
 -- The tick: C_Timer.After where the client has it, else a frame's OnUpdate counting down.
@@ -268,13 +341,66 @@ local function schedule(q, delay, soft)
   end)
 end
 
+-- The run's start line waits for its first invite and goes out with it ("... one at a time. Inviting Testwin (1/3).").
+local function flushIntro(q, tail)
+  if q and q.intro then ns.print(q.intro .. (tail and (" " .. tail) or "")) q.intro = nil end
+end
 local function stop(msg)
+  flushIntro(queue)
   queue = nil
   if driver then driver:SetScript("OnUpdate", nil) end
   if msg then ns.print(msg) end
   refresh()
 end
 local function finish(q, extra, lead) stop(summary(q.sent, q.skip, extra or q.extra, lead)) end
+
+-- The client's replies to invites (CHAT_MSG_SYSTEM), watched only while a run goes and for REPLY_WAIT seconds after its
+-- last invite (watched: the run that sent last). The global strings where the client has them, else the English text.
+local REPLY_WAIT = 5
+local watched
+local REPLIES = {
+  { "notFound", "ERR_CHAT_PLAYER_NOT_FOUND_S", "No player named '%s' is currently playing." },
+  { "notFound", "ERR_BAD_PLAYER_NAME_S", "Cannot find player '%s'." },
+  { "grouped", "ERR_ALREADY_IN_GROUP_S", "%s is already in a group." },
+}
+-- A format string as an anchored pattern: magic characters escaped, %s (or %1$s) a capture.
+local function replyPattern(fmt)
+  local p = fmt:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+  p = p:gsub("%%%%%d%%%$s", "(.+)"):gsub("%%%%s", "(.+)")
+  return "^" .. p .. "$"
+end
+UI.inviteReplyPattern = replyPattern
+-- "notFound" / "grouped" and the name in the reply, or nil.
+local function classifyReply(msg)
+  for _, r in ipairs(REPLIES) do
+    local fmt = _G[r[2]]
+    if fmt == nil or ns.unusable(fmt) or type(fmt) ~= "string" then fmt = r[3] end
+    local who = msg:match(replyPattern(fmt))
+    if who then return r[1], (who:gsub("^'(.*)'$", "%1")) end
+  end
+end
+local HINT = "Invite all: the client could not find that name; if the character is on another realm, make sure the guild "
+  .. "roster has loaded (open the guild window once) and click again."
+local function onReply(msg)
+  local q = queue
+  if not (q and q.sentSet) then
+    q = watched
+    if not q or now() > (q.watchUntil or 0) then watched = nil return end
+  end
+  if msg == nil or ns.unusable(msg) or type(msg) ~= "string" then return end
+  local kind, who = classifyReply(msg)
+  local key = who and short(who)
+  if not kind or not key or not q.sentSet[key] then return end -- a reply to something else (a whisper, say)
+  q.skip[kind] = (q.skip[kind] or 0) + 1
+  if q ~= queue then -- after the summary: a line of its own
+    if kind == "notFound" then
+      ns.print(("Invite all: %s not found (wrong realm or offline); %d not found in this run."):format(who, q.skip.notFound))
+    else
+      ns.print(("Invite all: %s is already in another group."):format(who))
+    end
+  end
+  if kind == "notFound" and q.firstOk and not q.hinted then q.hinted = true ns.print(HINT) end
+end
 
 -- Sends one invite. Returns false when the client has no invite call (nothing more can be sent).
 local function sendOne(q, name)
@@ -283,13 +409,30 @@ local function sendOne(q, name)
     stop(summary(q.sent, q.skip, "This client has no invite call (C_PartyInfo.InviteUnit or InviteUnit), so the rest weren't invited."))
     return false
   end
-  local ok, err = pcall(f, inviteName(name))
+  q.done = q.done + 1
+  local of = math.min(q.total, q.cap)
+  local target = UI.inviteTarget(name, q.guids and q.guids[name])
+  if not readable(target) then
+    q.skip.unreadable = (q.skip.unreadable or 0) + 1
+    flushIntro(q)
+    ns.print(("Invite all: skipped a name the client won't let addons read (%d/%d)."):format(q.done, of))
+    return true
+  end
+  -- each invite in chat, with the exact name sent, so a missing realm shows
+  local line = ("inviting %s (%d/%d)"):format(target, q.done, of)
+  if q.intro then flushIntro(q, "I" .. line:sub(2) .. ".") else ns.print("Invite all: " .. line) end
+  q.sentSet[short(target)] = true
+  if short(name) then q.sentSet[short(name)] = true end
+  q.watchUntil = now() + REPLY_WAIT
+  watched = q
+  local ok, err = pcall(f, target)
+  q.calls = (q.calls or 0) + 1
+  if q.calls == 1 then q.firstOk = ok end
   if ok then q.sent = q.sent + 1
   else
     q.skip.failed = (q.skip.failed or 0) + 1
-    ns.print(("Invite all: inviting %s failed (%s)."):format(tostring(name), tostring(err)))
+    ns.print(("Invite all: inviting %s failed (%s)."):format(tostring(target), tostring(err)))
   end
-  q.done = q.done + 1
   return true
 end
 
@@ -347,7 +490,12 @@ step = function(ev)
       return
     end
     if q.phase == "join" or q.done >= q.soloCap then
-      if q.phase ~= "join" then q.phase, q.at = "join", now() refresh() end
+      if q.phase ~= "join" then
+        q.phase, q.at = "join", now()
+        ns.print(("Invite all: inviting %d now, %d more once someone joins and the party becomes a raid. Those %d are sent; waiting for someone to accept.")
+          :format(q.done, #q.names, q.done))
+        refresh()
+      end
       schedule(q, INVITE_GAP, ev)
       return
     end
@@ -390,30 +538,32 @@ function UI.inviteAll(group)
     stop(("Invite all: stopped the invites for %s (%d not invited)."):format(q.label or "another raid", #q.names))
   end
   if inCombat() then ns.print("Invite all can't run in combat. Try again after the fight.") return false end
-  local names, skip = UI.invitePlan(group)
+  local names, skip, guids = plan(group)
   if not names then ns.print("Invite all: this raid has no roster in the site data yet.") return false end
   if #names == 0 then ns.print(summary(0, skip)) return true end
   if type(inviteFn()) ~= "function" then
     ns.print("Invite all: this client has no invite call (C_PartyInfo.InviteUnit or InviteUnit), so nobody was invited.")
     return false
   end
+  askGuildRoster()
   local r = raidOf(group) or {}
   local q = { group = group, label = r.instance or r.name, names = names, total = #names, sent = 0, done = 0,
-    skip = skip, phase = "send", soloCap = PARTY_MAX - 1, cap = RAID_MAX, needRaid = false, at = now() }
+    skip = skip, phase = "send", soloCap = PARTY_MAX - 1, cap = RAID_MAX, needRaid = false, at = now(),
+    guids = guids, sentSet = {} }
   local size = groupSize()
   if inRaid() then
     q.cap = math.max(0, RAID_MAX - size)
-    ns.print(("Invite all: inviting %d, one at a time."):format(math.min(#names, q.cap)))
+    q.intro = ("Invite all: inviting %d, one at a time."):format(math.min(#names, q.cap))
   elseif #names <= PARTY_MAX - size then
     q.cap = PARTY_MAX - size
-    ns.print(("Invite all: inviting %d, one at a time."):format(#names))
+    q.intro = ("Invite all: inviting %d, one at a time."):format(#names)
   elseif size >= 2 then
     if not convert() then
       q.cap = math.max(0, PARTY_MAX - size)
       q.extra = (#names - q.cap) .. " not invited: a party holds 5."
       q.names = {}
       for i = 1, math.min(q.cap, #names) do q.names[i] = names[i] end
-      ns.print(("Invite all: inviting %d, one at a time."):format(#q.names))
+      q.intro = ("Invite all: inviting %d, one at a time."):format(#q.names)
     else
       q.phase, q.needRaid = "raid", true
       queue = q
@@ -424,7 +574,7 @@ function UI.inviteAll(group)
     end
   else
     q.needRaid = true
-    ns.print(("Invite all: inviting %d now, %d more once someone joins and the party becomes a raid."):format(q.soloCap, #names - q.soloCap))
+    q.intro = ("Invite all: inviting %d now, %d more once someone joins and the party becomes a raid."):format(q.soloCap, #names - q.soloCap)
   end
   queue = q
   step()
@@ -1031,4 +1181,6 @@ if ns.on then
   ns.on("GROUP_ROSTER_UPDATE", function() onGroupChange() redrawRoster() end)
   ns.on("PARTY_LEADER_CHANGED", redrawRoster)
   ns.on("PLAYER_REGEN_ENABLED", onGroupChange)
+  ns.on("CHAT_MSG_SYSTEM", onReply) -- returns at once outside a run and its few seconds after
+  ns.on("GUILD_ROSTER_UPDATE", function() guild.dirty = true end)
 end
