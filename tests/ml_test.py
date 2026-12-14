@@ -557,9 +557,33 @@ def r17_skip_order(label):
     check(row(lua, ns, k).get("reason") == early, label, "R17 the early reason kept", row(lua, ns, k))
 
 
+def r18_loot_review_ml(label):
+    # A10: ml.line accounts for awards already recorded earlier in the same raid session (before /reload + feed refresh).
+    lua, ns, ks = rt(label)
+    # Testspark is sole rank 1 on STAFF (1 copy). Award first drop of STAFF to Testspark.
+    check(L(ev(lua, "function(ns, k) return { ns.ml.rankStart(k) } end", ns, ks[F.STAFF])) == [True, "single"], label, "A10 award 1st STAFF")
+    # A second STAFF drops in the same session: Testspark must now be skipped as "received", not still rank 1.
+    line2 = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, F.STAFF))
+    r1_names = [x["name"] for rk in line2["ranks"] for x in rk["raiders"]]
+    skip_map = {x["name"]: x["why"] for x in line2["skipped"]}
+    check("Testspark" not in r1_names and skip_map.get("Testspark") == "received", label, "A10 already won in session excluded", line2)
+
+    # A17: ml.record changing a decided row to bank/disenchant with f.name set records bank/disenchant, NOT override.
+    lua2, ns2, ks2 = rt(label)
+    k = ks2[F.STAFF]
+    ev(lua2, "function(ns, k) ns.ml.rankStart(k) end", ns2, k)
+    ok = ev(lua2, "function(ns, k) return ns.ml.record(k, { decision = 'disenchant', name = 'Testfrost', reason = 'Winner passed after receiving' }) end", ns2, k)
+    r = row(lua2, ns2, k)
+    check(ok is True and r["decision"] == "disenchant" and r["method"] == "DE" and r["wname"] == "Testfrost",
+          label, "A17 record->disenchant keeps decision disenchant", (ok, r))
+    # A17: ml.skipsOrderItem detects skipping listed raiders for manual Add an item.
+    skip = ev(lua2, "function(ns, id) return ns.ml.skipsOrderItem(id, 'ms-roll', 'Teststorm') end", ns2, F.CAPE)
+    check(skip == "msos", label, "A17 skipsOrderItem flags manual add skipping listed raiders", skip)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
-         r17_skip_order]
+         r17_skip_order, r18_loot_review_ml]
 
 
 def main():

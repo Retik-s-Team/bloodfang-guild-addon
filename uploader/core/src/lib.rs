@@ -34,6 +34,8 @@ pub const TYPES: &[&str] = &["gbank", "recipes", "ranks", "signup", "loot", "lin
 /// `loot` v1 and v2 are both posted (v2 adds the master-loot decision fields, contract/SPEC.md 3.8).
 pub const VERSIONS: &[(&str, &str)] = &[("gbank", "1"), ("recipes", "1"), ("ranks", "1"), ("signup", "2"), ("loot", "1"), ("loot", "2"), ("link", "2")];
 const BATCH: usize = 20;
+/// Stay safely under the site's 2 MiB `/api/uploader/ingest` body cap (contract/SPEC.md 2.3, A13).
+const MAX_BATCH_BYTES: usize = 1_500_000;
 
 /// Whether the uploader posts `!BF:<ty>:v<ver>:` strings.
 pub fn accepted_version(ty: &str, ver: &str) -> bool { VERSIONS.iter().any(|(t, v)| *t == ty && *v == ver) }
@@ -106,6 +108,10 @@ pub struct Outcome {
     pub error: Option<String>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When `error` is `"duplicate"` for a previously rejected envelope, the original refusal error code
+    /// (contract/SPEC.md 4.3, C3). Never treated as accepted / "Sent".
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub prior: Option<String>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub applied: Option<u64>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
@@ -137,11 +143,43 @@ where
 
 /// Per-string errors the site gives a final answer with (contract/SPEC.md 3.1 and 4.3): the string is marked
 /// handled and never resent. The feed's `receipts` section tells the addon what happened.
-pub const FINAL_ERRORS: &[&str] = &["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited"];
+pub const FINAL_ERRORS: &[&str] = &[
+    "duplicate",
+    "refused",
+    "superseded",
+    "no_event",
+    "taken",
+    "rate_limited",
+    "forbidden",
+    "bad_envelope",
+];
 
 impl Outcome {
-    /// The site took the string (or already had it). A string the site skipped on purpose was not taken.
-    pub fn accepted(&self) -> bool { self.skipped.is_none() && (self.ok || self.error.as_deref() == Some("duplicate")) }
+    /// The site took the string (or already had an accepted copy). A string the site skipped on purpose
+    /// or a duplicate whose stored row was rejected (`prior`) was not taken.
+    pub fn accepted(&self) -> bool {
+        if self.skipped.is_some() {
+            return false;
+        }
+        if self.ok {
+            return true;
+        }
+        self.error.as_deref() == Some("duplicate")
+            && self.prior.as_deref().map(|p| p.trim().is_empty()).unwrap_or(true)
+    }
+
+    /// Distinct sanitized per-entry error codes on a `loot` result (A14).
+    pub fn entry_error_codes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(entries) = &self.entries {
+            for e in entries {
+                if is_code(&e.error) && !out.iter().any(|x| x == &e.error) {
+                    out.push(e.error.clone());
+                }
+            }
+        }
+        out
+    }
 
     /// One short line for the window, `<type> <result>`: `signup accepted`,
     /// `loot accepted 2 (1 entry refused)`, `signup refused level`, `link taken`, `gbank bad_sig`,
@@ -161,6 +199,19 @@ impl Outcome {
             return out;
         }
         let error = self.error.clone().unwrap_or_default();
+        if error == "duplicate" {
+            if let Some(prior) = self.prior.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                if is_code(prior) {
+                    if prior == "refused" {
+                        if let Some(reason) = self.reason.as_deref().filter(|r| is_code(r)) {
+                            return format!("{ty} refused {reason}");
+                        }
+                    }
+                    return format!("{ty} {prior}");
+                }
+                return format!("{ty} refused");
+            }
+        }
         match self.reason.as_deref().filter(|r| is_code(r)) {
             Some(reason) if error == "refused" => format!("{ty} refused {reason}"),
             _ => format!("{ty} {error}"),
@@ -168,8 +219,8 @@ impl Outcome {
     }
 }
 
-/// A site code such as `level` or `not_allowed`: short, lower case letters and `_`.
-fn is_code(s: &str) -> bool { !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') }
+/// A site code such as `level`, `dpsType` or `not_allowed`: short ASCII letters and `_`.
+fn is_code(s: &str) -> bool { !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') }
 
 /// A site reason code we are willing to keep and log (`is_code`).
 pub(crate) fn reason_code(s: &str) -> Option<String> { is_code(s).then(|| s.to_string()) }
@@ -179,7 +230,17 @@ fn outcome_log(o: &Outcome) -> String {
     let ty = o.ty.as_deref().unwrap_or("?");
     match &o.skipped {
         Some(code) => format!("{ty} skipped ({code})"),
-        None if o.ok => format!("{ty} ok"),
+        None if o.ok => {
+            let codes = o.entry_error_codes();
+            if codes.is_empty() {
+                format!("{ty} ok")
+            } else {
+                format!("{ty} ok (applied {}, refused: {})", o.applied.unwrap_or(0), codes.join(", "))
+            }
+        }
+        None if o.error.as_deref() == Some("duplicate") && o.prior.is_some() => {
+            format!("{ty} duplicate (prior {})", o.prior.as_deref().unwrap_or("refused"))
+        }
         None => format!("{ty} {}", o.error.as_deref().unwrap_or("refused")),
     }
 }
@@ -190,6 +251,8 @@ pub enum UploadError {
     RateLimited,
     Http(u16, String),
     Network(String),
+    /// SavedVariables file was locked or unreadable (retried like a transient error, A11).
+    Io(String),
     /// No SavedVariables file yet: the addon hasn't run (or saved) on this computer.
     NoSavedVariables(String),
     /// A problem on this computer before anything was sent (credential store, build settings).
@@ -202,6 +265,7 @@ impl std::fmt::Display for UploadError {
             UploadError::RateLimited => write!(f, "the site asked us to slow down; try again in a minute"),
             UploadError::Http(c, b) => write!(f, "the site answered {c}: {b}"),
             UploadError::Network(e) => write!(f, "couldn't reach the site: {e}"),
+            UploadError::Io(e) => write!(f, "couldn't read SavedVariables: {e}"),
             UploadError::NoSavedVariables(addon) => write!(f, "no SavedVariables for {addon} yet. Log in with the addon, then /reload"),
             UploadError::Local(e) => write!(f, "{e}"),
         }
@@ -252,6 +316,12 @@ fn redact_outcome(mut o: Outcome) -> Outcome {
     }
     if let Some(reason) = o.reason.take() {
         o.reason = Some(redact_uploader_token(&reason));
+    }
+    if let Some(prior) = o.prior.take() {
+        let cleaned = redact_uploader_token(&prior);
+        if !cleaned.trim().is_empty() {
+            o.prior = Some(cleaned);
+        }
     }
     if let Some(entries) = o.entries.as_mut() {
         for e in entries.iter_mut() {
@@ -352,16 +422,89 @@ pub fn run_all(files: &[PathBuf], site: &str, token: &str, state_path: &Path, ra
     Ok(report)
 }
 
+/// Read a SavedVariables file as UTF-8 (lossy on stray invalid bytes), retrying on Windows sharing locks (A11).
+fn read_saved_variables(path: &Path, retry: &update::Retry) -> std::io::Result<String> {
+    let mut attempt = 0u32;
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => return Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(e) if update::is_lock_error(&e) && attempt + 1 < retry.attempts => {
+                std::thread::sleep(std::time::Duration::from_millis(retry.base_ms.saturating_mul(1u64 << attempt.min(10))));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Split outbound strings into batches capped by both string count and JSON body byte length (A13).
+pub fn chunk_batches(todo: &[String], max_count: usize, max_bytes: usize) -> Vec<Vec<String>> {
+    let cap_count = max_count.max(1);
+    let mut batches: Vec<Vec<String>> = vec![];
+    let mut cur: Vec<String> = vec![];
+    let mut cur_bytes: usize = 16; // {"strings":[]}
+    for s in todo {
+        let add = s.len() + 3; // quotes + comma
+        if !cur.is_empty() && (cur.len() >= cap_count || cur_bytes.saturating_add(add) > max_bytes) {
+            batches.push(std::mem::take(&mut cur));
+            cur_bytes = 16;
+        }
+        cur_bytes = cur_bytes.saturating_add(add);
+        cur.push(s.clone());
+    }
+    if !cur.is_empty() {
+        batches.push(cur);
+    }
+    batches
+}
+
+fn post_chunk(
+    site: &str,
+    token: &str,
+    chunk: &[String],
+    state: &mut State,
+    state_path: &Path,
+    results: &mut Vec<(String, Outcome)>,
+) -> Result<(), UploadError> {
+    match post(site, token, chunk) {
+        Ok(out) => {
+            for (s, o) in chunk.iter().zip(out) {
+                if done(&o) { state.sent.insert(digest(s)); }
+                results.push((s.clone(), o));
+            }
+            let _ = state.save(state_path);
+            Ok(())
+        }
+        Err(UploadError::Http(413, _)) if chunk.len() > 1 => {
+            let mid = chunk.len() / 2;
+            post_chunk(site, token, &chunk[..mid], state, state_path, results)?;
+            post_chunk(site, token, &chunk[mid..], state, state_path, results)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn run_strings(files: &[PathBuf], site: &str, token: &str, state_path: &Path) -> Result<Report, UploadError> {
     let mut state = State::load(state_path);
     let mut all: Vec<String> = vec![];
     let mut seen = BTreeSet::new();
     let mut skipped = 0usize;
+    let mut read_err: Option<String> = None;
+    let retry = update::Retry::production();
     for f in files {
-        if let Ok(t) = fs::read_to_string(f) {
-            let (strings, other) = extract_counted(&t);
-            skipped += other;
-            all.extend(strings.into_iter().filter(|s| seen.insert(s.clone())));
+        match read_saved_variables(f, &retry) {
+            Ok(t) => {
+                let (strings, other) = extract_counted(&t);
+                skipped += other;
+                all.extend(strings.into_iter().filter(|s| seen.insert(s.clone())));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::warn("upload", &format!("SavedVariables disappeared before read: {e}"));
+            }
+            Err(e) => {
+                log::warn("upload", &format!("couldn't read SavedVariables: {e}"));
+                read_err = Some(e.to_string());
+            }
         }
     }
     if skipped > 0 {
@@ -370,16 +513,24 @@ fn run_strings(files: &[PathBuf], site: &str, token: &str, state_path: &Path) ->
     }
     let found = all.len();
     let todo: Vec<String> = all.into_iter().filter(|s| !state.sent.contains(&digest(s))).collect();
-    let mut results = vec![];
-    for chunk in todo.chunks(BATCH) {
-        let out = post(site, token, chunk)?;
-        for (s, o) in chunk.iter().zip(out) {
-            if done(&o) { state.sent.insert(digest(s)); }
-            results.push((s.clone(), o));
+    if todo.is_empty() {
+        if let Some(err) = read_err {
+            return Err(UploadError::Io(err));
         }
-        let _ = state.save(state_path);
     }
-    Ok(Report { found, sent: todo.len(), results, ranks: None, ranks_count: None })
+    let mut results = vec![];
+    for batch in chunk_batches(&todo, BATCH, MAX_BATCH_BYTES) {
+        if let Err(err) = post_chunk(site, token, &batch, &mut state, state_path, &mut results) {
+            if drops_saved_token(&err) || results.is_empty() {
+                return Err(err);
+            }
+            // Earlier batches were accepted and persisted; keep their results so the UI and Feed.lua reflect them (A13).
+            log::warn("upload", &format!("later batch failed after {} result(s); keeping earlier progress: {err}", results.len()));
+            break;
+        }
+    }
+    let sent = results.len();
+    Ok(Report { found, sent, results, ranks: None, ranks_count: None })
 }
 
 #[cfg(test)]
@@ -439,13 +590,17 @@ mod tests {
     #[test]
     fn final_site_answers_are_done_and_others_are_resent() {
         let o = |e: &str| Outcome { ty: Some("signup".into()), ok: false, error: Some(e.into()), ..Default::default() };
-        for e in ["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited"] {
+        for e in ["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited", "forbidden", "bad_envelope"] {
             assert!(done(&o(e)), "{e} is final");
         }
-        for e in ["forbidden", "bad_sig", "stale", "not_linked", "not_allowed", "bad_envelope", "unsupported_version"] {
+        for e in ["bad_sig", "stale", "not_linked", "not_allowed", "unsupported_version"] {
             assert!(!done(&o(e)), "{e} is resent");
         }
         assert!(o("duplicate").accepted());
+        let dup_prior = Outcome { ty: Some("loot".into()), ok: false, error: Some("duplicate".into()), prior: Some("forbidden".into()), ..Default::default() };
+        assert!(done(&dup_prior), "duplicate with prior is final");
+        assert!(!dup_prior.accepted(), "duplicate with prior is never counted as accepted");
+        assert_eq!(dup_prior.line(), "loot forbidden");
         assert!(!o("refused").accepted());
         assert!(done(&Outcome { ok: true, ..Default::default() }));
     }
@@ -488,11 +643,11 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_signup_is_not_resent_and_a_forbidden_one_is() {
+    fn a_refused_or_forbidden_string_is_not_resent_and_a_transient_error_is() {
         let dir = tempfile::tempdir().unwrap();
         let sv = dir.path().join("WTF").join("Account").join("A").join("SavedVariables");
         fs::create_dir_all(&sv).unwrap();
-        fs::write(sv.join("Example.lua"), "ExampleDB = { outbox = { [\"signup:2\"] = { s = \"!BF:signup:v2:Aa1\" }, [\"loot\"] = { s = \"!BF:loot:v1:Bb2\" } } }\n").unwrap();
+        fs::write(sv.join("Example.lua"), "ExampleDB = { outbox = { [\"signup:2\"] = { s = \"!BF:signup:v2:Aa1\" }, [\"loot\"] = { s = \"!BF:loot:v1:Bb2\" }, [\"gbank\"] = { s = \"!BF:gbank:v1:Cc3\" } } }\n").unwrap();
         // A second account relays the same signup string: sent once.
         let sv2 = dir.path().join("WTF").join("Account").join("B").join("SavedVariables");
         fs::create_dir_all(&sv2).unwrap();
@@ -500,21 +655,23 @@ mod tests {
         let files = saved_variables(dir.path(), "Example");
         let state = dir.path().join("state.json");
         let (site, seen) = serve(vec![
-            (200, r#"{"results":[{"type":"signup","ok":false,"error":"refused","reason":"level"},{"type":"loot","ok":false,"error":"forbidden"}]}"#),
-            (200, r#"{"results":[{"type":"loot","ok":false,"error":"duplicate"}]}"#),
+            (200, r#"{"results":[{"type":"signup","ok":false,"error":"refused","reason":"level"},{"type":"loot","ok":false,"error":"forbidden"},{"type":"gbank","ok":false,"error":"bad_sig"}]}"#),
+            (200, r#"{"results":[{"type":"gbank","ok":false,"error":"duplicate","prior":"bad_envelope"}]}"#),
         ]);
         let r = run(&files, &site, "upl_test", &state).unwrap();
-        assert_eq!((r.found, r.sent), (2, 2));
-        assert_eq!(r.results.iter().map(|(_, o)| o.line()).collect::<Vec<_>>(), vec!["signup refused level", "loot forbidden"]);
+        assert_eq!((r.found, r.sent), (3, 3));
+        assert_eq!(r.results.iter().map(|(_, o)| o.line()).collect::<Vec<_>>(), vec!["signup refused level", "loot forbidden", "gbank bad_sig"]);
         let again = run(&files, &site, "upl_test", &state).unwrap();
-        assert_eq!(again.sent, 1, "only the forbidden loot list is sent again");
-        assert_eq!(again.results[0].0, "!BF:loot:v1:Bb2");
+        assert_eq!(again.sent, 1, "only the non-final bad_sig string is sent again; forbidden is final");
+        assert_eq!(again.results[0].0, "!BF:gbank:v1:Cc3");
+        assert!(!again.results[0].1.accepted(), "duplicate with prior is refused, never accepted");
+        assert_eq!(again.results[0].1.line(), "gbank bad_envelope");
         let reqs = seen.lock().unwrap().clone();
         assert_eq!(reqs.len(), 2);
         let body: serde_json::Value = serde_json::from_str(&reqs[0][reqs[0].find("\r\n\r\n").unwrap() + 4..]).unwrap();
-        assert_eq!(body, serde_json::json!({ "strings": ["!BF:signup:v2:Aa1", "!BF:loot:v1:Bb2"] }));
+        assert_eq!(body, serde_json::json!({ "strings": ["!BF:signup:v2:Aa1", "!BF:loot:v1:Bb2", "!BF:gbank:v1:Cc3"] }));
         let third = run(&files, &site, "upl_test", &state).unwrap();
-        assert_eq!(third.sent, 0, "duplicate is done too");
+        assert_eq!(third.sent, 0, "duplicate with prior is final too");
     }
     #[test]
     fn r1_a_skipped_ingest_result_is_done_silent_and_not_sent() {
@@ -716,6 +873,71 @@ mod tests {
         let p = std::env::temp_dir().join(format!("gu-state-{}.json", std::process::id()));
         let mut s = State::default(); s.sent.insert("a".into()); s.save(&p).unwrap();
         assert!(State::load(&p).sent.contains("a")); let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn a11_reads_invalid_utf8_saved_variables_lossily() {
+        let dir = tempfile::tempdir().unwrap();
+        let sv = dir.path().join("WTF").join("Account").join("A").join("SavedVariables");
+        fs::create_dir_all(&sv).unwrap();
+        let mut bytes = b"ExampleDB = { note = \"".to_vec();
+        bytes.extend_from_slice(&[0xff, 0xfe]);
+        bytes.extend_from_slice(b"\", s = \"!BF:loot:v2:Ab9\" }\n");
+        let file = sv.join("Example.lua");
+        fs::write(&file, &bytes).unwrap();
+        let (site, _) = serve(vec![(200, r#"{"results":[{"type":"loot","ok":true,"applied":1}]}"#)]);
+        let r = run(&[file], &site, "upl_test", &dir.path().join("state.json")).unwrap();
+        assert_eq!((r.found, r.sent), (1, 1));
+    }
+
+    #[test]
+    fn a13_chunk_batches_respects_byte_limit_and_bisects_on_413() {
+        let big_a = format!("!BF:loot:v2:{}", "a".repeat(100));
+        let big_b = format!("!BF:loot:v2:{}", "b".repeat(100));
+        let batches = chunk_batches(&[big_a.clone(), big_b.clone()], 20, 150);
+        assert_eq!(batches.len(), 2);
+        // 413 on a 2-string batch bisects into two 1-string requests and persists both.
+        let dir = tempfile::tempdir().unwrap();
+        let sv = dir.path().join("Example.lua");
+        fs::write(&sv, "a = \"!BF:loot:v2:Aa1\" b = \"!BF:loot:v2:Bb2\"\n").unwrap();
+        let state = dir.path().join("state.json");
+        let (site, seen) = serve(vec![
+            (413, r#"{"error":"too_large"}"#),
+            (200, r#"{"results":[{"type":"loot","ok":true,"applied":1}]}"#),
+            (200, r#"{"results":[{"type":"loot","ok":true,"applied":1}]}"#),
+        ]);
+        let r = run(&[sv], &site, "upl_test", &state).unwrap();
+        assert_eq!(r.sent, 2);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(State::load(&state).sent.len(), 2);
+    }
+
+    #[test]
+    fn c5_is_code_accepts_camel_case_signup_reasons_and_a14_entry_codes() {
+        assert!(is_code("dpsType"));
+        assert!(is_code("role"));
+        assert!(!is_code("Not A Code"));
+        let o = Outcome {
+            ty: Some("signup".into()),
+            ok: false,
+            error: Some("refused".into()),
+            reason: Some("dpsType".into()),
+            ..Default::default()
+        };
+        assert_eq!(o.line(), "signup refused dpsType");
+        let loot_ref = Outcome {
+            ty: Some("loot".into()),
+            ok: true,
+            applied: Some(0),
+            entries: Some(vec![
+                EntryError { k: Some("1".into()), error: "no_priority".into() },
+                EntryError { k: Some("2".into()), error: "unknown_winner".into() },
+                EntryError { k: Some("3".into()), error: "no_priority".into() },
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(loot_ref.entry_error_codes(), vec!["no_priority".to_string(), "unknown_winner".to_string()]);
+        assert_eq!(outcome_log(&loot_ref), "loot ok (applied 0, refused: no_priority, unknown_winner)");
     }
 }
 

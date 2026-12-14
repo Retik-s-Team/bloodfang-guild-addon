@@ -72,13 +72,13 @@ end)
 
 -- ---------- who is who ----------
 function ml.mlName()
-  local method, party, raid = call(GetLootMethod)
+  local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return nil end
   if party == 0 then return me() end
   if raid then return short(call(UnitName, "raid" .. raid)) end
   if party then return short(call(UnitName, "party" .. party)) end
 end
-function ml.isMasterLoot() return call(GetLootMethod) == "master" end
+function ml.isMasterLoot() return ns.getLootMethod() == "master" end
 local function fromML(sender) local m = ml.mlName() return m ~= nil and lower(short(sender)) == lower(m) end
 
 -- Characters in the group now: { name, guid, class, unit }.
@@ -108,7 +108,8 @@ end
 function ml.group()
   local s = loot.current()
   if s and s.group then return s.group end
-  local r = ns.feed.raidAt(now())
+  local inst = loot.instanceInfo and select(1, loot.instanceInfo())
+  local r = ns.feed.raidAt(now(), inst, call(UnitGUID, "player"))
   return r and r.group
 end
 
@@ -130,7 +131,7 @@ function ml.isBoe(item)
   for _, it in ipairs((w and w.items) or {}) do
     if it.id == item and it.boe ~= nil then return it.boe == true end
   end
-  local bind = select(14, call(GetItemInfo, item))
+  local bind = select(14, ns.getItemInfo(item))
   if type(bind) == "number" then return bind == 2 end
   return nil
 end
@@ -157,18 +158,50 @@ local function inGroup(l, g)
   return false
 end
 -- A list's best open copy of an item, and whether it holds received or struck copies.
-local function entryFor(l, item)
-  local best, received, struck
+-- `won` = copies of this item already awarded to this character in the current raid session (A10).
+local function entryFor(l, item, won, unique)
+  local open, received, struck = {}, false, false
   for _, e in ipairs(l.entries or {}) do
     if type(e) == "table" and e[1] == item then
       local st = e[4] or 0
       if st == 0 then
-        if not best or (e[2] or 0) < (best[2] or 0) then best = e end
+        open[#open + 1] = e
       elseif st == 2 then received = true
       else struck = true end
     end
   end
-  return best, received, struck
+  table.sort(open, function(a, b)
+    if (a[2] or 0) ~= (b[2] or 0) then return (a[2] or 0) < (b[2] or 0) end
+    return (a[3] or 0) < (b[3] or 0)
+  end)
+  won = won or 0
+  if won > 0 then
+    received = true
+    if unique then return nil, true, struck end
+    return open[won + 1], true, struck
+  end
+  return open[1], received, struck
+end
+
+-- Copies of `item` already awarded in the current raid session (not yet reflected in the wishlists feed).
+local function sessionWins(item)
+  local byGuid, byName = {}, {}
+  local s = loot.current and loot.current()
+  if not (s and type(s.rows) == "table") then return byGuid, byName end
+  local wSec = ns.feed and ns.feed.section and ns.feed.section("wishlists")
+  local wT = (wSec and wSec.t) or 0
+  for _, r in ipairs(s.rows) do
+    local strikes = r.decision and (r.decision ~= "bank" and r.decision ~= "disenchant")
+      or (not r.decision and r.winner and r.method ~= "BANK" and r.method ~= "DE")
+    -- Skip rows whose upload already preceded a newer wishlists section from the site.
+    local alreadyInFeed = r.sentAt and wT > r.sentAt
+    if r.item == item and not r.gone and strikes and not alreadyInFeed then
+      if r.winner then byGuid[r.winner] = (byGuid[r.winner] or 0) + 1 end
+      local n = lower(short(r.wname))
+      if n then byName[n] = (byName[n] or 0) + 1 end
+    end
+  end
+  return byGuid, byName
 end
 
 -- Who is in line for an item: { ranks = { { rank, raiders = { { name, guid, class, rank, copy } } } }, skipped = { { name,
@@ -181,11 +214,14 @@ function ml.line(item, passed)
   local g = ml.group()
   local roster = {}
   for _, m in ipairs(ml.roster()) do roster[lower(m.name)] = m if m.guid then roster[m.guid] = m end end
+  local winsGuid, winsName = sessionWins(item)
+  local unique = ml.isUnique(item)
   local byRank, skipped = {}, {}
   for _, l in ipairs(w.lists) do
-    local best, received, struck = entryFor(l, item)
     local m = (l.guid and roster[l.guid]) or roster[lower(l.name) or ""]
     local name = (m and m.name) or l.name
+    local won = (l.guid and winsGuid[l.guid]) or (m and m.guid and winsGuid[m.guid]) or winsName[lower(name) or ""] or 0
+    local best, received, struck = entryFor(l, item, won, unique)
     if best then
       local why
       if not m then why = "absent"
@@ -261,11 +297,10 @@ end
 -- rank-roll for a raider outside the best remaining rank. nil when the order is kept. Rolls the engine runs itself and
 -- changes of an earlier decision (ml.override, always with a reason) don't come through here.
 local MSOS_LIKE = { ["ms-roll"] = true, ["os-roll"] = true, bank = true, disenchant = true }
-function ml.skipsOrder(k, decision, name)
-  local r = loot.row(k)
-  if not r or r.decision or ml.isCouncil(r.item) ~= false then return nil end
+function ml.skipsOrderItem(item, decision, name, passed)
+  if not item or ml.isCouncil(item) ~= false then return nil end
   if decision ~= "rank-roll" and not MSOS_LIKE[decision] then return nil end
-  local line = ml.line(r.item, itemOf(k).passed)
+  local line = ml.line(item, passed or {})
   local top = line and line.ranks[1]
   if not top then return nil end
   if decision == "rank-roll" then
@@ -273,6 +308,11 @@ function ml.skipsOrder(k, decision, name)
     return "rank"
   end
   return "msos"
+end
+function ml.skipsOrder(k, decision, name)
+  local r = loot.row(k)
+  if not r or r.decision then return nil end
+  return ml.skipsOrderItem(r.item, decision, name, itemOf(k).passed)
 end
 -- True when this first decision needs a reason the caller has to give: the order is skipped and, for MS / OS, Bank or
 -- Disenchant, no "Override and start" MS / OS round has already recorded one for the item.
@@ -351,6 +391,7 @@ local function apply(k, f)
   if r.sentAt then r.edited = true end
   local it = itemOf(k)
   it.done = true
+  if loot.captureRole then loot.captureRole(loot.current()) end
   changed()
   return true
 end
@@ -362,7 +403,8 @@ function ml.record(k, f)
   local r = loot.row(k)
   if not r then return nil, "row" end
   if r.decision and (f.decision ~= r.decision or lower(short(f.name)) ~= lower(r.wname)) then
-    return ml.override(k, f.name or f.decision, f.reason, f.decision == "os-roll" and "os" or nil)
+    local dest = (f.decision == "bank" or f.decision == "disenchant") and f.decision or (f.name or f.decision)
+    return ml.override(k, dest, f.reason, f.decision == "os-roll" and "os" or nil)
   end
   f.reason = reasonFor(k, f.decision, f.name, f.reason)
   local ok, err = ml.check(k, f.decision, f.name, f.reason)
@@ -421,9 +463,22 @@ end
 function ml.council(k, name) return ml.record(k, { decision = "council", name = name }) end
 
 -- ---------- chat and addon messages ----------
+local function utf8Trunc(msg, maxBytes)
+  if #msg <= maxBytes then return msg end
+  local nextB = msg:byte(maxBytes + 1)
+  if not nextB or nextB < 128 or nextB >= 192 then return msg:sub(1, maxBytes) end
+  local i = maxBytes
+  while i > 0 do
+    local b = msg:byte(i)
+    if b < 128 or b >= 192 then break end
+    i = i - 1
+  end
+  if i > 0 and msg:byte(i) >= 192 then i = i - 1 end
+  return msg:sub(1, i)
+end
 local function chat(msg)
-  if #msg > 255 then msg = msg:sub(1, 252) .. "..." end
-  if SendChatMessage then pcall(SendChatMessage, msg, call(IsInRaid) and "RAID" or "PARTY") end
+  if #msg > 255 then msg = utf8Trunc(msg, 252) .. "..." end
+  ns.sendChat(msg, call(IsInRaid) and "RAID" or "PARTY")
   ml.lastChat = msg
   return msg
 end
@@ -736,7 +791,7 @@ function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
   local p = inbox[pid]
   if not p then
     p = { id = pid, kind = kind, item = item, secs = secs, rank = rank, tied = tied, names = {}, endsAt = clock() + secs, mine = false,
-      iname = iname or select(1, call(GetItemInfo, item)) }
+      iname = iname or select(1, ns.getItemInfo(item)) }
     inbox[pid] = p
     if C_Timer and C_Timer.After then C_Timer.After(secs, function() ml.endPrompt(pid) end) end
   end

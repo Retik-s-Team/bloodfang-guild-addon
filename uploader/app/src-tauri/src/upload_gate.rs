@@ -70,17 +70,48 @@ pub fn upload_saved_variables(
     Ok(saved_from_report(core::run_all(&files, site, token, state_path, Some(ranks))?))
 }
 
+/// One UI line for an ingest outcome: when a loot list applied 0 entries and refused every entry,
+/// include the distinct per-entry error codes so the window refuses it with reasons instead of "Sent" (A14).
+fn outcome_ui_line(outcome: &core::Outcome) -> String {
+    if is_all_entries_refused(outcome) {
+        let codes = outcome.entry_error_codes();
+        let base = outcome.line();
+        if !codes.is_empty() {
+            if let Some(head) = base.strip_suffix(')') {
+                return format!("{head}: {})", codes.join(", "));
+            }
+        }
+        return base;
+    }
+    outcome.line()
+}
+
+fn is_all_entries_refused(outcome: &core::Outcome) -> bool {
+    outcome.ty.as_deref() == Some("loot")
+        && outcome.ok
+        && outcome.applied == Some(0)
+        && outcome.entries.as_ref().is_some_and(|e| !e.is_empty())
+}
+
 /// Results the site skipped on purpose (`skipped`) make no line, no count and no card: a pass of only
 /// those is "nothing new" (`Report::requested`).
 pub fn saved_from_report(report: core::Report) -> SavedUpload {
     let requested = report.requested();
     // `signup refused level`, `loot accepted 2 (1 entry refused)`, `link taken`, `gbank accepted`.
     // A skipped result makes no line.
-    let mut lines: Vec<String> =
-        report.results.iter().filter(|(_, outcome)| !core::skipped(outcome)).map(|(_, outcome)| outcome.line()).collect();
-    // Only strings the site took count as sent; a final refusal (refused, superseded, taken, ...) is
-    // handled and not resent, but it was not sent. Nor was a skipped one (`Outcome::accepted`).
-    let mut accepted = report.results.iter().filter(|(_, outcome)| outcome.accepted()).count();
+    let mut lines: Vec<String> = report
+        .results
+        .iter()
+        .filter(|(_, outcome)| !core::skipped(outcome))
+        .map(|(_, outcome)| outcome_ui_line(outcome))
+        .collect();
+    // Only strings the site took count as sent; a final refusal (refused, superseded, taken, ...) or
+    // a loot list where 0 entries applied and all entries were refused was not sent.
+    let mut accepted = report
+        .results
+        .iter()
+        .filter(|(_, outcome)| outcome.accepted() && !is_all_entries_refused(outcome))
+        .count();
     if let Some(ranks) = report.ranks.as_ref().filter(|r| !r.is_skipped()) {
         lines.push(ranks.line());
         if matches!(ranks, core::RanksOutcome::Stored(_)) {
@@ -164,14 +195,58 @@ pub fn finish_upload(prefs: &mut Prefs, seq: &UploadSeq, started: u64, result: R
     }
 }
 
-/// Network and rate-limit failures may be tried again. A bad token, an HTTP
+/// Network, rate-limit, 5xx and file-lock failures may be tried again. A bad token, a 4xx HTTP
 /// refusal, and a per-string result are not retried.
 pub fn transient_retry(err: &core::UploadError, attempt: u32) -> bool {
-    attempt < 3 && matches!(err, core::UploadError::Network(_) | core::UploadError::RateLimited)
+    attempt < 3 && should_schedule_retry(err)
+}
+
+/// Whether an upload failure should be retried on the background retry timer (A12).
+pub fn should_schedule_retry(err: &core::UploadError) -> bool {
+    matches!(
+        err,
+        core::UploadError::Network(_)
+            | core::UploadError::RateLimited
+            | core::UploadError::Io(_)
+            | core::UploadError::Http(500..=599, _)
+    )
 }
 
 pub fn retry_pause(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_millis(200 * u64::from(attempt.max(1))).min(std::time::Duration::from_secs(1))
+}
+
+/// Exponential backoff in seconds for the background upload retry timer (A12: 10s -> 30s -> 120s).
+pub fn retry_backoff_secs(failures: u32) -> u64 {
+    match failures {
+        0 | 1 => 10,
+        2 => 30,
+        _ => 120,
+    }
+}
+
+/// Tracks pending background retries after a transient upload failure (A12).
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct RetrySchedule {
+    failures: u32,
+    next_at: Option<u64>,
+}
+
+impl RetrySchedule {
+    pub fn record_failure(&mut self, now: u64) {
+        self.failures = self.failures.saturating_add(1);
+        self.next_at = Some(now.saturating_add(retry_backoff_secs(self.failures)));
+    }
+    pub fn record_success(&mut self) {
+        self.failures = 0;
+        self.next_at = None;
+    }
+    pub fn is_due(&self, now: u64) -> bool {
+        match self.next_at {
+            Some(at) => now >= at || at.saturating_sub(now) > 3600,
+            None => false,
+        }
+    }
 }
 
 /// One upload runs at a time. A trigger that arrives during it is remembered
@@ -713,5 +788,49 @@ mod tests {
         assert!(core::State::load(&state).sent.is_empty());
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_file(&state);
+    }
+
+    #[test]
+    fn a12_background_retry_schedule_backs_off_and_resets() {
+        let mut sched = RetrySchedule::default();
+        assert!(!sched.is_due(100));
+        sched.record_failure(100);
+        assert!(!sched.is_due(109));
+        assert!(sched.is_due(110), "1st retry at +10s");
+        sched.record_failure(110);
+        assert!(!sched.is_due(139));
+        assert!(sched.is_due(140), "2nd retry at +30s");
+        sched.record_failure(140);
+        assert!(!sched.is_due(259));
+        assert!(sched.is_due(260), "3rd retry at +120s");
+        sched.record_success();
+        assert!(!sched.is_due(1000));
+        assert!(should_schedule_retry(&core::UploadError::Http(502, "bad gateway".into())));
+        assert!(should_schedule_retry(&core::UploadError::Io("locked".into())));
+        assert!(!should_schedule_retry(&core::UploadError::BadToken));
+    }
+
+    #[test]
+    fn a14_loot_applied_zero_with_refused_entries_surfaces_codes_and_is_not_sent() {
+        let loot = core::Outcome {
+            ty: Some("loot".into()),
+            ok: true,
+            applied: Some(0),
+            entries: Some(vec![
+                core::EntryError { k: Some("1".into()), error: "no_priority".into() },
+                core::EntryError { k: Some("2".into()), error: "unknown_winner".into() },
+            ]),
+            ..Default::default()
+        };
+        let up = saved_from_report(core::Report {
+            found: 1,
+            sent: 1,
+            results: vec![("!BF:loot:v2:A".into(), loot)],
+            ranks: None,
+            ranks_count: None,
+        });
+        assert_eq!(up.sent, 0);
+        assert_eq!(up.status, "sent 0");
+        assert_eq!(up.lines, vec!["loot accepted 0 (2 entries refused: no_priority, unknown_winner)".to_string()]);
     }
 }

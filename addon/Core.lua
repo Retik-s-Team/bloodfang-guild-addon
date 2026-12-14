@@ -286,6 +286,36 @@ function ns.unusable(v)
   end
   return false
 end
+
+-- Client API shims (WoW Forever / Midnight C_* namespaces with Classic Era global fallbacks).
+local function pass(ok, ...) if ok then return ... end end
+function ns.getLootMethod()
+  local fn = (C_PartyInfo and C_PartyInfo.GetLootMethod) or GetLootMethod
+  if type(fn) ~= "function" then return nil end
+  local ok, method, party, raid = pcall(fn)
+  if not ok then return nil end
+  if method == "master" or (Enum and Enum.LootMethod and method == Enum.LootMethod.Masterlooter) or method == 2 then
+    return "master", party, raid
+  end
+  return method, party, raid
+end
+function ns.getLootThreshold()
+  local fn = (C_PartyInfo and C_PartyInfo.GetLootThreshold) or GetLootThreshold
+  if type(fn) ~= "function" then return nil end
+  local ok, th = pcall(fn)
+  if ok and type(th) == "number" then return th end
+  return nil
+end
+function ns.getItemInfo(...)
+  local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if type(fn) ~= "function" then return nil end
+  return pass(pcall(fn, ...))
+end
+function ns.sendChat(msg, chatType, language, target)
+  local fn = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+  if type(fn) ~= "function" then return false end
+  return (pcall(fn, msg, chatType, language, target))
+end
 ev:SetScript("OnEvent", function(_, event, ...) for _, fn in ipairs(ns.events[event]) do fn(...) end end)
 -- This WoW account's id: random, made once, kept in the account-wide SavedVariables. It doesn't use math.random, so the
 -- addon's other random values (export ids, link nonces) stay as they were.

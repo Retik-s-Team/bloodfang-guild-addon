@@ -1023,9 +1023,250 @@ def r16_link_via_guild_chars(label):
     check(link_state(b)[0] == "Pending" and chip(b, nsb) == "pending", label, "R16 old site relink: can't be told apart, waits for me", list(link_state(b)))
 
 
+def r17_loot_review_blockers(label):
+    # A1: dynamic loot threshold (C_PartyInfo.GetLootThreshold / GetLootThreshold, fallback Rare 3).
+    lua, ns = loot_runtime(label, ml=True)
+    fire = lua.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    # A5: auto-starts on first eligible loot in a raid instance without ENCOUNTER_END.
+    check(lua.eval("function(ns) return ns.loot.current() == nil end")(ns), label, "A5 starts with no session")
+    lua.execute("GetLootThreshold = function() return 3 end")
+    lua.execute("E2E_LOOT = { { item = 9999, name = 'Plain Ring', quality = 3 }, { item = 1001, name = 'Green Thing', quality = 2 } }")
+    fire("LOOT_OPENED")
+    r_cnt = lua.eval("function(ns) local s = ns.loot.current() return s ~= nil, s and #s.rows, s and s.rows[1].item, s and s.rows[1].boss, s and s.rows[1].enc end")(ns)
+    check(list(r_cnt) == [True, 1, 9999, "Trash", None], label, "A1+A5+A8 rare tracked at rare threshold, auto-starts as Trash", r_cnt)
+    # Fallback to Rare (3) when threshold can't be read.
+    lua.execute("GetLootThreshold = nil C_PartyInfo = nil")
+    check(lua.eval("function(ns) return ns.loot.qualityMin() end")(ns) == 3, label, "A1 fallback rare 3")
+    # C_PartyInfo.GetLootThreshold overrides global.
+    lua.execute("C_PartyInfo = { GetLootThreshold = function() return 4 end }")
+    check(lua.eval("function(ns) return ns.loot.qualityMin() end")(ns) == 4, label, "A1+A2 C_PartyInfo.GetLootThreshold")
+
+    # A2: C_PartyInfo.GetLootMethod (Enum.LootMethod.Masterlooter / numeric 2), C_ChatInfo.SendChatMessage, C_Item.GetItemInfo.
+    lua2, ns2 = loot_runtime(label, ml=False)
+    lua2.execute("""
+      GetLootMethod = nil SendChatMessage = nil GetItemInfo = nil
+      Enum = Enum or {} Enum.LootMethod = { Masterlooter = 2 }
+      C_PartyInfo = { GetLootMethod = function() return Enum.LootMethod.Masterlooter, 0, nil end, GetLootThreshold = function() return 3 end }
+      E2E_CHAT = {}
+      C_ChatInfo = C_ChatInfo or {}
+      C_ChatInfo.SendChatMessage = function(m, ch) E2E_CHAT[#E2E_CHAT+1] = { m = m, ch = ch } end
+      C_Item = { GetItemInfo = function(id) return "Dal'Rend's Sacred Charge", nil, 3, 63, 58, "Weapon", "One-Handed Swords", 1, "", 135327, 0, 2, 7, 1 end }
+    """)
+    a2 = lua2.eval("function(ns) ns.loot.announce(1) local n = ns.getItemInfo(12940) return ns.loot.isML(), ns.ml.isMasterLoot(), ns.ml.mlName(), #E2E_CHAT, n end")(ns2)
+    check(list(a2) == [True, True, "Testchar", 1, "Dal'Rend's Sacred Charge"], label, "A2 C_* fallbacks", a2)
+
+    # A3: >= 60s roll does not duplicate on CHAT_MSG_LOOT, and winnerless Bank/DE is not overwritten when ML loots it.
+    lua3, ns3 = loot_runtime(label, ml=True)
+    fire3 = lua3.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    fire3("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
+    lua3.execute("E2E_LOOT = { { item = 17204, name = 'Eye of Sulfuras', quality = 5 }, { item = 16922, name = 'Leggings of Transcendence', quality = 4 } }")
+    fire3("LOOT_OPENED")
+    lua3.globals().E2E_ADVANCE(75)  # past 60s default roll time
+    lua3.eval("function(ns) local k = ns.loot.current().rows[1].k ns.ml.record(k, { decision = 'ms-roll', name = 'Testwin', roll = 88 }) end")(ns3)
+    fire3("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(17204, "Eye of Sulfuras", "ff8000"))
+    # Second item marked disenchant with no enchanter set; ML loots it to DE.
+    lua3.eval("function(ns) local k = ns.loot.current().rows[2].k ns.ml.disenchant(k) end")(ns3)
+    fire3("CHAT_MSG_LOOT", "You receive loot: %s." % link(16922, "Leggings of Transcendence"))
+    a3 = lua3.eval("function(ns) local rs = ns.loot.current().rows return #rs, rs[1].winner, rs[2].decision, rs[2].winner end")(ns3)
+    check(list(a3) == [2, "Player-4395-0ABCDEF2", "disenchant", None], label, "A3 no dup after 75s & winnerless DE preserved", a3)
+
+    # A4: looting gold / item and re-opening corpse with shifted slot indices does not duplicate remaining items.
+    lua4, ns4 = loot_runtime(label, ml=True)
+    fire4 = lua4.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    fire4("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
+    lua4.execute("GetLootSourceInfo = function() return 'Creature-0-1-409-1-11502-00000001' end")
+    lua4.execute("E2E_LOOT = { { item = 17204, name = 'Eye of Sulfuras', quality = 5 }, { item = 16922, name = 'Leggings of Transcendence', quality = 4 } }")
+    fire4("LOOT_OPENED")
+    fire4("LOOT_CLOSED")
+    # Item 1 looted (or gold in slot 1 cleared), item 2 shifts to slot 1.
+    lua4.execute("E2E_LOOT = { { item = 16922, name = 'Leggings of Transcendence', quality = 4 } }")
+    fire4("LOOT_OPENED")
+    a4 = lua4.eval("function(ns) return #ns.loot.current().rows, ns.loot.slotRow(1) == ns.loot.current().rows[2].k end")(ns4)
+    check(list(a4) == [2, True], label, "A4 shifted slot reuses existing row", a4)
+
+    # A6: overlapping raids — feed.raidAt prefers matching instance and player roster membership.
+    ov_feed = golden.feed_lua(signing.feed([
+        signing.section("raids", "guild", T9, {"raids": [
+            {"group": 1, "name": "Onyxia Raid", "instance": "Onyxia's Lair", "size": 40, "mode": "open", "kind": "recurring", "oneOff": None, "nights": [],
+             "next": [{"event": "ev-ony", "start": T9 - 600, "end": T9 + 7200, "cancelled": False}], "counts": {}},
+            {"group": 2, "name": "UBRS Group A", "instance": "Upper Blackrock Spire", "size": 10, "mode": "open", "kind": "one_off", "oneOff": None, "nights": [],
+             "next": [{"event": "ev-ubrs-a", "start": T9 - 600, "end": T9 + 7200, "cancelled": False}], "counts": {}},
+            {"group": 3, "name": "UBRS Group B", "instance": "Upper Blackrock Spire", "size": 10, "mode": "open", "kind": "one_off", "oneOff": None, "nights": [],
+             "next": [{"event": "ev-ubrs-b", "start": T9 - 600, "end": T9 + 7200, "cancelled": False}], "counts": {}},
+        ]}),
+        signing.section("rosters", "guild", T9, {"rosters": [
+            {"group": 1, "members": []},
+            {"group": 2, "members": [{"guid": "Player-4395-0ABCDEF2", "name": "Testwin", "class": "WARRIOR"}]},
+            {"group": 3, "members": [{"guid": harness.GUID, "name": "Testchar", "class": "PRIEST"}]},
+        ]}),
+    ]), fetched=T9)
+    lua6, ns6 = harness.new(label, t0=T9 + 60, feed_lua=ov_feed)
+    harness.login(lua6)
+    lua6.eval("function(ns) ns.feed.verifyNow() end")(ns6)
+    harness.enter_raid(lua6, "Upper Blackrock Spire", 229)
+    a6 = lua6.eval("function(ns) local s = ns.loot.start(false) return s.group, s.event end")(ns6)
+    check(list(a6) == [3, "ev-ubrs-b"], label, "A6 picks matching instance + roster raid", a6)
+
+    # A7: non-officer ML can still send after disbanding raid (group loot / solo).
+    lua7, ns7 = loot_runtime(label, ml=True, officer=False, leader=False)
+    fire7 = lua7.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    fire7("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
+    fire7("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(17204, "Eye of Sulfuras", "ff8000"))
+    # Disband raid: no longer ML or in raid.
+    lua7.execute("E2E_LOOT_METHOD = 'group' E2E_ML_PARTY = nil E2E_RAID = nil")
+    a7 = lua7.eval("function(ns) local ok = ns.loot.canSend() local m, err = ns.loot.markReady() return ok, m, err, ns.loot.current().ml end")(ns7)
+    check(list(a7) == [True, True, None, harness.GUID], label, "A7 ML can still markReady after disband", a7)
+
+    # A8: lastBoss expires -> Trash (no enc); different corpse -> Trash; UBRS non-encounter NPCs -> named boss + enc; boss edit clears enc.
+    lua8, ns8 = loot_runtime(label, ml=True)
+    fire8 = lua8.eval("function(e, ...) E2E_FIRE(e, ...) end")
+    fire8("ENCOUNTER_END", 276, "Pyroguard Emberseer", 1, 10, 1)
+    lua8.execute("GetLootSourceInfo = function() return 'Creature-0-1-229-1-9816-00000001' end")
+    lua8.execute("E2E_LOOT = { { item = 16922, name = 'Leggings of Transcendence', quality = 4 } }")
+    fire8("LOOT_OPENED")
+    fire8("LOOT_CLOSED")
+    # Loot a different trash corpse right after Emberseer dies (before 180s expiry!).
+    lua8.execute("GetLootSourceInfo = function() return 'Creature-0-1-229-1-9818-00000099' end")
+    lua8.execute("E2E_LOOT = { { item = 18814, name = 'Choker of the Fire Lord', quality = 4 } }")
+    fire8("LOOT_OPENED")
+    fire8("LOOT_CLOSED")
+    # Loot Jed Runewatcher (creature id 10509, no ENCOUNTER_END).
+    lua8.execute("GetLootSourceInfo = function() return 'Creature-0-1-229-1-10509-00000002' end")
+    lua8.execute("E2E_LOOT = { { item = 17204, name = 'Eye of Sulfuras', quality = 5 } }")
+    fire8("LOOT_OPENED")
+    fire8("LOOT_CLOSED")
+    # Advance past 180s expiry with nil loot source -> Trash (no enc).
+    lua8.globals().E2E_ADVANCE(240)
+    lua8.execute("GetLootSourceInfo = nil")
+    fire8("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(19137, "Onslaught Girdle"))
+    # Editing boss clears enc.
+    lua8.eval("function(ns) ns.loot.edit(ns.loot.current().rows[1].k, { boss = 'Trash' }) end")(ns8)
+    a8 = lua8.eval("""function(ns)
+      local rs = ns.loot.current().rows
+      return rs[1].boss, rs[1].enc, rs[2].boss, rs[2].enc, rs[3].boss, rs[3].enc, rs[4].boss, rs[4].enc
+    end""")(ns8)
+    check(list(a8) == ["Trash", None, "Trash", None, "Jed Runewatcher", 10509, "Trash", None], label, "A8 boss/trash attribution & edit clears enc", a8)
+
+
+def r18_loot_review_remaining(label):
+    # A9: Hyjal Summit and Barrow Deeps survive syncPlace() and label properly.
+    lua, ns = loot_runtime(label, ml=True)
+    for inst in ("Hyjal Summit", "Barrow Deeps", "The Barrow Deeps"):
+        lua.execute("E2E_INSTANCE = { name = %r, typ = 'raid', mapId = 9999 }" % inst)
+        a9 = lua.eval("function(ns) local s = ns.loot.start(false) ns.loot.syncPlace() return ns.loot.isRaidName(s.instance), ns.loot.instanceLabel(s), s.recording end")(ns)
+        check(list(a9) == [True, inst, True], label, "A9 Forever raid survives syncPlace", inst, a9)
+
+    # A16: loot.member checks party1..4 and is case-insensitive; loot.give strips -Realm and ignores case.
+    lua2, ns2 = loot_runtime(label, ml=True)
+    lua2.execute("""
+      IsInRaid = function() return false end
+      UnitName = function(u) if u == 'player' then return 'Testchar' elseif u == 'party1' then return 'PartyPal-OtherRealm' end end
+      UnitGUID = function(u) if u == 'player' then return E2E_GUID elseif u == 'party1' then return 'Player-4395-00000099' end end
+      UnitClass = function(u) if u == 'party1' then return 'Paladin', 'PALADIN' end return 'Mage', 'MAGE' end
+      GetMasterLootCandidate = function(slot, i) if i == 1 then return 'PartyPal-OtherRealm' end end
+    """)
+    a16 = lua2.eval("function(ns) local g, c, n = ns.loot.member('partypal') local ok = ns.loot.give(1, 'PARTYPAL') return g, c, n, ok, #E2E_GIVEN end")(ns2)
+    check(list(a16) == ["Player-4395-00000099", "PALADIN", "PartyPal", True, 1], label, "A16 party member + cross-realm give", a16)
+
+    # A18: winnerless Bank/DE does not warn not-linked; markReady calls matchRaid when s.group was nil.
+    lua3, ns3 = loot_runtime(label, ml=True)
+    lua3.eval("function(ns) local s = ns.loot.start(true) s.group, s.event = nil, nil local r = ns.loot.addRow({ item = 16922, name = 'Leggings' }) r.decision = 'disenchant' r.method = 'DE' r.winner = nil end")(ns3)
+    a18 = lua3.eval("function(ns) local rv = ns.loot.review() local ok, err = ns.loot.markReady() return rv.notLinked, ok, err, ns.loot.current().group end")(ns3)
+    check(list(a18) == [0, True, None, 2], label, "A18 winnerless DE no not-linked & markReady matches raid", a18)
+
+    # A19: feed.load evicts cached chars: sections omitted by a newer Feed.lua (e.g. demoted officer).
+    f_off = loot_feed(officer=True)
+    lua4, ns4 = harness.new(label, t0=T9 + 60, feed_lua=f_off)
+    harness.login(lua4)
+    lua4.eval("function(ns) ns.feed.verifyNow() end")(ns4)
+    check(lua4.eval("function(ns) return ns.feed.isOfficer() end")(ns4) is True, label, "A19 starts as officer")
+    # Newer Feed.lua arrives without officer section.
+    f_no_off = golden.feed_lua(signing.feed([
+        signing.section("chars", "guild", T9 + 120, {"chars": [{"guid": harness.GUID, "name": "Testchar", "class": "PRIEST", "level": 60}]}),
+        signing.section("me", "chars:" + harness.GUID, T9 + 120, {"user": {"display": "Testchar"}, "chars": [], "signups": [], "links": []}),
+    ]), fetched=T9 + 120)
+    lua4.execute(f_no_off)
+    lua4.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns4)
+    check(lua4.eval("function(ns) return ns.feed.isOfficer() end")(ns4) is False, label, "A19 evicted stale officer section")
+
+    # C1 (S3): feed.lootNote returns guild loot note for everyone when present, else officer lootNotes for officers.
+    c1_feed = golden.feed_lua(signing.feed([
+        signing.section("loot", "guild", T9, {"loot": [
+            {"event": "ev1", "group": 2, "boss": "Ragnaros", "item": 17204, "name": "Eye", "winner": "Player-4395-0ABCDEF2", "wname": "Testwin", "method": "MS", "at": T9, "note": "Public locked note"},
+            {"event": "ev1", "group": 2, "boss": "Ragnaros", "item": 16922, "name": "Legs", "winner": "Player-4395-0ABCDEF2", "wname": "Testwin", "method": "MS", "at": T9},
+        ]}),
+    ]), fetched=T9)
+    lua5, ns5 = harness.new(label, t0=T9 + 60, feed_lua=c1_feed)
+    harness.login(lua5)
+    lua5.eval("function(ns) ns.feed.verifyNow() end")(ns5)
+    c1 = lua5.eval("function(ns) local l = ns.feed.lootHistory() return ns.feed.lootNote(l[1]), ns.feed.lootNote(l[2]) == nil end")(ns5)
+    check(list(c1) == ["Public locked note", True], label, "C1 guild loot note shown to non-officer", c1)
+
+    # X1 / C2: wishlists section relayed only to GUIDs in `viewers`; Sync.lua rejects relayed wishlists if receiver not in `viewers` or missing `viewers`.
+    WL_ALLOWED = "Player-1234-0ABCDEF3"
+    WL_DENIED = "Player-1234-0ABCDEF4"
+    wl_with_viewers = signing.section("wishlists", "guild", GOLD_T + 100, {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": GOLD_T},
+        "council": [], "items": [], "lists": [],
+        "viewers": [GOLD_GUID, WL_ALLOWED],
+    })
+    wl_no_viewers = signing.section("wishlists", "guild", GOLD_T + 100, {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": GOLD_T},
+        "council": [], "items": [], "lists": [],
+    })
+    chars_s = signing.section("chars", "guild", GOLD_T + 100, {"chars": [
+        {"guid": GOLD_GUID, "name": "Testchar", "class": "PRIEST", "level": 60},
+        {"guid": WL_ALLOWED, "name": "Testbench", "class": "MAGE", "level": 60},
+        {"guid": WL_DENIED, "name": "Testpug", "class": "ROGUE", "level": 60},
+    ]})
+    relay_feed = golden.feed_lua(signing.feed([chars_s, wl_with_viewers]), fetched=GOLD_T + 100)
+    ra, nsra = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 120, feed_lua=relay_feed)
+    harness.login(ra)
+    ra.eval("function(ns) ns.feed.verifyNow() end")(nsra)
+    # Denied requester asks relay -> gets chars, NOT wishlists.
+    rb_deny, nsrb_deny = harness.new(label, guid=WL_DENIED, t0=GOLD_T + 120)
+    rb_deny.execute("E2E_NAME = 'Testpug'")
+    harness.login(rb_deny)
+    ra.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testpug-Example")
+    for _ in range(40):
+        for x in (ra, rb_deny):
+            x.globals().E2E_ADVANCE(0.5)
+        wire(ra, rb_deny, "Testpug", "Testchar-Example")
+    rb_deny.eval("function(ns) ns.feed.verifyNow() end")(nsrb_deny)
+    check(rb_deny.eval("function(ns) return ns.feed.get('chars') ~= nil, ns.feed.get('wishlists') == nil end")(nsrb_deny) == (True, True),
+          label, "C2 relay skips wishlists for non-viewer")
+    # Even if a relay tries to force-send wishlists to a non-viewer, Sync.lua rejects it ("scope").
+    rej = rb_deny.eval("function(ns, s) return ns.feed.offer(s, 'relay:Testchar') end")(nsrb_deny, rb_deny.table_from(wl_with_viewers))
+    check(rej == "scope", label, "C2 Sync.lua rejects relayed wishlists for non-viewer", rej)
+    # Old site (no viewers field) -> Sync.lua treats viewers as empty (no relay).
+    rb_ok, nsrb_ok = harness.new(label, guid=WL_ALLOWED, t0=GOLD_T + 120)
+    rb_ok.execute("E2E_NAME = 'Testbench'")
+    harness.login(rb_ok)
+    rej_old = rb_ok.eval("function(ns, s) return ns.feed.offer(s, 'relay:Testchar') end")(nsrb_ok, rb_ok.table_from(wl_no_viewers))
+    check(rej_old == "scope", label, "C2 missing viewers field rejected on relay", rej_old)
+    # Allowed requester asks relay -> receives wishlists and Sync.lua accepts it.
+    ra.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testbench-Example")
+    for _ in range(40):
+        for x in (ra, rb_ok):
+            x.globals().E2E_ADVANCE(0.5)
+        wire(ra, rb_ok, "Testbench", "Testchar-Example")
+    rb_ok.eval("function(ns) ns.feed.verifyNow() end")(nsrb_ok)
+    check(rb_ok.eval("function(ns) return ns.feed.get('wishlists') ~= nil end")(nsrb_ok) is True, label, "C2 allowed viewer receives relayed wishlists")
+
+    # X4 / C4: wname strips -Realm and NFC-normalizes before signing.
+    lua6, ns6 = loot_runtime(label, ml=True)
+    lua6.eval("function(ns) local s = ns.loot.start(true) local r = ns.loot.addRow({ item = 16922, name = 'Legs', winner = 'Player-4395-0ABCDEF2', wname = 'E\\204\\129lise-Fairbanks' }) end")(ns6)
+    p6 = lua6.eval("function(ns) return ns.loot.payload(ns.loot.current()).items[1].wname end")(ns6)
+    check(p6 == "Élise", label, "C4 wname strips -Realm and NFC-normalizes", repr(p6))
+
+    # X5 / C5: Outbox.lua has sentences for canonical site signup refusal codes including role and dpsType.
+    c5 = lua6.eval("function(ns) return ns.outbox.reasonText({ reason = 'role' }), ns.outbox.reasonText({ reason = 'dpsType' }) end")(ns6)
+    check(c5[0] and "Tank" in c5[0] and c5[1] and "Melee" in c5[1], label, "C5 Outbox role & dpsType reasons", c5)
+
+
 TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
          r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role,
-         r14_relay_bulk_lib, r15_secret_chat, r16_link_via_guild_chars]
+         r14_relay_bulk_lib, r15_secret_chat, r16_link_via_guild_chars, r17_loot_review_blockers, r18_loot_review_remaining]
 
 
 def main():

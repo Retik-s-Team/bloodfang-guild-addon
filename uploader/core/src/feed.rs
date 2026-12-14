@@ -17,6 +17,8 @@ use crate::update::{addons_dir, Retry};
 /// The uploader fetches the feed after each upload pass that sent something and otherwise at most
 /// every 15 minutes (the site allows 60 calls an hour per token).
 pub const FEED_EVERY_SECS: u64 = 900;
+/// Short retry backoff after a transient feed failure (network, 5xx, file lock, missing addon folder, A15).
+pub const FEED_RETRY_SECS: u64 = 60;
 /// File name inside the addon folder. The addon's `.toc` lists it; the addon update never replaces it.
 pub const FEED_FILE: &str = "Feed.lua";
 
@@ -117,7 +119,10 @@ pub fn parse_feed(body: &str, previous: Option<&Feed>) -> Result<Parsed, String>
         let scope = text(item, "scope").unwrap_or_default();
         let rev = text(item, "rev").unwrap_or_default();
         if item.get("same").and_then(Value::as_bool) == Some(true) {
-            let kept = previous.and_then(|p| p.sections.iter().find(|s| s.name == name && s.scope == scope && s.rev == rev));
+            // Require the kept feed's signing key id to match the response `kid` (A15: safe across key rotations).
+            let kept = previous
+                .filter(|p| p.kid == kid)
+                .and_then(|p| p.sections.iter().find(|s| s.name == name && s.scope == scope && s.rev == rev));
             match kept {
                 Some(s) if check_section(s).is_ok() => {
                     sections.push(s.clone());
@@ -219,6 +224,8 @@ pub fn feed_due(last_fetch: Option<u64>, now: u64, sent_something: bool) -> bool
 pub struct FeedStore {
     /// Unix seconds of the last fetch attempt.
     pub last_fetch: Option<u64>,
+    /// Short retry time after a transient failure (Retry / WriteFailed / NoAddonFolder, A15).
+    pub retry_after: Option<u64>,
     /// After a 429: no fetch before this time, even after an upload pass.
     pub wait_until: Option<u64>,
     /// The site answered `not_configured` last time (logged once).
@@ -243,10 +250,19 @@ impl FeedStore {
         fs::write(&tmp, serde_json::to_vec(self).map_err(std::io::Error::other)?)?;
         fs::rename(tmp, p)
     }
-    /// `feed_due`, but never inside the wait after a 429.
+    /// `feed_due`, respecting the 429 hold-off and short transient retry backoff (`retry_after`).
     pub fn due(&self, now: u64, sent_something: bool) -> bool {
         if let Some(until) = self.wait_until {
             if now < until && until - now <= FEED_EVERY_SECS { return false }
+        }
+        if sent_something {
+            return true;
+        }
+        if let Some(at) = self.retry_after {
+            if now < at && at - now <= FEED_EVERY_SECS {
+                return false;
+            }
+            return true;
         }
         feed_due(self.last_fetch, now, sent_something)
     }
@@ -392,7 +408,17 @@ pub fn sync_feed(site: &str, token: &str, store: &Path, game_dir: &Path, addon: 
     }
     kept.last_fetch = Some(now);
     let mut log_it = true;
-    let result = match fetch_feed(site, token, kept.feed.as_ref()) {
+    let first_outcome = fetch_feed(site, token, kept.feed.as_ref());
+    // If a key rotation made `same: true` drop sections, refetch once without `have=` so the new key's sections arrive (A15).
+    let outcome = match first_outcome {
+        FeedOutcome::Fetched(ref p)
+            if kept.feed.as_ref().is_some_and(|prev| prev.kid != p.feed.kid) && !p.dropped.is_empty() =>
+        {
+            fetch_feed(site, token, None)
+        }
+        other => other,
+    };
+    let result = match outcome {
         FeedOutcome::Fetched(p) => {
             kept.not_configured = false;
             kept.wait_until = None;
@@ -400,23 +426,43 @@ pub fn sync_feed(site: &str, token: &str, store: &Path, game_dir: &Path, addon: 
             let text = feed_lua(&p.feed, now, addon);
             kept.feed = Some(p.feed);
             match write_feed_lua(game_dir, addon, &text) {
-                Ok(true) => FeedResult::Written { sections, same: p.same, dropped: p.dropped },
-                Ok(false) => FeedResult::NoAddonFolder { sections },
-                Err(e) => FeedResult::WriteFailed(e.to_string()),
+                Ok(true) => {
+                    kept.retry_after = None;
+                    FeedResult::Written { sections, same: p.same, dropped: p.dropped }
+                }
+                Ok(false) => {
+                    kept.retry_after = Some(now.saturating_add(FEED_RETRY_SECS));
+                    FeedResult::NoAddonFolder { sections }
+                }
+                Err(e) => {
+                    kept.retry_after = Some(now.saturating_add(FEED_RETRY_SECS));
+                    FeedResult::WriteFailed(e.to_string())
+                }
             }
         }
         FeedOutcome::RateLimited => {
+            kept.retry_after = None;
             kept.wait_until = Some(now.saturating_add(FEED_EVERY_SECS));
             FeedResult::RateLimited
         }
         FeedOutcome::NotConfigured => {
+            kept.retry_after = None;
             log_it = !kept.not_configured;
             kept.not_configured = true;
             FeedResult::NotConfigured
         }
-        FeedOutcome::BadToken => FeedResult::BadToken,
-        FeedOutcome::Invalid(e) => FeedResult::Invalid(e),
-        FeedOutcome::Retry(e) => FeedResult::Retry(e),
+        FeedOutcome::BadToken => {
+            kept.retry_after = None;
+            FeedResult::BadToken
+        }
+        FeedOutcome::Invalid(e) => {
+            kept.retry_after = None;
+            FeedResult::Invalid(e)
+        }
+        FeedOutcome::Retry(e) => {
+            kept.retry_after = Some(now.saturating_add(FEED_RETRY_SECS));
+            FeedResult::Retry(e)
+        }
     };
     if let Err(e) = kept.save(store) {
         crate::log::warn("feed", &format!("couldn't save the feed state: {e}"));
@@ -595,7 +641,7 @@ mod tests {
         let a = section("raids", r#"{"raids":[]}"#);
         let mut broken = section("chars", r#"{"chars":[]}"#);
         broken.body = r#"{"chars":[1]}"#.into();
-        let s = FeedStore { last_fetch: Some(7), wait_until: None, not_configured: true, feed: Some(Feed { feed: 1, t: 2, kid: hex('b', 16), sections: vec![a.clone(), broken] }) };
+        let s = FeedStore { last_fetch: Some(7), retry_after: None, wait_until: None, not_configured: true, feed: Some(Feed { feed: 1, t: 2, kid: hex('b', 16), sections: vec![a.clone(), broken] }) };
         s.save(&p).unwrap();
         let back = FeedStore::load(&p);
         assert_eq!(back.last_fetch, Some(7));
@@ -737,5 +783,24 @@ mod tests {
         assert_eq!(r, FeedResult::NoAddonFolder { sections: 1 });
         assert!(!addons_dir(game.path()).exists(), "nothing was created in the game folder");
         assert_eq!(FeedStore::load(&store).feed.unwrap().sections, vec![a]);
+    }
+
+    #[test]
+    fn a15_transient_retry_uses_short_backoff_and_same_checks_kid() {
+        let game = tempfile::tempdir().unwrap();
+        let store = game.path().join("s.feed.json");
+        let r = sync_feed("http://127.0.0.1:9", "upl_x", &store, game.path(), "Example", 100, false);
+        assert!(matches!(r, FeedResult::Retry(_)));
+        let kept = FeedStore::load(&store);
+        assert_eq!(kept.last_fetch, Some(100));
+        assert!(!kept.due(100 + FEED_RETRY_SECS - 1, false));
+        assert!(kept.due(100 + FEED_RETRY_SECS, false), "retries after 60s, not 15 min");
+
+        // Key rotation: `same: true` must not reuse a section signed under a different `kid`.
+        let a = section("raids", r#"{"raids":[1]}"#);
+        let old_kid = Feed { feed: 1, t: 1, kid: "0000000000000000".into(), sections: vec![a.clone()] };
+        let body = wire(&[same(&a)]); // wire() uses kid 56475aa75463474c
+        let p = parse_feed(&body, Some(&old_kid)).unwrap();
+        assert!(p.feed.sections.is_empty() && p.dropped == vec!["raids".to_string()]);
     }
 }

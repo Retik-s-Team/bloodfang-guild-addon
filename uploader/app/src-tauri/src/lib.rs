@@ -56,6 +56,9 @@ struct AppState {
     prefs: Mutex<config::Prefs>,
     origin: Mutex<config::PrefsOrigin>,
     watching: Mutex<bool>,
+    watch_stop: Mutex<Option<Arc<AtomicBool>>>,
+    retry_sched: Mutex<upload_gate::RetrySchedule>,
+    retry_started: AtomicBool,
     connect_cancel: Mutex<Option<Arc<AtomicBool>>>,
     autostart_lock: Mutex<()>,
     upload_seq: upload_gate::UploadSeq,
@@ -271,7 +274,7 @@ struct SetupInput {
     start_at_login: bool,
 }
 
-fn remember_folder(state: &AppState, folder: &str, only_if_empty: bool, start_at_login: Option<bool>) -> Result<(), String> {
+fn remember_folder(state: &AppState, folder: &str, only_if_empty: bool, start_at_login: Option<bool>) -> Result<bool, String> {
     writable(state)?;
     let path = PathBuf::from(folder.trim());
     if !core::folder_acceptable(&path) {
@@ -279,9 +282,11 @@ fn remember_folder(state: &AppState, folder: &str, only_if_empty: bool, start_at
     }
     let mut prefs = state.prefs.lock().map_err(|e| e.to_string())?;
     if only_if_empty && !prefs.game_folder.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    prefs.game_folder = path.display().to_string();
+    let next_folder = path.display().to_string();
+    let changed = prefs.game_folder != next_folder;
+    prefs.game_folder = next_folder;
     core::log::info("folder", &format!("game folder saved: {}", prefs.game_folder));
     prefs.setup_done = true;
     if prefs.addon_name.is_empty() {
@@ -293,20 +298,38 @@ fn remember_folder(state: &AppState, folder: &str, only_if_empty: bool, start_at
     if let Some(enabled) = start_at_login {
         prefs.start_at_login = enabled;
     }
-    config::save_prefs(&prefs)
+    if changed {
+        // Reset kept feed revisions when switching game folders so Feed.lua in the new folder receives full sections (A15).
+        let _ = std::fs::remove_file(core::feed::store_path(&config::state_path(&prefs)));
+    }
+    config::save_prefs(&prefs)?;
+    Ok(changed)
 }
 
 #[tauri::command]
 async fn accept_detected_folder(app: AppHandle, state: State<'_, AppState>, folder: String) -> Result<(), String> {
-    remember_folder(&*state, &folder, true, None)?;
-    schedule_autostart(app);
+    let changed = remember_folder(&*state, &folder, true, None)?;
+    schedule_autostart(app.clone());
+    if changed {
+        let was_watching = state.watching.lock().map(|g| *g).unwrap_or(false);
+        if was_watching {
+            restart_watch(&app, &*state).await?;
+        }
+    }
     Ok(())
 }
 
 #[tauri::command]
 async fn save_setup(app: AppHandle, state: State<'_, AppState>, input: SetupInput) -> Result<(), String> {
-    remember_folder(&*state, &input.game_folder, false, Some(input.start_at_login))?;
-    schedule_autostart(app);
+    let changed = remember_folder(&*state, &input.game_folder, false, Some(input.start_at_login))?;
+    schedule_autostart(app.clone());
+    if changed {
+        let was_watching = state.watching.lock().map(|g| *g).unwrap_or(false);
+        if was_watching {
+            restart_watch(&app, &*state).await?;
+        }
+        spawn_feed(&app, true);
+    }
     Ok(())
 }
 
@@ -460,6 +483,13 @@ fn upload_once(app: &AppHandle) -> Result<(), String> {
         }
     };
     note_upload_result(&prefs, &result);
+    if let Ok(mut sched) = state.retry_sched.lock() {
+        match &result {
+            Ok(_) => sched.record_success(),
+            Err(err) if upload_gate::should_schedule_retry(err) => sched.record_failure(feed_gate::unix_now()),
+            Err(_) => sched.record_success(),
+        }
+    }
     if let Some(sent_something) = feed_gate::after_upload(&result) {
         spawn_feed(app, sent_something);
     }
@@ -644,10 +674,23 @@ async fn skip_addon_version(state: State<'_, AppState>, version: String) -> Resu
 #[tauri::command]
 async fn start_watch(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     {
-        let mut flag = state.watching.lock().map_err(|e| e.to_string())?;
+        let flag = state.watching.lock().map_err(|e| e.to_string())?;
         if *flag {
             return Ok(());
         }
+    }
+    restart_watch(&app, &*state).await
+}
+
+async fn restart_watch(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    // Stop any previous folder watcher cleanly before binding the new game folder (A12).
+    if let Ok(mut slot) = state.watch_stop.lock() {
+        if let Some(prev) = slot.take() {
+            prev.store(true, Ordering::SeqCst);
+        }
+    }
+    {
+        let mut flag = state.watching.lock().map_err(|e| e.to_string())?;
         *flag = true;
     }
     let prefs = state.prefs.lock().map_err(|e| e.to_string())?.clone();
@@ -667,14 +710,31 @@ async fn start_watch(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         }
     };
     let game = PathBuf::from(&prefs.game_folder);
-    let watch_paths = if files.is_empty() { saved_variable_dirs(&game) } else { files.clone() };
+    // Watch WTF/Account (for new WoW accounts), every account's SavedVariables dir, and existing files (A12).
+    let mut watch_paths = saved_variable_dirs(&game);
+    let accounts_dir = game.join("WTF").join("Account");
+    if accounts_dir.is_dir() {
+        watch_paths.push(accounts_dir);
+    }
+    for f in &files {
+        if !watch_paths.contains(f) {
+            watch_paths.push(f.clone());
+        }
+    }
     spawn_addon_auto(app.clone());
     spawn_feed_timer(app.clone());
+    spawn_upload_retry(app.clone());
     if watch_paths.is_empty() {
         let mut flag = state.watching.lock().map_err(|e| e.to_string())?;
         *flag = false;
         return Ok(());
     }
+    let watch_stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = state.watch_stop.lock() {
+        *slot = Some(Arc::clone(&watch_stop));
+    }
+    let app_stop = Arc::clone(&state.addon_stop);
+    let app_handle = app.clone();
     let backlog = !files.is_empty();
     std::thread::spawn(move || {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -690,13 +750,20 @@ async fn start_watch(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
             }
         }
         if backlog {
-            let _ = perform_upload(&app);
+            let _ = perform_upload(&app_handle);
         }
-        for res in rx {
-            if let Ok(events) = res {
-                if upload_gate::debounced_change_should_upload(events.iter().map(|event| event.kind)) {
-                    let _ = perform_upload(&app);
+        loop {
+            if watch_stop.load(Ordering::SeqCst) || app_stop.load(Ordering::SeqCst) {
+                break;
+            }
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(Ok(events)) => {
+                    if upload_gate::debounced_change_should_upload(events.iter().map(|event| event.kind)) {
+                        let _ = perform_upload(&app_handle);
+                    }
                 }
+                Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
     });
@@ -761,6 +828,30 @@ fn spawn_addon_auto(app: AppHandle) {
                     sched.finish(now, outcome);
                 }
             }
+        }
+    });
+}
+
+/// Background retry timer for transient upload failures (10s -> 30s -> 120s backoff, A12).
+fn spawn_upload_retry(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if state.retry_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let stop = Arc::clone(&state.addon_stop);
+    std::thread::spawn(move || loop {
+        sleep_cancellable(Duration::from_secs(5), &stop);
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let due = app
+            .state::<AppState>()
+            .retry_sched
+            .lock()
+            .map(|s| s.is_due(feed_gate::unix_now()))
+            .unwrap_or(false);
+        if due {
+            let _ = perform_upload(&app);
         }
     });
 }
@@ -1217,6 +1308,9 @@ pub fn run() {
             prefs: Mutex::new(loaded.prefs),
             origin: Mutex::new(loaded.origin),
             watching: Mutex::new(false),
+            watch_stop: Mutex::new(None),
+            retry_sched: Mutex::new(upload_gate::RetrySchedule::default()),
+            retry_started: AtomicBool::new(false),
             connect_cancel: Mutex::new(None),
             autostart_lock: Mutex::new(()),
             upload_seq: upload_gate::UploadSeq::default(),

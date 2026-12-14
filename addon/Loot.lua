@@ -6,36 +6,72 @@ local _, ns = ...
 local loot = {}
 ns.loot = loot
 
-local QUALITY_MIN = 4      -- epic and better
+local DEFAULT_QUALITY_MIN = 3 -- rare fallback when loot threshold can't be read (owner decision Dec 14 2026)
 local MAX_ITEMS = 200      -- SPEC 3.6.1
 local SESSION_GAP = 12 * 3600
 local ROLL_WINDOW = 120
-local LOOT_VERSION = 2     -- `loot` v2 (SPEC 3.8); the site must accept it before a release produces it
+local BOSS_WINDOW = 180    -- seconds a recent ENCOUNTER_END applies when loot source can't be told
+local LOOT_VERSION = 2     -- `loot` v2 (SPEC 3.8)
 loot.VERSION = LOOT_VERSION
 loot.onChange, loot.onToast = {}, {}
 local lootOpen, inEncounter, lastBoss = false, false, nil
 local slotRow, givenSlot, recentRolls = {}, {}, {}
 
+-- Known UBRS bosses by creature ID (including non-ENCOUNTER_END bosses: Jed, Goraluk, Valthalak).
+local BOSS_NPC = {
+  [9816]  = { name = "Pyroguard Emberseer", enc = 276 },
+  [10264] = { name = "Solakar Flamewreath", enc = 277 },
+  [10899] = { name = "Goraluk Anvilcrack", enc = 10899 },
+  [10429] = { name = "Warchief Rend Blackhand", enc = 278 },
+  [10339] = { name = "Warchief Rend Blackhand", enc = 278 },
+  [10430] = { name = "The Beast", enc = 279 },
+  [10363] = { name = "General Drakkisath", enc = 280 },
+  [10509] = { name = "Jed Runewatcher", enc = 10509 },
+  [16042] = { name = "Lord Valthalak", enc = 16042 },
+}
+
 local function db() return ns.db() end
 local function now() return GetServerTime() end
 local function changed() for _, fn in ipairs(loot.onChange) do pcall(fn) end end
 loot.changed = changed
-local function call(fn, ...) if type(fn) ~= "function" then return nil end local r = { pcall(fn, ...) } if r[1] then return unpack(r, 2) end end
+local function pass(ok, ...) if ok then return ... end end
+local function call(fn, ...) if type(fn) ~= "function" then return nil end return pass(pcall(fn, ...)) end
 local function store() local d = db() d.loot = d.loot or { sessions = {} } d.loot.sessions = d.loot.sessions or {} return d.loot end
+
+-- Minimum item quality to track: the group's loot threshold as reported by the client, else Rare (3).
+function loot.qualityMin()
+  local th = ns.getLootThreshold and ns.getLootThreshold()
+  if type(th) == "number" and th >= 0 and th <= 5 then return th end
+  return DEFAULT_QUALITY_MIN
+end
 
 -- ---------- who is who ----------
 function loot.isML()
-  local method, party, raid = call(GetLootMethod)
+  local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return false end
   if party == 0 then return true end
   return raid ~= nil and call(UnitIsUnit, "raid" .. raid, "player") == true
 end
 function loot.isLeader() return call(UnitIsGroupLeader, "player") == true end
+-- Record the player's ML / raid leader status on the session while in the raid, so sending still works after disbanding.
+function loot.captureRole(s)
+  if not s then return end
+  local g = call(UnitGUID, "player")
+  if not g then return end
+  if loot.isML() then s.ml = g end
+  if loot.isLeader() then s.leader = g end
+end
 -- Q7/Q8: the master looter, the raid leader or an officer (an `officer` feed section) sends and edits.
-function loot.canSend()
+function loot.canSend(s)
   if loot.isML() then return true, "ml" end
   if loot.isLeader() then return true, "leader" end
   if ns.feed.isOfficer() then return true, "officer" end
+  s = s or loot.current() or loot.sessions()[1]
+  local g = call(UnitGUID, "player")
+  if s and g then
+    if s.ml == g then return true, "ml" end
+    if s.leader == g then return true, "leader" end
+  end
   return false
 end
 -- Q9: the loot toast is on for senders and off for everyone else unless Settings says otherwise.
@@ -45,22 +81,71 @@ function loot.toastEnabled()
   return (loot.canSend())
 end
 
--- A raider's GUID and class by name: the raid roster first, then the feed's linked characters.
+-- Strip "-Realm" and NFC-normalize common Latin combining accents in winner names (contract/SPEC.md C4 / X4).
+local NFC_MAP = {
+  -- Combining grave (U+0300 = CC 80)
+  ["A\204\128"] = "\195\128", ["E\204\128"] = "\195\136", ["I\204\128"] = "\195\140", ["O\204\128"] = "\195\146", ["U\204\128"] = "\195\153",
+  ["a\204\128"] = "\195\160", ["e\204\128"] = "\195\168", ["i\204\128"] = "\195\172", ["o\204\128"] = "\195\178", ["u\204\128"] = "\195\185",
+  -- Combining acute (U+0301 = CC 81)
+  ["A\204\129"] = "\195\129", ["E\204\129"] = "\195\137", ["I\204\129"] = "\195\141", ["O\204\129"] = "\195\147", ["U\204\129"] = "\195\154", ["Y\204\129"] = "\195\157",
+  ["a\204\129"] = "\195\161", ["e\204\129"] = "\195\169", ["i\204\129"] = "\195\173", ["o\204\129"] = "\195\179", ["u\204\129"] = "\195\186", ["y\204\129"] = "\195\189",
+  -- Combining circumflex (U+0302 = CC 82)
+  ["A\204\130"] = "\195\130", ["E\204\130"] = "\195\138", ["I\204\130"] = "\195\142", ["O\204\130"] = "\195\148", ["U\204\130"] = "\195\155",
+  ["a\204\130"] = "\195\162", ["e\204\130"] = "\195\170", ["i\204\130"] = "\195\174", ["o\204\130"] = "\195\180", ["u\204\130"] = "\195\187",
+  -- Combining tilde (U+0303 = CC 83)
+  ["A\204\131"] = "\195\131", ["N\204\131"] = "\195\145", ["O\204\131"] = "\195\149",
+  ["a\204\131"] = "\195\163", ["n\204\131"] = "\195\177", ["o\204\131"] = "\195\181",
+  -- Combining diaeresis (U+0308 = CC 88)
+  ["A\204\136"] = "\195\132", ["E\204\136"] = "\195\139", ["I\204\136"] = "\195\143", ["O\204\136"] = "\195\150", ["U\204\136"] = "\195\156",
+  ["a\204\136"] = "\195\164", ["e\204\136"] = "\195\171", ["i\204\136"] = "\195\175", ["o\204\136"] = "\195\182", ["u\204\136"] = "\195\188", ["y\204\136"] = "\195\191",
+  -- Combining ring above (U+030A = CC 8A)
+  ["A\204\138"] = "\195\133", ["a\204\138"] = "\195\165",
+  -- Combining cedilla (U+0327 = CC A7)
+  ["C\204\167"] = "\195\135", ["c\204\167"] = "\195\167",
+}
+local function cleanWinnerName(name)
+  if type(name) ~= "string" then return nil end
+  local s = name:gsub("^%s+", ""):gsub("%s+$", "")
+  s = s:match("^([^%-]+)") or s
+  s = s:gsub("([A-Za-z]\204[\128-\191])", function(pair) return NFC_MAP[pair] or pair end)
+  return s ~= "" and s or nil
+end
+loot.cleanWinnerName = cleanWinnerName
+
+-- A raider's GUID and class by name: the group roster (raid or party) first, then the feed's linked characters.
 function loot.member(name)
   if type(name) ~= "string" or name == "" then return nil end
-  local short = name:match("^([^%-]+)") or name
-  if short == call(UnitName, "player") then local _, c = call(UnitClass, "player") return UnitGUID("player"), c, short end
-  for i = 1, 40 do
-    local n = call(UnitName, "raid" .. i)
-    if n == nil and i > (call(GetNumGroupMembers) or 0) then break end
-    if n == short then local _, c = call(UnitClass, "raid" .. i) return call(UnitGUID, "raid" .. i), c, short end
+  local short = cleanWinnerName(name) or name:match("^([^%-]+)") or name
+  local low = short:lower()
+  local me = call(UnitName, "player")
+  if me and (me:match("^([^%-]+)") or me):lower() == low then
+    local _, c = call(UnitClass, "player")
+    return call(UnitGUID, "player"), c, me:match("^([^%-]+)") or me
+  end
+  if call(IsInRaid) then
+    for i = 1, 40 do
+      local n = call(UnitName, "raid" .. i)
+      if n == nil and i > (call(GetNumGroupMembers) or 0) then break end
+      if type(n) == "string" then
+        local ns0 = n:match("^([^%-]+)") or n
+        if ns0:lower() == low then local _, c = call(UnitClass, "raid" .. i) return call(UnitGUID, "raid" .. i), c, ns0 end
+      end
+    end
+  else
+    for i = 1, 4 do
+      local n = call(UnitName, "party" .. i)
+      if type(n) == "string" then
+        local ns0 = n:match("^([^%-]+)") or n
+        if ns0:lower() == low then local _, c = call(UnitClass, "party" .. i) return call(UnitGUID, "party" .. i), c, ns0 end
+      end
+    end
   end
   local c = ns.feed.charByName(short)
   if c then return c.guid, c.class, c.name end
   return nil, nil, short
 end
 
--- Classic 40/20/10-man raid instances. Used when GetInstanceInfo's type is missing, and to refuse continent
+-- Classic Era & Classic Forever raid instances. Used when GetInstanceInfo's type is missing, and to refuse continent
 -- and zone names (GetInstanceInfo's first value is the current map even in the open world: "Kalimdor",
 -- "Eastern Kingdoms"). A session is never labelled with those.
 local RAID_MAP = {
@@ -68,17 +153,39 @@ local RAID_MAP = {
   [509] = "Ruins of Ahn'Qiraj", [531] = "Temple of Ahn'Qiraj", [533] = "Naxxramas",
   [229] = "Upper Blackrock Spire",
 }
-local RAID_NAME = {}
+local RAID_NAME = {
+  -- Classic Forever raids (matched by instance name; no stable client map id is hard-coded here).
+  ["Hyjal Summit"] = true,
+  ["Barrow Deeps"] = true,
+  ["The Barrow Deeps"] = true,
+}
 for id, n in pairs(RAID_MAP) do RAID_NAME[n] = id end
 
-function loot.isRaidName(name) return type(name) == "string" and RAID_NAME[name] ~= nil end
+local function normInst(name)
+  if type(name) ~= "string" then return nil end
+  return name:gsub("\226\128\153", "'")
+end
+local function knownRaidName(name)
+  local n = normInst(name)
+  if not n or n == "" then return false end
+  if RAID_NAME[n] ~= nil then return true end
+  if ns.feed and ns.feed.raids then
+    local low = n:lower()
+    for _, r in ipairs(ns.feed.raids()) do
+      if type(r.instance) == "string" and normInst(r.instance):lower() == low then return true end
+    end
+  end
+  return false
+end
+
+function loot.isRaidName(name) return knownRaidName(name) end
 
 -- The raid instance the player is standing in, or nil in the open world. Never returns a continent or zone.
--- typ "raid" from GetInstanceInfo / IsInInstance, or a known raid map id.
+-- typ "raid" from GetInstanceInfo / IsInInstance, a known raid map id, or a known raid instance name.
 function loot.instanceInfo()
   local name, typ, _, _, _, _, _, mapId = call(GetInstanceInfo)
   local inInst, instType = call(IsInInstance)
-  if typ == "raid" or instType == "raid" or (mapId and RAID_MAP[mapId]) then
+  if typ == "raid" or instType == "raid" or (mapId and RAID_MAP[mapId]) or knownRaidName(name) then
     return name or RAID_MAP[mapId], mapId
   end
   return nil
@@ -87,9 +194,9 @@ function loot.inRaidInstance() return loot.instanceInfo() ~= nil end
 
 -- A name safe to show on the Home card and the Loot page: the raid instance, never a continent or zone.
 function loot.instanceLabel(s)
-  if type(s) == "string" then return RAID_NAME[s] and s or nil end
+  if type(s) == "string" then return knownRaidName(s) and s or nil end
   if type(s) ~= "table" then return nil end
-  if s.instance and RAID_NAME[s.instance] then return s.instance end
+  if s.instance and knownRaidName(s.instance) then return s.instance end
   if s.mapId and RAID_MAP[s.mapId] then return RAID_MAP[s.mapId] end
   return nil
 end
@@ -141,15 +248,17 @@ function loot.start(manual)
   if have then
     have.recording = true
     have.instance, have.mapId = name, mapId or have.mapId
+    loot.captureRole(have)
     store().current = have.id
     changed()
     return have
   end
   local t = now()
-  local raid, event = ns.feed.raidAt(t)
+  local raid, event = ns.feed.raidAt(t, name, call(UnitGUID, "player"))
   local s = { id = ns.randomHex(8), group = raid and raid.group, event = event, raid = raid and raid.name or name,
     instance = name, mapId = mapId, startedAt = t, recording = true, manual = manual and true or false, rows = {}, bosses = 0,
     recorder = UnitGUID("player"), account = db().account }
+  loot.captureRole(s)
   local L = store()
   L.sessions[s.id] = s
   L.current = s.id
@@ -161,7 +270,7 @@ end
 function loot.matchRaid(s)
   if not s then return false end
   if s.group then return true end
-  local raid, event = ns.feed.raidAt(s.startedAt or now())
+  local raid, event = ns.feed.raidAt(s.startedAt or now(), loot.instanceLabel(s) or s.instance, s.recorder or call(UnitGUID, "player"))
   if raid then
     s.group, s.event = raid.group, event
     s.instance = s.instance or raid.instance
@@ -186,7 +295,7 @@ end
 function loot.syncPlace()
   local L = store()
   for id, s in pairs(L.sessions) do
-    local ok = (s.mapId and RAID_MAP[s.mapId]) or (s.instance and RAID_NAME[s.instance])
+    local ok = (s.mapId and RAID_MAP[s.mapId]) or knownRaidName(s.instance)
     if not ok then
       s.recording = false
       s.instance, s.mapId = nil, nil -- never show a continent or zone
@@ -234,13 +343,70 @@ local function methodFromRolls(r)
   end
 end
 
+local function freshBoss()
+  if lastBoss and now() - (lastBoss.at or 0) <= BOSS_WINDOW then return lastBoss end
+end
+local function npcIdFromGuid(g)
+  if type(g) ~= "string" then return nil end
+  local id = g:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-") or g:match("^Vehicle%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+  return tonumber(id)
+end
+local function unitNameForGuid(g)
+  if type(g) ~= "string" then return nil end
+  for _, u in ipairs({ "target", "mouseover" }) do
+    if call(UnitGUID, u) == g then
+      local n = call(UnitName, u)
+      if type(n) == "string" and n ~= "" then return n end
+    end
+  end
+end
+-- Attribute a drop to a boss only when the loot source is that boss's corpse or a known boss NPC,
+-- or the boss died moments ago and the source can't be told; otherwise record "Trash" with no enc.
+local function bossForSource(src)
+  local npcId = npcIdFromGuid(src)
+  if npcId and BOSS_NPC[npcId] then
+    local b = BOSS_NPC[npcId]
+    if lastBoss and lastBoss.enc == b.enc then lastBoss.src = src end
+    return b.name, b.enc
+  end
+  local lb = freshBoss()
+  if src then
+    if lastBoss and lastBoss.src and lastBoss.src == src then
+      return lastBoss.name, lastBoss.enc
+    end
+    local uname = unitNameForGuid(src)
+    if uname then
+      if lb and lb.name and uname:lower() == lb.name:lower() then
+        lb.src = src
+        return lb.name, lb.enc
+      end
+      return "Trash", nil
+    end
+    if lastBoss and lastBoss.src and lastBoss.src ~= src then
+      return "Trash", nil
+    end
+    if lb then
+      lb.src = src
+      return lb.name, lb.enc
+    end
+    return "Trash", nil
+  end
+  if lb then return lb.name, lb.enc end
+  return "Trash", nil
+end
+
 function loot.addRow(f)
   -- Attach to tonight's list if there is one; never start a session in the open world.
   local s = session() or loot.current() or loot.start(true)
   if not s then return nil end
   local t = now()
-  local r = { k = ns.randomHex(8), boss = f.boss or (lastBoss and lastBoss.name) or "Trash", enc = f.enc or (f.boss == nil and lastBoss and lastBoss.enc) or nil,
-    item = f.item, name = f.name, quality = f.quality, icon = f.icon, winner = f.winner, wname = f.wname, method = f.method, note = f.note,
+  local lb = freshBoss()
+  local boss = f.boss or (lb and lb.name) or "Trash"
+  local enc = f.enc
+  if enc == nil and f.boss == nil and lb then enc = lb.enc end
+  local wname = cleanWinnerName(f.wname)
+  local r = { k = ns.randomHex(8), boss = boss, enc = enc,
+    item = f.item, name = f.name, quality = f.quality, icon = f.icon, winner = f.winner, wname = wname, method = f.method, note = f.note,
     at = f.at or t, ed = f.at or t, rolls = {} }
   if r.winner == nil and r.wname then r.winner = loot.member(r.wname) end
   s.rows[#s.rows + 1] = r
@@ -248,17 +414,24 @@ function loot.addRow(f)
   return r
 end
 
--- Edits from d2 (winner, method, note). A changed winner on a row already sent carries `was` (SPEC 3.6.4 step 3).
+-- Edits from d2 (winner, method, note, boss). A changed winner on a row already sent carries `was` (SPEC 3.6.4 step 3).
 function loot.edit(k, f)
   local r = loot.row(k)
   if not r then return nil, "row" end
-  if f.wname and not f.winner then f.winner = loot.member(f.wname) end
+  local cleanW = cleanWinnerName(f.wname)
+  if cleanW and not f.winner then f.winner = loot.member(cleanW) end
   if f.winner ~= nil and f.winner ~= r.winner then
     if r.winner and r.sentAt and not r.was then r.was = r.winner end
     r.winner = f.winner
-    local _, _, n = loot.member(f.wname)
-    r.wname = f.wname or n
-    if not r.wname then local c = ns.feed.linkedChar(f.winner) r.wname = c and c.name end
+    local _, _, n = loot.member(cleanW)
+    r.wname = cleanWinnerName(cleanW or n)
+    if not r.wname then local c = ns.feed.linkedChar(f.winner) r.wname = c and cleanWinnerName(c.name) end
+  elseif cleanW and cleanW ~= r.wname then
+    r.wname = cleanW
+  end
+  if f.boss ~= nil and f.boss ~= r.boss then
+    r.boss = f.boss
+    r.enc = f.enc
   end
   if f.method ~= nil then r.method = f.method end
   if f.note ~= nil then r.note = f.note end
@@ -306,7 +479,7 @@ function loot.review(s)
       if r.winner or r.decision == "bank" or r.decision == "disenchant" then
         rv.withWinner = rv.withWinner + 1
         b.winners[#b.winners + 1] = r.wname or "?"
-        if haveChars and not ns.feed.linkedChar(r.winner) then
+        if haveChars and r.winner and not ns.feed.linkedChar(r.winner) then
           rv.notLinked = rv.notLinked + 1
           rv.checks[#rv.checks + 1] = { level = "warn", k = r.k, code = "not-linked", name = r.wname,
             text = ("%s isn't linked to the site."):format(r.wname or "The winner") }
@@ -342,7 +515,7 @@ function loot.review(s)
     end
     table.insert(rv.checks, 1, { level = "error", code = "no-raid", text = text, detail = detail, reason = f and "none" or "nofeed" })
   end
-  if not loot.canSend() then
+  if not loot.canSend(s) then
     table.insert(rv.checks, 1, { level = "error", code = "perm", text = "Only the master looter, the raid leader or an officer can send this list." })
   end
   if rv.edited > 0 then rv.checks[#rv.checks + 1] = { level = "info", code = "edited", text = ("You edited %d row%s."):format(rv.edited, rv.edited == 1 and "" or "s") } end
@@ -368,7 +541,8 @@ function loot.payload(s)
       end
       if r.enc then e.enc = r.enc end
       if r.name and r.name ~= "" then e.name = r.name end
-      if r.wname and r.wname ~= "" then e.wname = r.wname end
+      local wn = cleanWinnerName(r.wname)
+      if wn then e.wname = wn end
       if r.note and r.note ~= "" then e.note = r.note end
       if r.was then e.was = r.was end
       if r.gone then e.gone = true end
@@ -386,12 +560,13 @@ end
 function loot.markReady(s)
   s = s or loot.current() or loot.sessions()[1]
   if not s then return nil, "empty" end
-  if not loot.canSend() then return nil, "perm" end
+  if not loot.canSend(s) then return nil, "perm" end
+  loot.matchRaid(s)
   if not s.group then return nil, "no-raid" end
   local rv = loot.review(s)
   if rv.needsWinner > 0 then return nil, "needs-winner" end
   if rv.total == 0 and not s.sentAt then return nil, "empty" end
-  if loot.isML() then s.ml = UnitGUID("player") end
+  loot.captureRole(s)
   local p = loot.payload(s)
   if #p.items == 0 then return nil, "empty" end
   local str, id = ns.exportAs(UnitGUID("player"), "loot", LOOT_VERSION, p)
@@ -411,7 +586,7 @@ local function itemInfo(link)
   local id = tonumber(link and link:match("item:(%d+)"))
   local name = link and link:match("%[(.-)%]")
   local q = link and QCOLOR[(link:match("|c(%x%x%x%x%x%x%x%x)") or ""):lower()]
-  local n2, _, q2, _, _, _, _, _, _, icon = call(GetItemInfo, link or id)
+  local n2, _, q2, _, _, _, _, _, _, icon = ns.getItemInfo(link or id)
   return id, n2 or name, q2 or q, icon
 end
 
@@ -458,20 +633,49 @@ end
 
 local function award(s, who, link)
   local id, name, q, icon = itemInfo(link)
-  if not id or (q or 0) < QUALITY_MIN then return end
+  if not id or (q or 0) < loot.qualityMin() then return end
+  if not s then
+    if not loot.inRaidInstance() then return end
+    s = loot.start(false)
+    if not s then return end
+  end
+  loot.captureRole(s)
   local guid, _, short = loot.member(who)
+  local t = now()
+  -- Pass 1: match an existing decided/assigned row for this item (including after >=60s rolls,
+  -- or winnerless bank/disenchant rows looted by the ML) without overwriting or duplicating it.
+  for i = #s.rows, 1, -1 do
+    local x = s.rows[i]
+    local recent = math.max(x.ed or 0, x.at or 0)
+    if x.item == id and not x.gone and t - recent < 600 then
+      if x.decision == "bank" or x.decision == "disenchant" then
+        if (not x.winner or x.winner == guid) and (not x.looted or t - recent < 5) then
+          x.looted = true
+          return
+        end
+      elseif x.winner and x.winner == guid and (not x.looted or t - recent < 5) then
+        x.looted = true
+        return
+      end
+    end
+  end
+  -- Pass 2: fill an undecided row opened from the loot window.
   local r
   for i = #s.rows, 1, -1 do
     local x = s.rows[i]
-    if x.item == id and not x.gone and now() - (x.at or 0) < 600 then
-      if not x.winner then r = x break end
-      if x.winner == guid and now() - (x.at or 0) < 60 then return end -- the same line twice
+    local recent = math.max(x.ed or 0, x.at or 0)
+    if x.item == id and not x.gone and not x.winner and not x.decision and t - recent < 600 then
+      r = x
+      break
     end
   end
   if r then
     if not r.edited then r.winner, r.wname = guid, short end
+    r.looted = true
   else
     r = loot.addRow({ item = id, name = name, quality = q, icon = icon, winner = guid, wname = short })
+    if not r then return end
+    r.looted = true
   end
   if not r.rolls[1] then
     for _, x in ipairs(recentRolls) do if now() - x.at < ROLL_WINDOW then r.rolls[#r.rolls + 1] = x end end
@@ -491,6 +695,9 @@ ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
   inEncounter = false
   if success == 1 or success == true then
     lastBoss = { name = name, enc = tonumber(enc), at = now() }
+    local tg = call(UnitGUID, "target")
+    local tn = tg and call(UnitName, "target")
+    if tg and tn and name and tn:lower() == name:lower() then lastBoss.src = tg end
     -- Only inside a raid instance (IsInRaid is also true in the open world, and must not start a list there).
     if loot.inRaidInstance() and not session() then loot.start(false) end
     local s = session()
@@ -503,23 +710,43 @@ function loot.slotRow(slot) if lootOpen and not givenSlot[slot] then return slot
 ns.on("LOOT_OPENED", function()
   lootOpen = true
   slotRow, givenSlot = {}, {}
+  if not loot.isML() then changed() return end
   local s = session()
-  if not (s and loot.isML()) then changed() return end
+  if not s and not loot.inRaidInstance() then changed() return end
+  local minQ = loot.qualityMin()
+  local usedInOpen = {}
   for slot = 1, call(GetNumLootItems) or 0 do
     local link = call(GetLootSlotLink, slot)
     local _, _, _, _, q = call(GetLootSlotInfo, slot)
     local id, name, q2, icon = itemInfo(link)
     q = q or q2
-    if id and (q or 0) >= QUALITY_MIN then
+    if id and (q or 0) >= minQ then
+      if not s then
+        s = loot.start(false)
+        if not s then break end
+      end
+      loot.captureRole(s)
       local src = call(GetLootSourceInfo, slot)
-      local key = (src or (lastBoss and lastBoss.name) or "") .. ":" .. id .. ":" .. slot
+      local boss, enc = bossForSource(src)
+      local base = (src or boss or "") .. ":" .. id
       s.seen = s.seen or {}
-      local k = s.seen[key]
-      if not (k and loot.row(k, s)) then
-        local r = loot.addRow({ item = id, name = name, quality = q, icon = icon })
-        s.seen[key] = r.k
+      -- Reuse an existing unlooted row for this (source, item) regardless of shifting slot numbers.
+      local k, idx = nil, 1
+      while s.seen[base .. ":" .. idx] do
+        local candK = s.seen[base .. ":" .. idx]
+        local candR = not usedInOpen[candK] and loot.row(candK, s)
+        if candR and not candR.gone and not candR.looted then
+          if not candR.winner and not candR.decision then k = candK break end
+          if not k then k = candK end
+        end
+        idx = idx + 1
+      end
+      if not k then
+        local r = loot.addRow({ item = id, name = name, quality = q, icon = icon, boss = boss, enc = enc })
+        s.seen[base .. ":" .. idx] = r.k
         k = r.k
       end
+      usedInOpen[k] = true
       slotRow[slot] = k
     end
   end
@@ -528,8 +755,9 @@ end)
 ns.on("LOOT_SLOT_CLEARED", function(slot) if slotRow[slot] then givenSlot[slot] = true changed() end end)
 ns.on("LOOT_CLOSED", function() lootOpen = false changed() end)
 ns.on("CHAT_MSG_LOOT", function(msg)
+  if ns.unusable(msg) or type(msg) ~= "string" then return end
   local s = session()
-  if not s or ns.unusable(msg) or type(msg) ~= "string" then return end
+  if not s and not loot.inRaidInstance() then return end
   local who, link = parseLoot(msg)
   if who and link then award(s, who, link) end
 end)
@@ -601,18 +829,21 @@ end
 function loot.announce(slot)
   local link = call(GetLootSlotLink, slot)
   local msg = ("Roll for %s: /roll %d main spec, /roll %d off spec"):format(link or "this item", ROLL_MAIN, ROLL_OFF)
-  if SendChatMessage then pcall(SendChatMessage, msg, call(IsInRaid) and "RAID" or "PARTY") end
+  ns.sendChat(msg, call(IsInRaid) and "RAID" or "PARTY")
   return msg
 end
 function loot.give(slot, name)
+  local want = type(name) == "string" and (name:match("^([^%-]+)") or name):lower() or nil
+  if not want or want == "" then return false end
   for i = 1, 40 do
-    if call(GetMasterLootCandidate, slot, i) == name then
+    local cand = call(GetMasterLootCandidate, slot, i)
+    if type(cand) == "string" and (cand:match("^([^%-]+)") or cand):lower() == want then
       call(GiveMasterLoot, slot, i)
       local k = slotRow[slot]
       if k then
-        local guid = loot.member(name)
+        local guid = loot.member(cand)
         local r = loot.row(k)
-        if r and not r.winner then r.winner, r.wname = guid, name:match("^([^%-]+)") or name end
+        if r and not r.winner then r.winner, r.wname = guid, cleanWinnerName(cand) end
         if r and not r.method then r.method = methodFromRolls(r) end
       end
       changed()
