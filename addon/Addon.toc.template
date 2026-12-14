@@ -15,6 +15,7 @@ Comms.lua
 Bank.lua
 Recipes.lua
 Guild.lua
+RepairWarn.lua
 Specs.lua
 Outbox.lua
 Sync.lua
