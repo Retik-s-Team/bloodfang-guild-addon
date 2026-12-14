@@ -4,6 +4,15 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
+## 0.3.5 (Dec 14, 2026)
+
+- Loot tracker and master loot fixes (not verified in game):
+  - Tracks loot at or above the group's loot threshold (`C_PartyInfo.GetLootThreshold` / `GetLootThreshold`, falling back to Rare when unreadable) instead of a fixed Epic minimum.
+  - Uses modern `C_PartyInfo`, `C_ChatInfo`, and `C_Item` APIs with Classic global fallbacks for master loot detection, loot threshold, item info, and raid chat announcements.
+  - Prevents duplicate rows after rolls lasting 60 seconds or more, preserves winnerless Bank / Disenchant rows when looted by hand, and reuses existing rows when loot window slot numbers shift on corpse reopen.
+  - Starts recording automatically on the first eligible loot in a raid instance as well as on the first boss kill.
+  - Matches overlapping guild raids by current raid instance and roster membership, records master looter / raid leader status during the raid so lists can still be sent after disbanding, and attributes trash drops as `"Trash"` (expiring the previous boss and identifying UBRS non-encounter bosses by creature ID).
+
 ## 0.3.4 (Dec 10, 2026)
 
 - Raid roster, Invite all: invites now go out one at a time, about 0.3 s apart, instead of all in the same moment. Testing on a Classic-era client showed that inviting everyone at once didn't work (not verified in game).

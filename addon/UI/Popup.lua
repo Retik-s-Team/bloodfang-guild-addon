@@ -527,9 +527,9 @@ local function buildPrompt()
   return rp
 end
 local TAG = { R = "ONLY RAIDERS LISTED FOR THIS ITEM", B = "EVERY RAIDER", M = "TIED RAIDERS", O = "TIED RAIDERS" }
-local function itemName(p) return p.iname or (GetItemInfo and select(1, GetItemInfo(p.item))) or ("Item " .. tostring(p.item)) end
-local function itemIcon(p) local ic = GetItemInfo and select(10, GetItemInfo(p.item)) return ic or K.TEX.question end
-local function itemQuality(p) return (GetItemInfo and select(3, GetItemInfo(p.item))) or 4 end
+local function itemName(p) return p.iname or (ns.getItemInfo and select(1, ns.getItemInfo(p.item))) or ("Item " .. tostring(p.item)) end
+local function itemIcon(p) local ic = ns.getItemInfo and select(10, ns.getItemInfo(p.item)) return ic or K.TEX.question end
+local function itemQuality(p) return (ns.getItemInfo and select(3, ns.getItemInfo(p.item))) or 4 end
 local function answered(p)
   if p.answered == "pass" then return "you passed" end
   if p.myRoll then return ("you rolled %s %d"):format(p.myRoll.kind == "Roll" and "" or p.myRoll.kind, p.myRoll.roll):gsub("rolled  ", "rolled ") end

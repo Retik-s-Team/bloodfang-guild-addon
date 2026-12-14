@@ -297,12 +297,30 @@ function feed.upcoming(n, at)
   return out
 end
 -- The raid night a loot list belongs to (SPEC 3.6.3: [start - 1 h, end + 4 h]): raid, event id.
-function feed.raidAt(at)
+-- When multiple raids overlap, prefer one matching the current instance and the player's roster membership.
+function feed.raidAt(at, instanceName, playerGuid)
+  local inst = type(instanceName) == "string" and instanceName:gsub("\226\128\153", "'"):lower() or nil
+  local bestRaid, bestEv, bestScore, bestDist
   for _, r in ipairs(feed.raids()) do
     for _, e in ipairs(r.next or {}) do
-      if not e.cancelled and at >= (e.start or 0) - 3600 and at <= (e["end"] or 0) + 4 * 3600 then return r, e.event end
+      if not e.cancelled and at >= (e.start or 0) - 3600 and at <= (e["end"] or 0) + 4 * 3600 then
+        local score = 0
+        if inst and type(r.instance) == "string" and r.instance:gsub("\226\128\153", "'"):lower() == inst then
+          score = score + 2
+        end
+        if playerGuid then
+          for _, m in ipairs(feed.roster(r.group)) do
+            if m.guid == playerGuid then score = score + 1 break end
+          end
+        end
+        local dist = math.abs(at - (e.start or 0))
+        if not bestRaid or score > bestScore or (score == bestScore and dist < bestDist) then
+          bestRaid, bestEv, bestScore, bestDist = r, e.event, score, dist
+        end
+      end
     end
   end
+  return bestRaid, bestEv
 end
 
 ns.on("PLAYER_LOGIN", function() feed.load() end)

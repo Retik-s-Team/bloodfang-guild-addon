@@ -139,7 +139,7 @@ local function mlLine(s)
   end
   if ml then parts[#parts + 1] = "Master looter: " .. ml end
   -- The loot threshold means something only in a group; alone it was a stray "threshold Uncommon".
-  local th = GetLootThreshold and GetLootThreshold()
+  local th = ns.getLootThreshold and ns.getLootThreshold()
   local grouped = GetNumGroupMembers and (GetNumGroupMembers() or 0) > 0
   if th and QUALITY_NAME[th] and (ml or grouped) then parts[#parts + 1] = "Loot threshold: " .. QUALITY_NAME[th] end
   if not canSend() then parts[#parts + 1] = "read-only: the master looter, raid leader or officers edit and send" end
@@ -151,7 +151,7 @@ local function drawRaid(c, st, bw, bh)
   if not s then
     -- Recording is automatic: no Start button. It begins at the first boss kill in a raid instance, and "Add an item"
     -- can add to tonight's list; it never starts a list in the open world.
-    c:banner("none", 0, 0, bw, "info", "Not recording yet.", "Loot is recorded automatically. It starts at the first boss kill in a raid instance, and pauses when you leave. Re-entering the same raid the same night continues the same list. Nothing to start or stop here.")
+    c:banner("none", 0, 0, bw, "info", "Not recording yet.", "Loot is recorded automatically. It starts at the first boss kill or eligible loot in a raid instance, and pauses when you leave. Re-entering the same raid the same night continues the same list. Nothing to start or stop here.")
     return
   end
   local all = rows(s)
@@ -169,7 +169,7 @@ local function drawRaid(c, st, bw, bh)
   c:hit("recTip", 0, 0, cw, 24, nil, function(tt)
     tt:SetText(recording and "Recording" or "Not recording", 1, 1, 1)
     if recording then
-      K.tipLine(tt, (s.manual and "This list began when an item was added by hand." or "This list began at the first boss kill in this raid.") .. " Recording is automatic: it is on only while you are in the raid instance, and pauses when you leave. Re-entering the same raid the same night continues this list. There is nothing to start or stop.", "ink2", true)
+      K.tipLine(tt, (s.manual and "This list began when an item was added by hand." or "This list began automatically in this raid.") .. " Recording is automatic: it is on only while you are in the raid instance, and pauses when you leave. Re-entering the same raid the same night continues this list. There is nothing to start or stop.", "ink2", true)
     else
       K.tipLine(tt, "Recording is off because you are not in this list's raid instance. Re-entering the same raid the same night continues this list. The next boss kill in a new raid starts a new one.", "ink2", true)
     end
@@ -554,7 +554,7 @@ local function drawEdit(o, st)
       local id = tonumber(text:match("item:(%d+)") or text:match("^%s*(%d+)%s*$"))
       if not id then e.err = "Shift-click the item into the box, or type its item ID." UI.redraw() return end
       local name, q, icon = text:match("%[(.-)%]"), 4, nil
-      if GetItemInfo then local n2, _, q2, _, _, _, _, _, _, ic = GetItemInfo(id) name, q, icon = n2 or name, q2 or q, ic end
+      if ns.getItemInfo then local n2, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(id) name, q, icon = n2 or name, q2 or q, ic end
       local row = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, boss = (e.boss and e.boss ~= "") and e.boss or nil,
         winner = e.winner, wname = e.wname, method = e.decision and ns.ml and ns.ml.METHOD[e.decision] or "MS", note = (e.note ~= "" and e.note) or nil })
       if row and e.decision then
@@ -849,7 +849,7 @@ local function drawHistory(c, st, bw, bh)
     c:text("h" .. i .. "D", K.dateShort(r.at), xs[1], ry, { size = 12, color = "ink3", mid = 33 })
     c:text("h" .. i .. "B", r.boss or "", xs[2], ry, { size = 12, color = "ink3", mid = 33, w = ws[2] })
     local q
-    if GetItemInfo and r.item then local _, _, q2, _, _, _, _, _, _, ic = GetItemInfo(r.item) q = q2 r.icon = r.icon or ic end
+    if ns.getItemInfo and r.item then local _, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(r.item) q = q2 r.icon = r.icon or ic end
     itemCell(c, "h" .. i .. "I", xs[3], ry, ws[3], { name = r.name, item = r.item, quality = q or 4, icon = r.icon }, 33)
     local cl = K.charClass(r.winner)
     c:classIcon("h" .. i .. "WI", xs[4], ry, 16, cl, { mid = 33 })

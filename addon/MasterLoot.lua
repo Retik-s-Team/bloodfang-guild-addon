@@ -72,13 +72,13 @@ end)
 
 -- ---------- who is who ----------
 function ml.mlName()
-  local method, party, raid = call(GetLootMethod)
+  local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return nil end
   if party == 0 then return me() end
   if raid then return short(call(UnitName, "raid" .. raid)) end
   if party then return short(call(UnitName, "party" .. party)) end
 end
-function ml.isMasterLoot() return call(GetLootMethod) == "master" end
+function ml.isMasterLoot() return ns.getLootMethod() == "master" end
 local function fromML(sender) local m = ml.mlName() return m ~= nil and lower(short(sender)) == lower(m) end
 
 -- Characters in the group now: { name, guid, class, unit }.
@@ -108,7 +108,8 @@ end
 function ml.group()
   local s = loot.current()
   if s and s.group then return s.group end
-  local r = ns.feed.raidAt(now())
+  local inst = loot.instanceInfo and select(1, loot.instanceInfo())
+  local r = ns.feed.raidAt(now(), inst, call(UnitGUID, "player"))
   return r and r.group
 end
 
@@ -130,7 +131,7 @@ function ml.isBoe(item)
   for _, it in ipairs((w and w.items) or {}) do
     if it.id == item and it.boe ~= nil then return it.boe == true end
   end
-  local bind = select(14, call(GetItemInfo, item))
+  local bind = select(14, ns.getItemInfo(item))
   if type(bind) == "number" then return bind == 2 end
   return nil
 end
@@ -351,6 +352,7 @@ local function apply(k, f)
   if r.sentAt then r.edited = true end
   local it = itemOf(k)
   it.done = true
+  if loot.captureRole then loot.captureRole(loot.current()) end
   changed()
   return true
 end
@@ -421,9 +423,22 @@ end
 function ml.council(k, name) return ml.record(k, { decision = "council", name = name }) end
 
 -- ---------- chat and addon messages ----------
+local function utf8Trunc(msg, maxBytes)
+  if #msg <= maxBytes then return msg end
+  local nextB = msg:byte(maxBytes + 1)
+  if not nextB or nextB < 128 or nextB >= 192 then return msg:sub(1, maxBytes) end
+  local i = maxBytes
+  while i > 0 do
+    local b = msg:byte(i)
+    if b < 128 or b >= 192 then break end
+    i = i - 1
+  end
+  if i > 0 and msg:byte(i) >= 192 then i = i - 1 end
+  return msg:sub(1, i)
+end
 local function chat(msg)
-  if #msg > 255 then msg = msg:sub(1, 252) .. "..." end
-  if SendChatMessage then pcall(SendChatMessage, msg, call(IsInRaid) and "RAID" or "PARTY") end
+  if #msg > 255 then msg = utf8Trunc(msg, 252) .. "..." end
+  ns.sendChat(msg, call(IsInRaid) and "RAID" or "PARTY")
   ml.lastChat = msg
   return msg
 end
@@ -736,7 +751,7 @@ function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
   local p = inbox[pid]
   if not p then
     p = { id = pid, kind = kind, item = item, secs = secs, rank = rank, tied = tied, names = {}, endsAt = clock() + secs, mine = false,
-      iname = iname or select(1, call(GetItemInfo, item)) }
+      iname = iname or select(1, ns.getItemInfo(item)) }
     inbox[pid] = p
     if C_Timer and C_Timer.After then C_Timer.After(secs, function() ml.endPrompt(pid) end) end
   end

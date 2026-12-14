@@ -106,6 +106,10 @@ pub struct Outcome {
     pub error: Option<String>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When `error` is `"duplicate"` for a previously rejected envelope, the original refusal error code
+    /// (contract/SPEC.md 4.3, C3). Never treated as accepted / "Sent".
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub prior: Option<String>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub applied: Option<u64>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
@@ -137,11 +141,30 @@ where
 
 /// Per-string errors the site gives a final answer with (contract/SPEC.md 3.1 and 4.3): the string is marked
 /// handled and never resent. The feed's `receipts` section tells the addon what happened.
-pub const FINAL_ERRORS: &[&str] = &["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited"];
+pub const FINAL_ERRORS: &[&str] = &[
+    "duplicate",
+    "refused",
+    "superseded",
+    "no_event",
+    "taken",
+    "rate_limited",
+    "forbidden",
+    "bad_envelope",
+];
 
 impl Outcome {
-    /// The site took the string (or already had it). A string the site skipped on purpose was not taken.
-    pub fn accepted(&self) -> bool { self.skipped.is_none() && (self.ok || self.error.as_deref() == Some("duplicate")) }
+    /// The site took the string (or already had an accepted copy). A string the site skipped on purpose
+    /// or a duplicate whose stored row was rejected (`prior`) was not taken.
+    pub fn accepted(&self) -> bool {
+        if self.skipped.is_some() {
+            return false;
+        }
+        if self.ok {
+            return true;
+        }
+        self.error.as_deref() == Some("duplicate")
+            && self.prior.as_deref().map(|p| p.trim().is_empty()).unwrap_or(true)
+    }
 
     /// One short line for the window, `<type> <result>`: `signup accepted`,
     /// `loot accepted 2 (1 entry refused)`, `signup refused level`, `link taken`, `gbank bad_sig`,
@@ -161,6 +184,19 @@ impl Outcome {
             return out;
         }
         let error = self.error.clone().unwrap_or_default();
+        if error == "duplicate" {
+            if let Some(prior) = self.prior.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                if is_code(prior) {
+                    if prior == "refused" {
+                        if let Some(reason) = self.reason.as_deref().filter(|r| is_code(r)) {
+                            return format!("{ty} refused {reason}");
+                        }
+                    }
+                    return format!("{ty} {prior}");
+                }
+                return format!("{ty} refused");
+            }
+        }
         match self.reason.as_deref().filter(|r| is_code(r)) {
             Some(reason) if error == "refused" => format!("{ty} refused {reason}"),
             _ => format!("{ty} {error}"),
@@ -168,8 +204,8 @@ impl Outcome {
     }
 }
 
-/// A site code such as `level` or `not_allowed`: short, lower case letters and `_`.
-fn is_code(s: &str) -> bool { !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') }
+/// A site code such as `level`, `dpsType` or `not_allowed`: short ASCII letters and `_`.
+fn is_code(s: &str) -> bool { !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') }
 
 /// A site reason code we are willing to keep and log (`is_code`).
 pub(crate) fn reason_code(s: &str) -> Option<String> { is_code(s).then(|| s.to_string()) }
@@ -180,6 +216,9 @@ fn outcome_log(o: &Outcome) -> String {
     match &o.skipped {
         Some(code) => format!("{ty} skipped ({code})"),
         None if o.ok => format!("{ty} ok"),
+        None if o.error.as_deref() == Some("duplicate") && o.prior.is_some() => {
+            format!("{ty} duplicate (prior {})", o.prior.as_deref().unwrap_or("refused"))
+        }
         None => format!("{ty} {}", o.error.as_deref().unwrap_or("refused")),
     }
 }
@@ -252,6 +291,12 @@ fn redact_outcome(mut o: Outcome) -> Outcome {
     }
     if let Some(reason) = o.reason.take() {
         o.reason = Some(redact_uploader_token(&reason));
+    }
+    if let Some(prior) = o.prior.take() {
+        let cleaned = redact_uploader_token(&prior);
+        if !cleaned.trim().is_empty() {
+            o.prior = Some(cleaned);
+        }
     }
     if let Some(entries) = o.entries.as_mut() {
         for e in entries.iter_mut() {
@@ -439,13 +484,17 @@ mod tests {
     #[test]
     fn final_site_answers_are_done_and_others_are_resent() {
         let o = |e: &str| Outcome { ty: Some("signup".into()), ok: false, error: Some(e.into()), ..Default::default() };
-        for e in ["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited"] {
+        for e in ["duplicate", "refused", "superseded", "no_event", "taken", "rate_limited", "forbidden", "bad_envelope"] {
             assert!(done(&o(e)), "{e} is final");
         }
-        for e in ["forbidden", "bad_sig", "stale", "not_linked", "not_allowed", "bad_envelope", "unsupported_version"] {
+        for e in ["bad_sig", "stale", "not_linked", "not_allowed", "unsupported_version"] {
             assert!(!done(&o(e)), "{e} is resent");
         }
         assert!(o("duplicate").accepted());
+        let dup_prior = Outcome { ty: Some("loot".into()), ok: false, error: Some("duplicate".into()), prior: Some("forbidden".into()), ..Default::default() };
+        assert!(done(&dup_prior), "duplicate with prior is final");
+        assert!(!dup_prior.accepted(), "duplicate with prior is never counted as accepted");
+        assert_eq!(dup_prior.line(), "loot forbidden");
         assert!(!o("refused").accepted());
         assert!(done(&Outcome { ok: true, ..Default::default() }));
     }
@@ -488,11 +537,11 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_signup_is_not_resent_and_a_forbidden_one_is() {
+    fn a_refused_or_forbidden_string_is_not_resent_and_a_transient_error_is() {
         let dir = tempfile::tempdir().unwrap();
         let sv = dir.path().join("WTF").join("Account").join("A").join("SavedVariables");
         fs::create_dir_all(&sv).unwrap();
-        fs::write(sv.join("Example.lua"), "ExampleDB = { outbox = { [\"signup:2\"] = { s = \"!BF:signup:v2:Aa1\" }, [\"loot\"] = { s = \"!BF:loot:v1:Bb2\" } } }\n").unwrap();
+        fs::write(sv.join("Example.lua"), "ExampleDB = { outbox = { [\"signup:2\"] = { s = \"!BF:signup:v2:Aa1\" }, [\"loot\"] = { s = \"!BF:loot:v1:Bb2\" }, [\"gbank\"] = { s = \"!BF:gbank:v1:Cc3\" } } }\n").unwrap();
         // A second account relays the same signup string: sent once.
         let sv2 = dir.path().join("WTF").join("Account").join("B").join("SavedVariables");
         fs::create_dir_all(&sv2).unwrap();
@@ -500,21 +549,23 @@ mod tests {
         let files = saved_variables(dir.path(), "Example");
         let state = dir.path().join("state.json");
         let (site, seen) = serve(vec![
-            (200, r#"{"results":[{"type":"signup","ok":false,"error":"refused","reason":"level"},{"type":"loot","ok":false,"error":"forbidden"}]}"#),
-            (200, r#"{"results":[{"type":"loot","ok":false,"error":"duplicate"}]}"#),
+            (200, r#"{"results":[{"type":"signup","ok":false,"error":"refused","reason":"level"},{"type":"loot","ok":false,"error":"forbidden"},{"type":"gbank","ok":false,"error":"bad_sig"}]}"#),
+            (200, r#"{"results":[{"type":"gbank","ok":false,"error":"duplicate","prior":"bad_envelope"}]}"#),
         ]);
         let r = run(&files, &site, "upl_test", &state).unwrap();
-        assert_eq!((r.found, r.sent), (2, 2));
-        assert_eq!(r.results.iter().map(|(_, o)| o.line()).collect::<Vec<_>>(), vec!["signup refused level", "loot forbidden"]);
+        assert_eq!((r.found, r.sent), (3, 3));
+        assert_eq!(r.results.iter().map(|(_, o)| o.line()).collect::<Vec<_>>(), vec!["signup refused level", "loot forbidden", "gbank bad_sig"]);
         let again = run(&files, &site, "upl_test", &state).unwrap();
-        assert_eq!(again.sent, 1, "only the forbidden loot list is sent again");
-        assert_eq!(again.results[0].0, "!BF:loot:v1:Bb2");
+        assert_eq!(again.sent, 1, "only the non-final bad_sig string is sent again; forbidden is final");
+        assert_eq!(again.results[0].0, "!BF:gbank:v1:Cc3");
+        assert!(!again.results[0].1.accepted(), "duplicate with prior is refused, never accepted");
+        assert_eq!(again.results[0].1.line(), "gbank bad_envelope");
         let reqs = seen.lock().unwrap().clone();
         assert_eq!(reqs.len(), 2);
         let body: serde_json::Value = serde_json::from_str(&reqs[0][reqs[0].find("\r\n\r\n").unwrap() + 4..]).unwrap();
-        assert_eq!(body, serde_json::json!({ "strings": ["!BF:signup:v2:Aa1", "!BF:loot:v1:Bb2"] }));
+        assert_eq!(body, serde_json::json!({ "strings": ["!BF:signup:v2:Aa1", "!BF:loot:v1:Bb2", "!BF:gbank:v1:Cc3"] }));
         let third = run(&files, &site, "upl_test", &state).unwrap();
-        assert_eq!(third.sent, 0, "duplicate is done too");
+        assert_eq!(third.sent, 0, "duplicate with prior is final too");
     }
     #[test]
     fn r1_a_skipped_ingest_result_is_done_silent_and_not_sent() {
