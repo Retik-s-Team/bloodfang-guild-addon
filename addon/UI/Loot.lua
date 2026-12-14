@@ -481,14 +481,17 @@ local function drawEdit(o, st)
       K.openMenu(self, items, function(_, it) e.wname, e.winner, e.wclass = it.cnd.name, it.cnd.guid, it.cnd.class UI.redraw() end)
     end })
   y = y + 20 + 28 + 10
-  o:text("edNoteL", "Note " .. K.paint("ink3", "· optional, officers only"), ix, y, { size = 12, color = "ink2" })
+  o:text("edNoteL", "Note " .. K.paint("ink3", "· optional, visible to members once wishlists lock"), ix, y, { size = 12, color = "ink2" })
   local eb = o:edit("edNote", ix, y + 20, iw, 26, { placeholder = "e.g. traded after the raid", maxLetters = 140,
     onChange = function(t, user) if user then e.note = t end end })
   if eb:GetText() ~= (e.note or "") then eb:SetText(e.note or "") end
   y = y + 20 + 26 + 10
   -- Skipping the order (rules 8.2 and 9): a first decision that passes over listed raiders who haven't passed, or a
   -- wishlist rank below the best one left, is an override and takes a reason, as in the override dialog.
-  local skip = r and not r.decision and e.decision and api("ml", "needsReason", r.k, e.decision, e.wname) and api("ml", "skipsOrder", r.k, e.decision, e.wname) or nil
+  local addId = (not r) and tonumber((e.itemText or ""):match("item:(%d+)") or (e.itemText or ""):match("^%s*(%d+)%s*$")) or nil
+  local skip = (r and not r.decision and e.decision and api("ml", "needsReason", r.k, e.decision, e.wname) and api("ml", "skipsOrder", r.k, e.decision, e.wname))
+    or (not r and addId and e.decision and api("ml", "skipsOrderItem", addId, e.decision, e.wname))
+    or nil
   local reasonOk = not skip or api("ml", "reason", e.reason or "") ~= nil
   if skip then
     o:text("edReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
@@ -507,11 +510,17 @@ local function drawEdit(o, st)
     if rb:GetText() ~= (e.reason or "") then rb:SetText(e.reason or "") end
     y = y + 20 + 30 + 8
     local names, lead = {}, nil
-    if skip == "rank" and mst and mst.top then
-      for _, x in ipairs(mst.top.raiders) do names[#names + 1] = x.name end
-      lead = ("Rank %d comes first: %s."):format(mst.top.rank, table.concat(names, ", "))
+    local lineInfo = (not r and addId) and api("ml", "line", addId) or nil
+    local topRank = (mst and mst.top) or (lineInfo and lineInfo.ranks and lineInfo.ranks[1])
+    if skip == "rank" and topRank then
+      for _, x in ipairs(topRank.raiders) do names[#names + 1] = x.name end
+      lead = ("Rank %d comes first: %s."):format(topRank.rank, table.concat(names, ", "))
     else
-      for _, n in ipairs((mst and mst.left) or {}) do names[#names + 1] = n end
+      if mst and mst.left then
+        for _, n in ipairs(mst.left) do names[#names + 1] = n end
+      elseif lineInfo and lineInfo.ranks then
+        for _, rk in ipairs(lineInfo.ranks) do for _, x in ipairs(rk.raiders) do names[#names + 1] = x.name end end
+      end
       lead = ("Listed raiders come first: %s %s this on a list and %s passed."):format(table.concat(names, ", "), #names == 1 and "has" or "have", #names == 1 and "hasn't" or "haven't")
     end
     local fs = o:text("edReasonH", lead .. " Saving now is an override. 3 to 200 characters. The reason is kept with the row, shown in the tracker and Review & send, sent to the site with the upload and shown in the public loot record on the website.",
@@ -558,8 +567,11 @@ local function drawEdit(o, st)
       local row = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, boss = (e.boss and e.boss ~= "") and e.boss or nil,
         winner = e.winner, wname = e.wname, method = e.decision and ns.ml and ns.ml.METHOD[e.decision] or "MS", note = (e.note ~= "" and e.note) or nil })
       if row and e.decision then
-        local ok, err = api("ml", "record", row.k, { decision = e.decision, name = e.wname })
-        if not ok then e.err = ERR[err or ""] or ("Saved without the decision (" .. tostring(err) .. ").") end
+        local ok, err = api("ml", "record", row.k, { decision = e.decision, name = e.wname, reason = e.reason })
+        if not ok then
+          e.k = row.k
+          e.err = ERR[err or ""] or ("Saved without the decision (" .. tostring(err) .. ").")
+        end
       end
       if row and not e.err then st.edit = nil elseif not row then e.err = "The row wasn't added." end
     end
@@ -854,7 +866,15 @@ local function drawHistory(c, st, bw, bh)
     local cl = K.charClass(r.winner)
     c:classIcon("h" .. i .. "WI", xs[4], ry, 16, cl, { mid = 33 })
     c:text("h" .. i .. "W", r.wname or K.charName(r.winner) or "?", xs[4] + 23, ry, { size = 13, color = K.classHex(cl), mid = 33, w = ws[4] - 23 })
-    c:text("h" .. i .. "M", METHOD_TEXT[r.method or ""] or "", xs[5], ry, { size = 12, color = "ink3", mid = 33 })
+    local mText = METHOD_TEXT[r.method or ""] or ""
+    local note = api("feed", "lootNote", r) or (type(r.note) == "string" and r.note ~= "" and r.note or nil)
+    local mx = xs[5]
+    if note then
+      c:icon("h" .. i .. "NI", mx, ry, 12, K.TEX.note, { mid = 33, noBorder = true })
+      mx = mx + 16
+      c:hit("h" .. i .. "NTip", xs[5], ry, ws[5], 33, nil, function(tip) tip:AddLine("Note", 1, .82, 0) tip:AddLine(note, 1, 1, 1, true) end)
+    end
+    c:text("h" .. i .. "M", mText, mx, ry, { size = 12, color = "ink3", mid = 33, w = ws[5] - (mx - xs[5]) })
     c:hline("h" .. i .. "L", 0, ry + 33, bw)
   end
 end

@@ -169,6 +169,8 @@ console.log("upload-lines.test.js ok");
     clash: "You're already signed up for a raid in the same instance at that time.",
     one: "Another of your characters is already signed up for that raid.",
     spec: "That spec doesn't belong to the character's class.",
+    role: "Pick a role for this raid: Tank, Healer or DPS.",
+    dpsType: "Pick Melee or Ranged for this raid.",
     note: "The note is too long (140 characters at most).",
     none: "There was no sign-up to withdraw.",
     save: "The site couldn't save the sign-up. Try again later.",
@@ -244,4 +246,26 @@ console.log("upload-lines.test.js addon sync ok");
     formatStatus({ acceptedCount: 0, refusedCount: refusedRanks.refused.length }),
     "Couldn't send",
   );
+
+  /* A14: loot with 0 applied and refused entries is shown as refused with reasons, never "Sent". */
+  const allRefused = partitionUploadLines(["loot accepted 0 (2 entries refused: no_priority, unknown_winner)"]);
+  assert.deepStrictEqual(allRefused.accepted, []);
+  assert.deepStrictEqual(allRefused.refused, [
+    { ty: "loot", error: "entry_refused", reason: "no_priority" },
+    { ty: "loot", error: "entry_refused", reason: "unknown_winner" },
+  ]);
+  assert.strictEqual(
+    formatStatus({ acceptedCount: allRefused.accepted.length, refusedCount: allRefused.refused.length }),
+    "Couldn't send",
+  );
+  const allRefMsg = refusalMessage(allRefused.refused);
+  assert.strictEqual(allRefMsg.title, "Loot list not saved");
+  assert.match(allRefMsg.message, /no wishlist priority/);
+  assert.match(allRefMsg.message, /wasn't matched to a character/);
+
+  /* A14: not_allowed only blames the link code for link strings; bad_sig/stale/not_linked get clear copy. */
+  const nonLinkNotAllowed = refusalMessage(partitionUploadLines(["gbank not_allowed"]).refused);
+  assert.doesNotMatch(nonLinkNotAllowed.message, /link code/i);
+  assert.match(refusalMessage(partitionUploadLines(["loot bad_sig"]).refused).message, /Relink/);
+  assert.match(refusalMessage(partitionUploadLines(["loot duplicate (prior forbidden)"]).refused).message, /Only an officer/);
 }

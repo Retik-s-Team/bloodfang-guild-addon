@@ -26,11 +26,13 @@
   const SENT_ORDER = ["ranks", "gbank", "recipes", "signup", "loot", "link"];
 
   /* Accepted lines: "accepted", "duplicate", "accepted 2", "accepted 2 (1 entry refused)" (a loot list). */
-  const ACCEPTED_RE = /^(accepted|duplicate)( \d+)?( \((\d+) entr(?:y|ies) refused\))?$/;
-  /* A final sign-up refusal with the site's reason code: "refused level". */
-  const REFUSED_RE = /^refused(?: ([a-z_]+))?$/;
+  const ACCEPTED_RE = /^(accepted|duplicate)( (\d+))?( \((\d+) entr(?:y|ies) refused(?:: ([a-zA-Z_, ]+))?\))?$/;
+  /* A duplicate whose stored ingest row was rejected (C3): "duplicate (prior forbidden)". */
+  const DUP_PRIOR_RE = /^duplicate \(prior ([a-zA-Z_]+)\)$/;
+  /* A final sign-up refusal with the site's reason code: "refused level" or "refused dpsType". */
+  const REFUSED_RE = /^refused(?: ([a-zA-Z_]+))?$/;
 
-  /* The site's sign-up refusal codes (contract/SPEC.md 3.5.2). */
+  /* The site's sign-up refusal codes (contract/SPEC.md 3.5.2, C5). */
   const SIGNUP_REASONS = {
     perm: "This character's rank can't sign up for raids.",
     group: "That raid isn't open for sign-ups.",
@@ -40,14 +42,26 @@
     clash: "You're already signed up for a raid in the same instance at that time.",
     one: "Another of your characters is already signed up for that raid.",
     spec: "That spec doesn't belong to the character's class.",
+    role: "Pick a role for this raid: Tank, Healer or DPS.",
+    dpsType: "Pick Melee or Ranged for this raid.",
     note: "The note is too long (140 characters at most).",
     none: "There was no sign-up to withdraw.",
     save: "The site couldn't save the sign-up. Try again later.",
   };
 
+  /* Per-entry loot refusal codes (contract/SPEC.md 3.6.4, 3.8.4, A14). */
+  const LOOT_ENTRY_REASONS = {
+    no_priority: "A winner had no wishlist priority for that decision.",
+    unknown_winner: "A winner wasn't matched to a character on the site.",
+    outside_event: "An entry's time was outside the raid night window.",
+    superseded: "The site already has a newer edit for those entries.",
+    duplicate: "Those entries were already recorded on the site.",
+    bad_entry: "One or more loot entries couldn't be used by the site.",
+  };
+
   /* "<type> skipped" or "<type> skipped (<code>)": the site chose not to use it (contract/SPEC.md 4.2).
      Neither sent nor refused, so it never makes "Couldn't send" or a card. */
-  const SKIPPED = /^skipped( \([a-z_]+\))?$/;
+  const SKIPPED = /^skipped( \([a-zA-Z_]+\))?$/;
 
   function partitionUploadLines(lines) {
     const accepted = [];
@@ -58,7 +72,24 @@
       const sp = text.indexOf(" ");
       const ty = (sp === -1 ? text : text.slice(0, sp)).toLowerCase();
       const rest = sp === -1 ? "" : text.slice(sp + 1);
-      if (ACCEPTED_RE.test(rest)) {
+      const dp = DUP_PRIOR_RE.exec(rest);
+      if (dp) {
+        refused.push({ ty, error: dp[1] });
+        continue;
+      }
+      const am = ACCEPTED_RE.exec(rest);
+      if (am) {
+        const applied = am[3] != null ? Number(am[3]) : null;
+        const refusedEntries = am[5] != null ? Number(am[5]) : 0;
+        if (ty === "loot" && applied === 0 && refusedEntries > 0) {
+          const codes = am[6] ? am[6].split(",").map((c) => c.trim()).filter(Boolean) : [];
+          if (codes.length) {
+            for (const code of codes) refused.push({ ty, error: "entry_refused", reason: code });
+          } else {
+            refused.push({ ty, error: "entry_refused" });
+          }
+          continue;
+        }
         accepted.push(text);
         continue;
       }
@@ -110,11 +141,24 @@
       }
       return "The site didn't accept this.";
     }
+    if (e === "entry_refused") {
+      return Object.prototype.hasOwnProperty.call(LOOT_ENTRY_REASONS, reason)
+        ? LOOT_ENTRY_REASONS[reason]
+        : "The site refused every entry in this loot list.";
+    }
     if (e === "superseded") return "The site already has a newer change.";
     if (e === "no_event") return "The site found no raid night for this loot list.";
     if (e === "taken") return "That character is already linked to another account.";
     if (e === "rate_limited") return "The site asked us to slow down. Try again in an hour.";
-    if (e === "not_allowed") return "The link code isn't yours, was already used, or has expired. Make a new one in game.";
+    if (e === "not_allowed") {
+      if (ty === "link") return "The link code isn't yours, was already used, or has expired. Make a new one in game.";
+      return "The site didn't accept this.";
+    }
+    if (e === "bad_sig") return "The scan's signature didn't match. Relink the character on the site.";
+    if (e === "not_linked") return "That character isn't linked to the site yet.";
+    if (e === "stale") return "That scan is too old for the site to accept.";
+    if (e === "unsupported_version") return "Update the addon and try again.";
+    if (e === "server_error") return "The site hit an error. Try again later.";
     if (e === "site_refused" || e === "forbidden") {
       if (ty === "gbank") return "The site didn't accept the guild bank scan.";
       if (ty === "loot") return "Only an officer, the raid lead or the master looter can send a loot list.";
@@ -245,7 +289,7 @@
     for (const line of parts.accepted) {
       const ty = typeOfLine(line);
       const m = ACCEPTED_RE.exec(String(line).slice(String(line).indexOf(" ") + 1));
-      if (m && m[4]) entriesRefused.set(ty, (entriesRefused.get(ty) || 0) + Number(m[4]));
+      if (m && m[5]) entriesRefused.set(ty, (entriesRefused.get(ty) || 0) + Number(m[5]));
       if (!ty || ty === "?" || seen.has(ty)) continue;
       seen.add(ty);
       types.push(ty);

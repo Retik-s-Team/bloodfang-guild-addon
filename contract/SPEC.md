@@ -2,9 +2,8 @@
 
 Status: describes the code as it is today. It is not a redesign. Addon sync (plan A14, 2026-12-01): `signup` v2, `loot` v1,
 `link` v2 by the uploader and the site feed (3.3.9-3.7) come from the site's addon sync contract v1 (site plan P6.3), which
-the site built first and which this file now holds; the site side is live. Master loot (2026-12-02): `loot` v2, the
-`wishlists` feed section and the master-loot addon messages (3.8) are this repo's proposal; **the site has not built them yet**
-and must accept `loot` v2 before an addon release produces it (3.8.1).
+the site built first and which this file now holds; the site side is live. Master loot (2026-12-02, site live 2026-12-14):
+`loot` v2, the `wishlists` feed section and the master-loot addon messages (3.8) are built on both the addon and the site.
 This file replaces `export-format.md`, which many files cite but which never existed (see Gap 1).
 
 Path notation:
@@ -143,7 +142,7 @@ The site does not verify the received bytes. It parses the JSON, removes `sig`, 
 | `signup` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:31-47` | calendar paste form only | accepted, never produced |
 | `signup` | 2 | addon to site (uploader, own or relayed) | `addon/Signup.lua` | `/api/uploader/ingest` (3.5) | ingest only (`ACCEPTED_VERSIONS.signup = [1, 2]`, `PATH_VERSIONS` narrows) | signed as the chosen character; site acts as its owner |
 | `loot` | 1 | addon to site (uploader, own or relayed) | `addon/Loot.lua` until the master-loot release | `/api/uploader/ingest` (3.6) | `{loot:[1]}` | ML / raid lead / officer; merged by (event, boss, item, winner) |
-| `loot` | 2 | addon to site (uploader, own or relayed) | `addon/Loot.lua` (master loot, 3.8) | `/api/uploader/ingest` (3.8.4), **not built on the site yet** | must become `{loot:[1,2]}` before an addon release makes v2 | v1 entry plus the decision, its reason and the rank / roll it came from |
+| `loot` | 2 | addon to site (uploader, own or relayed) | `addon/Loot.lua` (master loot, 3.8) | `/api/uploader/ingest` (3.8.4), built on the site | `{loot:[1,2]}` | v1 entry plus the decision, its reason and the rank / roll it came from |
 | `attendance` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:158-182`, `site:src/lib/raids.ts:67` | `{attendance:[1]}` | accepted, never produced |
 | `kills` | 1 | addon to site (paste) | **none in addon** | `site:src/app/calendar/actions.ts:158-182`, `site:src/lib/raids.ts:105` | `{kills:[1]}` | accepted, never produced |
 | `signups` | 1 | site to addon (paste) | `site:src/app/calendar/[id]/page.tsx:59-62` | `addon/Core.lua` `import`: signature checked, count noted; the raid list itself comes from the feed | - | Ed25519, checked by the addon (A9) |
@@ -397,8 +396,10 @@ For `signup` and `loot` the site checks the HMAC, the time window and the envelo
 owner as `userId` and the token's user as `postedById`. A string that verified but was then refused (`bad_envelope` for its
 payload, `forbidden`, `refused`, `superseded`, `no_event`) gets an `Ingest` row too (`status: "rejected"`, its `error`, and
 `detail` = `{ reason }` or `{ applied, entries }`): that row is its receipt (3.7.2 `receipts`), and its envelope id is used
-up, so posting the same string again answers `duplicate`. Strings that never verified (`bad_sig`, `stale`, `not_linked`,
-decoder errors) leave no row and no receipt; only the uploader sees their error, in the ingest response.
+up, so posting the same string again answers `{ ok: false, error: "duplicate", prior: "<original error code>" }` (C3,
+2026-12-14). The uploader treats `forbidden` and `bad_envelope` as final and shows a `duplicate` carrying `prior` as refused
+with that code, never as "Sent". Strings that never verified (`bad_sig`, `stale`, `not_linked`, decoder errors) leave no row
+and no receipt; only the uploader sees their error, in the ingest response.
 
 Replay: the envelope id is single use (4.3 `duplicate`) and `t` must be within 30 days back / 24 h ahead (2.4). The
 ordering rules (3.5.3, 3.6.4) stop an old string from undoing a newer change.
@@ -436,9 +437,9 @@ Golden: `contract/golden/strings/signup.v2.set.txt/.json`, `signup.v2.withdraw.t
 3. Ordering (3.5.3): a string older than the member's last sign-up change is refused `superseded`, checked before the
    other rules (so an old string for a raid that has since become a static roster is `superseded`, not `refused`) and again
    inside the write's transaction.
-4. A refusal from those rules answers `{ ok: false, error: "refused", reason }` with the site's `SignupErr` codes: `perm`,
-   `group`, `static`, `char`, `level`, `clash`, `one`, `spec`, `note`, `none`, `save` (the addon's sentences:
-   `addon/Outbox.lua` `reasonText`; the uploader's: `uploader/app/ui/upload-lines.js`).
+4. A refusal from those rules answers `{ ok: false, error: "refused", reason }` with the site's canonical `SignupErr` codes:
+   `perm`, `group`, `static`, `char`, `level`, `clash`, `one`, `spec`, `role`, `dpsType`, `note`, `none`, `save` (the addon's
+   sentences: `addon/Outbox.lua` `REASONS`; the uploader's: `uploader/app/ui/upload-lines.js` `SIGNUP_REASONS`).
 5. Accepted: `{ ok: true }`; audit `raid.signup` / `raid.withdraw` with `source: "addon"` (and `postedBy` when relayed). The
    calendar rows the sign-up adds have `source: UPLOADER`.
 
@@ -477,9 +478,9 @@ Entry:
 | `item` | integer 1..1000000 | item id |
 | `name` | string 1..100 | optional item name (else the site's item cache) |
 | `winner` | string GUID | the receiving character |
-| `wname` | string 2..12 letters | optional winner name, used only when `winner` matches no linked character |
+| `wname` | string 2..12 letters | optional winner name, used only when `winner` matches no linked character; the addon strips any `-Realm` suffix and NFC-normalizes it before signing, and the site also NFC-normalizes and strips `-Realm` before validating (C4) |
 | `method` | `"MS"`, `"OS"`, `"COUNCIL"`, `"BANK"`, `"DE"`, `"TIER"` | the addon sets MS/OS from the winner's roll (`/roll 100` = MS, `/roll 99` = OS by default, Settings) and `"MS"` when nothing else was chosen |
-| `note` | string 0..140 | optional; officers only (3.7.4) |
+| `note` | string 0..140 | optional; visible to officers before wishlists lock, and to every guild member once the raid instance's wishlist phase is locked (owner decision Dec 14 2026; 3.7.4) |
 | `at` | integer Unix s | when it was looted; within the event window (3.6.3) |
 | `ed` | integer Unix s, >= `at` | last edit time on the recorder's PC (= `at` when never edited) |
 | `was` | string GUID | optional: the previous winner when the winner was changed after the list was sent |
@@ -561,11 +562,11 @@ seconds, ids are site ids, GUIDs are `Player-...`.
 | `rosters` | guild | `{ rosters: [{ group, members: [{ guid\|null, name, class, spec\|null, role\|null, party\|null, slot\|null, signed }] }] }`, same raids and order as `raids`; members by party and slot, then the pool by name; `party: null` is the pool (Sign-ups in open mode, Bench in static). **No notes.** |
 | `chars` | guild | `{ chars: [{ guid, name, class, level, linkedAt? }] }` every linked character (with a GUID) of a guild member, by name (the loot "not linked" check). Optional `linkedAt` (Unix seconds): when the site last linked the character; left out by an older site, ignored by an older addon. Without the uploader this is how a link is confirmed (3.3.9). |
 | `specs` | guild | `{ specs: { <CLASS>: [{ label, role }] } }` = site `CLASS_SPECS` |
-| `loot` | guild | `{ loot: [{ event, group, boss, item, name, winner\|null, wname, method\|null, at, ed\|null }] }` last 30 days, newest first, at most 500; TMB rows too (`method`, `ed` null; `event`, `group`, `boss` null when TMB had none). **No notes.** |
+| `loot` | guild | `{ loot: [{ event, group, boss, item, name, winner\|null, wname, method\|null, at, ed\|null, note? }] }` last 30 days, newest first, at most 500; TMB rows too (`method`, `ed` null; `event`, `group`, `boss` null when TMB had none). Optional `note` (string 0..140) is present only when the raid instance's wishlist phase is locked (`phaseState === "locked"`, owner decision Dec 14 2026, C1); otherwise omitted from the guild section (officers still receive it in `officer.lootNotes`). |
 | `receipts` | guild | `{ receipts: [{ id, type, ok, error?, reason?, applied?, entries?, at }] }` every `signup` and `loot` envelope that verified in the last 7 days, accepted or refused (3.4), newest first; `at` = when the site read it |
 | `me` | chars | `{ user: { display }, chars: [{ guid, name, class, level, main }], signups: [{ group, guid, spec, role, at }], links: [{ guid, at }] }`; `signups` in active raids with `at` = the member's last sign-up change (3.5.3); `links` = links of the last 7 days. Left out when the caller has no linked character with a GUID |
 | `officer` | chars | only for callers with `ASSIGN` or `LOOT_IMPORT`: `{ notes: [{ group, guid, note }], lootNotes: [{ event, boss, item, winner, note }] }` |
-| `wishlists` | guild | the current phase's locked wishlists, council items and item bindings for the master looter's addon: 3.8.5. **Proposed, not built on the site yet** |
+| `wishlists` | guild | the active locked phase's wishlists, council items, item bindings and allowed relay `viewers` for the master looter's addon: 3.8.5. Built on both the addon and the site (C2, C7). |
 
 The addon's Characters list shows this WoW account's characters, then the `me.chars` it doesn't hold a link for (by GUID):
 characters of the same site account on another WoW account that shares the addon folder and `Feed.lua`. Those show as
@@ -608,8 +609,13 @@ Verification is spread over frames (`ns.ed25519Job(pub, msg, sig)`, `job:step(bu
 
 #### 3.7.4 Notes privacy
 
-Sign-up and loot notes travel only inside the signed string their author made (to the site) and in the `officer` section of
-an officer's own feed. They are never in a `guild` section, so never in a relayed section.
+- **Sign-up notes** travel only inside the signed string their author made (to the site) and in the `officer` section of an
+  officer's own feed. They are never in a `guild` section, so never in a relayed section.
+- **Loot notes** (owner decision Dec 14 2026, S3 / C1): visible to every guild member once the wishlist phase for that raid's
+  instance is locked (`phaseState === "locked"`); before that (or when there is no phase for the instance), only officers
+  (`ASSIGN` or `LOOT_IMPORT`) see them. Accordingly, the guild `loot` feed section carries an optional `note` (`string 0..140`)
+  on a row only when that raid instance's wishlist phase is locked, and the addon shows a row's note to everyone when the feed
+  carries it. The `officer` section's `lootNotes` stay as they are so officers always see loot notes even before lock.
 
 #### 3.7.5 `Feed.lua` (uploader -> addon)
 
@@ -751,7 +757,7 @@ fields; v1 rules apply to the v1 fields except where stated.
 `OS`, `bank` -> `BANK`, `disenchant` -> `DE`, `override` -> `MS`. Golden: `contract/golden/strings/loot.v2.txt/.json` (made
 by the addon, 3.8.7).
 
-#### 3.8.4 Site rules for `loot` v2 (for the site's follow-up PR)
+#### 3.8.4 Site rules for `loot` v2 (built on the site)
 
 1. Accept `loot` v2 on ingest (`ACCEPTED_VERSIONS.loot = [1, 2]`), with every v1 rule (who may send, event, merge, 3.6.2-3.6.4).
 2. Validate the new fields as in 3.8.3. An entry with an unknown `decision`, a field out of range, `rank` / `copy` /
@@ -762,16 +768,17 @@ by the addon, 3.8.7).
    follows the same rule.
 4. Store `decision` and `reason` with the award and show the reason in the **public loot record** on the website (not
    only to officers); also `rank`, `copy`, `tied` and `roll` for the record's detail.
-5. `bank` / `disenchant` without `winner`: an award to the guild bank or to disenchanting with no recipient; merge key
-   (event, boss, item, decision); nothing is struck through. With a `winner` (the banker or enchanter) nothing is struck
-   through either.
+5. `bank` / `disenchant` without `winner` (or whose `winner` GUID/name matches no site character, C6 / X2): an award to the
+   guild bank or to disenchanting stored winnerless (`characterId: null`, not refused as `unknown_winner`); merge key
+   (event, boss, item, decision); nothing is struck through. The addon keeps sending the banker/enchanter GUID when known;
+   with a linked `winner` nothing is struck through either.
 6. Every other decision marks the recipient's highest-ranked open copy of the item received (rules section 11), a council
    award too when the item is on an older locked list. A changed recipient (v1 `was`, or a new entry for the same item
    from the same boss with a newer `ed`) is an award correction: un-strike the old recipient's copy, strike the new one's.
 7. List `no_priority` entries in the receipt's `entries` like the other per-entry errors (3.7.2): the addon then shows
    that row as Refused on This raid, and the uploader counts it with the other refused entries of the list.
 
-#### 3.8.5 Feed section `wishlists` (guild scope)
+#### 3.8.5 Feed section `wishlists` (guild scope, relay-gated by `viewers`)
 
 Signed and read like every section (3.7.3). Body:
 
@@ -779,16 +786,23 @@ Signed and read like every section (3.7.3). Body:
 { "phase": { "id": "phase1", "name": "Phase 1", "raids": [2], "lockAt": 1764460800 },
   "council": [17182],
   "items": [ { "id": 17107, "unique": false, "boe": false } ],
+  "viewers": [ "Player-1234-0ABCDEF1", "Player-1234-0ABCDEF2" ],
   "lists": [ { "guid": "Player-1234-0ABCDEF2", "name": "Testwin", "class": "WARRIOR", "groups": [2], "lockedAt": 1764460800,
                "priority": true, "entries": [ [17107, 1, 1, 0] ] } ] }
 ```
 
-- `phase`: the current phase (the newest with a deadline): id, name, the raid groups it covers, `lockAt` (Unix s).
+- `phase`: the active locked phase: id, name, the raid groups it covers, `lockAt` (Unix s).
 - `council`: item ids reserved for the loot council (never on a list).
 - `items`: per listed or council item, `unique` (unique-equipped) and `boe` (binds when equipped). An item not here takes its
   binding from the client's item info; unknown means Bank stays off.
+- `viewers` (optional, owner decision Dec 14 2026, X1 / C2): array of character GUIDs — every linked character with a GUID of
+  every account whose access to others' lists is `"locked"` under the site rule (`phaseAccess(...).others === "locked"`,
+  including late joiners as soon as their list is locked and excluding accounts with an unlocked GM override). The section is
+  still signed with `scope: "guild"`. `Relay.lua` sends `wishlists` only to a requester whose character GUID is in `viewers`,
+  and `Sync.lua` accepts a relayed `wishlists` section only if the receiving player's GUID is in `viewers`. A feed without
+  `viewers` (old site) is treated as empty (never relayed).
 - `lists`: one per character with a locked list this phase: `groups` = the raid groups the character belongs to,
-  `lockedAt`, `priority` (**new**: `false` = this character has no wishlist priority this phase, rules section 6; a
+  `lockedAt`, `priority` (`false` = this character has no wishlist priority this phase, rules section 6; a
   missing `priority` means `true`), `entries` = `[itemId, rank, copyNumber, state]`, state 0 wanted, 1 struck through by
   the player, 2 received. Ranks are fixed with gaps. The addon uses only state-0 entries for the rank line.
 - Only locked lists are sent (rules section 5: lists are hidden until the deadline or until a late list is locked).
@@ -869,9 +883,10 @@ Constants: `client_id=guild-uploader`, `scope=ingest`, transaction 5 min, code 6
 | Code | Cause | Uploader treats as done? | UI sentence (`uploader/app/ui/upload-lines.js:98-126`) |
 |---|---|---|---|
 | (ok) | accepted | yes | "accepted" |
-| `duplicate` | envelope id seen | yes (`uploader/core/src/lib.rs:102`) | counted as accepted (`upload-lines.js:29`) |
-| `forbidden` | role check failed (`uploader.ts:38,55,78,83`) | no, resent next pass | "The site didn't accept the guild bank scan." / "...this." |
-| `bad_envelope` | missing fields, or payload parse failed | no | "The site couldn't use this scan." |
+| `duplicate` (no `prior`) | envelope id seen (previously accepted) | yes (`uploader/core/src/lib.rs`) | counted as accepted (`upload-lines.js:29`) |
+| `duplicate` (+ `prior`) | envelope id seen (previously rejected, C3 / X3) | **yes (final)** | shown as refused with the `prior` error code, never as "Sent" |
+| `forbidden` | role check failed (`uploader.ts:38,55,78,83`) | **yes (final, C3)** | "The site didn't accept the guild bank scan." / "...this." |
+| `bad_envelope` | missing fields, or payload parse failed | **yes (final, C3)** | "The site couldn't use this scan." |
 | `unknown_type` | type not in ingest map (`ingest/route.ts:25-27`) | no | "The site doesn't take this kind of scan yet." |
 | `bad_prefix`, `unsupported_version`, `decode_failed`, `too_large`, `not_linked`, `bad_sig`, `stale`, `not_allowed` | `site:src/lib/ingest.ts:28-43` | no | generic "The site didn't accept this."; `not_allowed` on a link: "The link code isn't yours, was used, or expired." |
 | `refused` (+ `reason`) | a `signup` v2 refused by the sign-up rules (3.5.2) | **yes (final)** | one sentence per reason code |
@@ -963,8 +978,8 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
     can't change them); the receipts section shows what arrived.
 22. ~~**The master looter's Bank / DE buttons only set the method.**~~ Fixed by the master-loot task (2026-12-02): Settings >
     Loot has a Banker and an Enchanter picked from guild members (mockup settings-loot, 3.8.2).
-23. **Master loot is proposed, not built on the site** (3.8): `loot` v2, the `wishlists` section, the `no_priority` entry
-    error and showing reasons in the public loot record. Until then an addon release must not make `loot` v2.
+23. ~~**Master loot is proposed, not built on the site** (3.8).~~ Built on the site (C7 / X6, 2026-12-14): `loot` v2, the
+    `wishlists` feed section (with `viewers`), the `no_priority` entry error and public override reasons are live on both repos.
 
 ---
 

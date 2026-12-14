@@ -12,6 +12,12 @@ so a PR that changes the addon adds a new dated section at the top. CI fails it 
   - Prevents duplicate rows after rolls lasting 60 seconds or more, preserves winnerless Bank / Disenchant rows when looted by hand, and reuses existing rows when loot window slot numbers shift on corpse reopen.
   - Starts recording automatically on the first eligible loot in a raid instance as well as on the first boss kill.
   - Matches overlapping guild raids by current raid instance and roster membership, records master looter / raid leader status during the raid so lists can still be sent after disbanding, and attributes trash drops as `"Trash"` (expiring the previous boss and identifying UBRS non-encounter bosses by creature ID).
+  - Recognizes Classic Forever raids (`Hyjal Summit`, `Barrow Deeps`) so `/reload` and corpse runs keep the session active.
+  - Updates the in-line wishlist rank list for items already awarded earlier in the same raid night before `/reload`.
+  - Checks party members (`party1..4`) and compares names case-insensitively in `loot.member` and `loot.give` (stripping `-Realm` on cross-realm candidates).
+  - Fixes changing a decided row to Bank or Disenchant via the Loot panel, shows the required override reason box on manual "Add an item" when skipping listed raiders, skips "not linked" warnings on winnerless Bank / Disenchant rows, and re-matches the raid before "Mark ready to send".
+  - Evicts stale cached character-scoped feed sections (`officer`, `me`) when a newer `Feed.lua` omits them.
+  - Shows loot notes from the guild `loot` feed to all members once a raid's wishlist phase is locked, gates relayed `wishlists` sections on `viewers` (owner decision Dec 14, 2026), strips `-Realm` and NFC-normalizes winner names before signing, and adds refusal messages for `role` and `dpsType` sign-up errors.
 
 ## 0.3.4 (Dec 10, 2026)
 
@@ -270,6 +276,13 @@ The version the app reports comes from `uploader/app/src-tauri/tauri.conf.json` 
 the release file names come from the `uploader-app-v<version>` tag (`.github/workflows/uploader-app-release.yml`).
 Nothing checks that they match, so bump them together. The tag builds a draft release, which is signed with
 `scripts/uploader-sign-release.sh` and then published.
+
+## 0.1.7 (Dec 14, 2026)
+- Treats `forbidden` and `bad_envelope` ingest refusals as final and surfaces `duplicate` responses carrying a `prior` rejection code as refused, never as "Sent" (not verified natively).
+- Retries SavedVariables reads on Windows file-lock errors and decodes invalid UTF-8 bytes lossily instead of silently skipping files (not verified natively).
+- Adds a background retry timer (10 s → 30 s → 2 min) after transient upload failures, rebinds the file watcher and resets kept feed revisions when the game folder changes, and watches `WTF/Account` and all account `SavedVariables` folders (not verified natively).
+- Caps ingest batches by JSON byte size (1.5 MiB) as well as count, bisects on HTTP 413, and preserves earlier batch progress if a later batch fails (not verified natively).
+- Surfaces per-entry loot refusal codes when 0 entries apply instead of showing "Sent", improves refusal messages (`role`, `dpsType`, `bad_sig`, `stale`, `not_linked`, `not_allowed`), uses a 60 s retry backoff on transient feed failures, and verifies `kid` on `same: true` feed sections (not verified natively).
 
 ## 0.1.5 (Nov 20, 2026)
 - Update now on Windows is one click: the verified installer runs in update mode with only a progress bar, keeps the

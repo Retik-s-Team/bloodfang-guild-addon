@@ -34,6 +34,8 @@ pub const TYPES: &[&str] = &["gbank", "recipes", "ranks", "signup", "loot", "lin
 /// `loot` v1 and v2 are both posted (v2 adds the master-loot decision fields, contract/SPEC.md 3.8).
 pub const VERSIONS: &[(&str, &str)] = &[("gbank", "1"), ("recipes", "1"), ("ranks", "1"), ("signup", "2"), ("loot", "1"), ("loot", "2"), ("link", "2")];
 const BATCH: usize = 20;
+/// Stay safely under the site's 2 MiB `/api/uploader/ingest` body cap (contract/SPEC.md 2.3, A13).
+const MAX_BATCH_BYTES: usize = 1_500_000;
 
 /// Whether the uploader posts `!BF:<ty>:v<ver>:` strings.
 pub fn accepted_version(ty: &str, ver: &str) -> bool { VERSIONS.iter().any(|(t, v)| *t == ty && *v == ver) }
@@ -166,6 +168,19 @@ impl Outcome {
             && self.prior.as_deref().map(|p| p.trim().is_empty()).unwrap_or(true)
     }
 
+    /// Distinct sanitized per-entry error codes on a `loot` result (A14).
+    pub fn entry_error_codes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(entries) = &self.entries {
+            for e in entries {
+                if is_code(&e.error) && !out.iter().any(|x| x == &e.error) {
+                    out.push(e.error.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// One short line for the window, `<type> <result>`: `signup accepted`,
     /// `loot accepted 2 (1 entry refused)`, `signup refused level`, `link taken`, `gbank bad_sig`,
     /// `ranks skipped (not_officer)`.
@@ -215,7 +230,14 @@ fn outcome_log(o: &Outcome) -> String {
     let ty = o.ty.as_deref().unwrap_or("?");
     match &o.skipped {
         Some(code) => format!("{ty} skipped ({code})"),
-        None if o.ok => format!("{ty} ok"),
+        None if o.ok => {
+            let codes = o.entry_error_codes();
+            if codes.is_empty() {
+                format!("{ty} ok")
+            } else {
+                format!("{ty} ok (applied {}, refused: {})", o.applied.unwrap_or(0), codes.join(", "))
+            }
+        }
         None if o.error.as_deref() == Some("duplicate") && o.prior.is_some() => {
             format!("{ty} duplicate (prior {})", o.prior.as_deref().unwrap_or("refused"))
         }
@@ -229,6 +251,8 @@ pub enum UploadError {
     RateLimited,
     Http(u16, String),
     Network(String),
+    /// SavedVariables file was locked or unreadable (retried like a transient error, A11).
+    Io(String),
     /// No SavedVariables file yet: the addon hasn't run (or saved) on this computer.
     NoSavedVariables(String),
     /// A problem on this computer before anything was sent (credential store, build settings).
@@ -241,6 +265,7 @@ impl std::fmt::Display for UploadError {
             UploadError::RateLimited => write!(f, "the site asked us to slow down; try again in a minute"),
             UploadError::Http(c, b) => write!(f, "the site answered {c}: {b}"),
             UploadError::Network(e) => write!(f, "couldn't reach the site: {e}"),
+            UploadError::Io(e) => write!(f, "couldn't read SavedVariables: {e}"),
             UploadError::NoSavedVariables(addon) => write!(f, "no SavedVariables for {addon} yet. Log in with the addon, then /reload"),
             UploadError::Local(e) => write!(f, "{e}"),
         }
@@ -397,16 +422,89 @@ pub fn run_all(files: &[PathBuf], site: &str, token: &str, state_path: &Path, ra
     Ok(report)
 }
 
+/// Read a SavedVariables file as UTF-8 (lossy on stray invalid bytes), retrying on Windows sharing locks (A11).
+fn read_saved_variables(path: &Path, retry: &update::Retry) -> std::io::Result<String> {
+    let mut attempt = 0u32;
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => return Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(e) if update::is_lock_error(&e) && attempt + 1 < retry.attempts => {
+                std::thread::sleep(std::time::Duration::from_millis(retry.base_ms.saturating_mul(1u64 << attempt.min(10))));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Split outbound strings into batches capped by both string count and JSON body byte length (A13).
+pub fn chunk_batches(todo: &[String], max_count: usize, max_bytes: usize) -> Vec<Vec<String>> {
+    let cap_count = max_count.max(1);
+    let mut batches: Vec<Vec<String>> = vec![];
+    let mut cur: Vec<String> = vec![];
+    let mut cur_bytes: usize = 16; // {"strings":[]}
+    for s in todo {
+        let add = s.len() + 3; // quotes + comma
+        if !cur.is_empty() && (cur.len() >= cap_count || cur_bytes.saturating_add(add) > max_bytes) {
+            batches.push(std::mem::take(&mut cur));
+            cur_bytes = 16;
+        }
+        cur_bytes = cur_bytes.saturating_add(add);
+        cur.push(s.clone());
+    }
+    if !cur.is_empty() {
+        batches.push(cur);
+    }
+    batches
+}
+
+fn post_chunk(
+    site: &str,
+    token: &str,
+    chunk: &[String],
+    state: &mut State,
+    state_path: &Path,
+    results: &mut Vec<(String, Outcome)>,
+) -> Result<(), UploadError> {
+    match post(site, token, chunk) {
+        Ok(out) => {
+            for (s, o) in chunk.iter().zip(out) {
+                if done(&o) { state.sent.insert(digest(s)); }
+                results.push((s.clone(), o));
+            }
+            let _ = state.save(state_path);
+            Ok(())
+        }
+        Err(UploadError::Http(413, _)) if chunk.len() > 1 => {
+            let mid = chunk.len() / 2;
+            post_chunk(site, token, &chunk[..mid], state, state_path, results)?;
+            post_chunk(site, token, &chunk[mid..], state, state_path, results)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn run_strings(files: &[PathBuf], site: &str, token: &str, state_path: &Path) -> Result<Report, UploadError> {
     let mut state = State::load(state_path);
     let mut all: Vec<String> = vec![];
     let mut seen = BTreeSet::new();
     let mut skipped = 0usize;
+    let mut read_err: Option<String> = None;
+    let retry = update::Retry::production();
     for f in files {
-        if let Ok(t) = fs::read_to_string(f) {
-            let (strings, other) = extract_counted(&t);
-            skipped += other;
-            all.extend(strings.into_iter().filter(|s| seen.insert(s.clone())));
+        match read_saved_variables(f, &retry) {
+            Ok(t) => {
+                let (strings, other) = extract_counted(&t);
+                skipped += other;
+                all.extend(strings.into_iter().filter(|s| seen.insert(s.clone())));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::warn("upload", &format!("SavedVariables disappeared before read: {e}"));
+            }
+            Err(e) => {
+                log::warn("upload", &format!("couldn't read SavedVariables: {e}"));
+                read_err = Some(e.to_string());
+            }
         }
     }
     if skipped > 0 {
@@ -415,16 +513,24 @@ fn run_strings(files: &[PathBuf], site: &str, token: &str, state_path: &Path) ->
     }
     let found = all.len();
     let todo: Vec<String> = all.into_iter().filter(|s| !state.sent.contains(&digest(s))).collect();
-    let mut results = vec![];
-    for chunk in todo.chunks(BATCH) {
-        let out = post(site, token, chunk)?;
-        for (s, o) in chunk.iter().zip(out) {
-            if done(&o) { state.sent.insert(digest(s)); }
-            results.push((s.clone(), o));
+    if todo.is_empty() {
+        if let Some(err) = read_err {
+            return Err(UploadError::Io(err));
         }
-        let _ = state.save(state_path);
     }
-    Ok(Report { found, sent: todo.len(), results, ranks: None, ranks_count: None })
+    let mut results = vec![];
+    for batch in chunk_batches(&todo, BATCH, MAX_BATCH_BYTES) {
+        if let Err(err) = post_chunk(site, token, &batch, &mut state, state_path, &mut results) {
+            if drops_saved_token(&err) || results.is_empty() {
+                return Err(err);
+            }
+            // Earlier batches were accepted and persisted; keep their results so the UI and Feed.lua reflect them (A13).
+            log::warn("upload", &format!("later batch failed after {} result(s); keeping earlier progress: {err}", results.len()));
+            break;
+        }
+    }
+    let sent = results.len();
+    Ok(Report { found, sent, results, ranks: None, ranks_count: None })
 }
 
 #[cfg(test)]
@@ -767,6 +873,71 @@ mod tests {
         let p = std::env::temp_dir().join(format!("gu-state-{}.json", std::process::id()));
         let mut s = State::default(); s.sent.insert("a".into()); s.save(&p).unwrap();
         assert!(State::load(&p).sent.contains("a")); let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn a11_reads_invalid_utf8_saved_variables_lossily() {
+        let dir = tempfile::tempdir().unwrap();
+        let sv = dir.path().join("WTF").join("Account").join("A").join("SavedVariables");
+        fs::create_dir_all(&sv).unwrap();
+        let mut bytes = b"ExampleDB = { note = \"".to_vec();
+        bytes.extend_from_slice(&[0xff, 0xfe]);
+        bytes.extend_from_slice(b"\", s = \"!BF:loot:v2:Ab9\" }\n");
+        let file = sv.join("Example.lua");
+        fs::write(&file, &bytes).unwrap();
+        let (site, _) = serve(vec![(200, r#"{"results":[{"type":"loot","ok":true,"applied":1}]}"#)]);
+        let r = run(&[file], &site, "upl_test", &dir.path().join("state.json")).unwrap();
+        assert_eq!((r.found, r.sent), (1, 1));
+    }
+
+    #[test]
+    fn a13_chunk_batches_respects_byte_limit_and_bisects_on_413() {
+        let big_a = format!("!BF:loot:v2:{}", "a".repeat(100));
+        let big_b = format!("!BF:loot:v2:{}", "b".repeat(100));
+        let batches = chunk_batches(&[big_a.clone(), big_b.clone()], 20, 150);
+        assert_eq!(batches.len(), 2);
+        // 413 on a 2-string batch bisects into two 1-string requests and persists both.
+        let dir = tempfile::tempdir().unwrap();
+        let sv = dir.path().join("Example.lua");
+        fs::write(&sv, "a = \"!BF:loot:v2:Aa1\" b = \"!BF:loot:v2:Bb2\"\n").unwrap();
+        let state = dir.path().join("state.json");
+        let (site, seen) = serve(vec![
+            (413, r#"{"error":"too_large"}"#),
+            (200, r#"{"results":[{"type":"loot","ok":true,"applied":1}]}"#),
+            (200, r#"{"results":[{"type":"loot","ok":true,"applied":1}]}"#),
+        ]);
+        let r = run(&[sv], &site, "upl_test", &state).unwrap();
+        assert_eq!(r.sent, 2);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(State::load(&state).sent.len(), 2);
+    }
+
+    #[test]
+    fn c5_is_code_accepts_camel_case_signup_reasons_and_a14_entry_codes() {
+        assert!(is_code("dpsType"));
+        assert!(is_code("role"));
+        assert!(!is_code("Not A Code"));
+        let o = Outcome {
+            ty: Some("signup".into()),
+            ok: false,
+            error: Some("refused".into()),
+            reason: Some("dpsType".into()),
+            ..Default::default()
+        };
+        assert_eq!(o.line(), "signup refused dpsType");
+        let loot_ref = Outcome {
+            ty: Some("loot".into()),
+            ok: true,
+            applied: Some(0),
+            entries: Some(vec![
+                EntryError { k: Some("1".into()), error: "no_priority".into() },
+                EntryError { k: Some("2".into()), error: "unknown_winner".into() },
+                EntryError { k: Some("3".into()), error: "no_priority".into() },
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(loot_ref.entry_error_codes(), vec!["no_priority".to_string(), "unknown_winner".to_string()]);
+        assert_eq!(outcome_log(&loot_ref), "loot ok (applied 0, refused: no_priority, unknown_winner)");
     }
 }
 

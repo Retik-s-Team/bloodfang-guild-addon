@@ -75,6 +75,23 @@ local function store(s, from)
   d.verified[vkey(s)] = { scope = s.scope, t = s.t, sig = s.sig }
 end
 
+-- Whether `playerGuid` is listed in the `wishlists` section's `viewers` array (SPEC 3.8.5 / C2).
+-- An old site feed without `viewers` treats it as empty (no relay).
+function feed.wishlistViewer(s, playerGuid)
+  if type(playerGuid) ~= "string" or playerGuid == "" then return false end
+  local data
+  if type(s) == "table" and type(s.body) == "string" then
+    if s == sections.wishlists then data = feed.get("wishlists") else data = ns.jsonDecode(s.body) end
+  elseif s == nil then
+    data = feed.get("wishlists")
+  end
+  if type(data) ~= "table" or type(data.viewers) ~= "table" then return false end
+  for _, g in ipairs(data.viewers) do
+    if g == playerGuid then return true end
+  end
+  return false
+end
+
 -- Offers a section from Feed.lua ("file") or a relay ("relay:<sender>"). Returns "queued", "used" or why it was dropped.
 function feed.offer(s, from)
   if not feed.available() then return "nokey" end
@@ -82,6 +99,8 @@ function feed.offer(s, from)
   local relayed = from and from:sub(1, 6) == "relay:"
   local list = scopeGuids(s.scope)
   if list and (relayed or not list[guid()]) then return "scope" end
+  -- Relayed wishlists are accepted only when this character's GUID is listed in `viewers` (SPEC 3.8.5 / C2).
+  if relayed and s.name == "wishlists" and not feed.wishlistViewer(s, guid()) then return "scope" end
   local have = sections[s.name]
   if have and (have.t > s.t or (have.t == s.t and have.rev == s.rev)) then return "older" end
   if ns.toHex(ns.sha256(s.body)):sub(1, 16) ~= s.rev:lower() then return "rev" end
@@ -151,8 +170,30 @@ function feed.load()
   local F = _G[ADDON .. "Feed"]
   feed.file = nil
   if type(F) == "table" and F.feed == 1 and type(F.sections) == "table" then
-    feed.file = { fetched = tonumber(F.fetched), kid = F.kid }
+    local fetched = tonumber(F.fetched)
+    feed.file = { fetched = fetched, kid = F.kid }
     if feed.available() and F.kid == feed.kid() then
+      -- Evict cached chars: sections omitted by a newer Feed.lua snapshot (A19: e.g. demoted officer or unlinked char).
+      local prevFetched = tonumber(d.feedCache.fileFetched) or 0
+      local g = guid()
+      if fetched and fetched >= prevFetched and g then
+        local presentChars = {}
+        for _, s in ipairs(F.sections) do
+          if type(s) == "table" and type(s.name) == "string" and type(s.scope) == "string" then
+            local sg = scopeGuids(s.scope)
+            if sg and sg[g] then presentChars[s.name] = true end
+          end
+        end
+        if type(d.feedCache.chars[g]) == "table" then
+          for name in pairs(d.feedCache.chars[g]) do
+            if not presentChars[name] then
+              d.feedCache.chars[g][name] = nil
+              if sections[name] and scopeGuids(sections[name].scope) then sections[name] = nil end
+            end
+          end
+        end
+        d.feedCache.fileFetched = fetched
+      end
       for _, s in ipairs(F.sections) do
         local r = feed.offer(s, "file")
         local have = type(s) == "table" and sections[s.name]
@@ -272,6 +313,18 @@ function feed.receipt(id)
   for _, r in ipairs(list("receipts", "receipts")) do if r.id == id then return r end end
 end
 function feed.lootHistory() return list("loot", "loot") end
+-- Loot row note: visible to everyone when the guild `loot` feed carries `note` (locked phase, S3/C1),
+-- otherwise officers see it from the `officer` section's `lootNotes`.
+function feed.lootNote(r)
+  if type(r) ~= "table" then return nil end
+  if type(r.note) == "string" and r.note ~= "" then return r.note end
+  local o = feed.get("officer")
+  for _, n in ipairs((o and o.lootNotes) or {}) do
+    if n.event == r.event and n.boss == r.boss and n.item == r.item and n.winner == r.winner and type(n.note) == "string" and n.note ~= "" then
+      return n.note
+    end
+  end
+end
 function feed.officerNote(group, g)
   local o = feed.get("officer")
   for _, n in ipairs((o and o.notes) or {}) do if n.group == group and n.guid == g then return n.note end end
