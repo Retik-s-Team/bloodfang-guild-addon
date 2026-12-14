@@ -298,10 +298,11 @@ for k, r in out.items():
 print("all addon tests passed")
 
 # ---------- newer requirement tests (each module also runs alone) ----------
-import crypto_test, sync_test, ml_test
+import crypto_test, sync_test, ml_test, repair_warn_test
 crypto_test.main()
 sync_test.main()
 ml_test.main()
+repair_warn_test.main()
 if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui_test.py")):
     import ui_test
     ui_test.main()
