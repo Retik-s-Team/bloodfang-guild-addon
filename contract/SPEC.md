@@ -89,7 +89,7 @@ The JSON is an object (`site:src/lib/addon-codec.ts:61`). Built at `addon/Core.l
 | Field | Type | Meaning | Site check |
 |---|---|---|---|
 | `id` | string, 32 lower hex | random envelope id (`addon/Codec.lua:167-171`) | `/^[0-9a-f-]{8,64}$/i`, dedupe (`site:src/lib/ingest.ts:32,43`) |
-| `t` | integer, Unix seconds | `GetServerTime()` | number; 30 days back to 24 h ahead (`site:src/lib/ingest.ts:41`) |
+| `t` | integer, Unix seconds | `GetServerTime()` | number; 30 days back to 15 minutes ahead (owner decision, Dec 14 2026; all times are Unix epoch seconds in UTC, local time only at display) (`site:src/lib/ingest.ts:41`) |
 | `addon` | string | addon version from the `.toc` (`addon/Core.lua:3`) | stored only if `^\d{1,4}\.\d{1,4}\.\d{1,4}$` (`site:src/lib/ingest.ts:47-49`) |
 | `char` | object `{guid, name, realm}` | signing character (`addon/Core.lua:20-23`) | `char.guid` string, must be a linked character (`site:src/lib/ingest.ts:32,35`) |
 | `p` | object | type payload (section 3) | object (`site:src/lib/ingest.ts:32`) |
@@ -401,7 +401,7 @@ up, so posting the same string again answers `{ ok: false, error: "duplicate", p
 with that code, never as "Sent". Strings that never verified (`bad_sig`, `stale`, `not_linked`, decoder errors) leave no row
 and no receipt; only the uploader sees their error, in the ingest response.
 
-Replay: the envelope id is single use (4.3 `duplicate`) and `t` must be within 30 days back / 24 h ahead (2.4). The
+Replay: the envelope id is single use (4.3 `duplicate`) and `t` must be within 30 days back / 15 minutes ahead (2.4). The
 ordering rules (3.5.3, 3.6.4) stop an old string from undoing a newer change.
 
 ### 3.5 `signup` v2: raid sign-ups in game
@@ -482,7 +482,7 @@ Entry:
 | `method` | `"MS"`, `"OS"`, `"COUNCIL"`, `"BANK"`, `"DE"`, `"TIER"` | the addon sets MS/OS from the winner's roll (`/roll 100` = MS, `/roll 99` = OS by default, Settings) and `"MS"` when nothing else was chosen |
 | `note` | string 0..140 | optional; visible to officers before wishlists lock, and to every guild member once the raid instance's wishlist phase is locked (owner decision Dec 14 2026; 3.7.4) |
 | `at` | integer Unix s | when it was looted; within the event window (3.6.3) |
-| `ed` | integer Unix s, >= `at` | last edit time on the recorder's PC (= `at` when never edited) |
+| `ed` | integer Unix s, >= `at` | last edit time on the recorder's PC (= `at` when never edited); at most 15 minutes after the site's clock, else the entry is refused as `bad_entry`; the site stores it as a UTC instant, never later than its own now |
 | `was` | string GUID | optional: the previous winner when the winner was changed after the list was sent |
 | `gone` | `true` | optional: the entry was removed after the list was sent |
 
