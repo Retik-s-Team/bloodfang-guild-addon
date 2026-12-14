@@ -326,7 +326,7 @@ local function newAccountId()
 end
 ns.WINDOW_SCALE_MIN, ns.WINDOW_SCALE_MAX = 0.6, 1.4
 -- The settings this build uses (Settings page, Comms, the window's position).
-local SETTINGS = { location = true, toast = true, pos = true, banker = true, enchanter = true, minimap = true }
+local SETTINGS = { location = true, toast = true, pos = true, banker = true, enchanter = true, minimap = true, repairWarn = true }
 
 -- All saved data is account-wide (## SavedVariables, one file per WoW account); characters are keyed by GUID.
 ns.on("ADDON_LOADED", function(name)
@@ -336,8 +336,10 @@ ns.on("ADDON_LOADED", function(name)
   d.toons, d.relay, d.verified = d.toons or {}, d.relay or {}, d.verified or {}
   d.feedCache = d.feedCache or { guild = {}, chars = {} }
   d.loot = d.loot or { sessions = {} }
+  d.repairWarn = d.repairWarn or {}
   if type(d.account) ~= "string" or not d.account:match("^%x+$") then d.account = newAccountId() end
   if d.settings.location == nil then d.settings.location = true end -- on by default, opt-out (SPEC §18)
+  if d.settings.repairWarn == nil then d.settings.repairWarn = true end
   -- Older builds kept the window scale in settings.scale: it becomes windowScale (set by the window's resize grip; nil =
   -- 100%). Then every setting this build doesn't use (the old roll convention, the old scale) is dropped.
   local legacy = tonumber(d.settings.scale)

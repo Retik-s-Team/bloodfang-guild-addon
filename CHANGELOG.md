@@ -4,7 +4,7 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
-## 0.3.5 (Dec 14, 2026)
+## 0.3.6 (Dec 14, 2026)
 
 - Loot tracker and master loot fixes (not verified in game):
   - Tracks loot at or above the group's loot threshold (`C_PartyInfo.GetLootThreshold` / `GetLootThreshold`, falling back to Rare when unreadable) instead of a fixed Epic minimum.
@@ -18,6 +18,10 @@ so a PR that changes the addon adds a new dated section at the top. CI fails it 
   - Fixes changing a decided row to Bank or Disenchant via the Loot panel, shows the required override reason box on manual "Add an item" when skipping listed raiders, skips "not linked" warnings on winnerless Bank / Disenchant rows, and re-matches the raid before "Mark ready to send".
   - Evicts stale cached character-scoped feed sections (`officer`, `me`) when a newer `Feed.lua` omits them.
   - Shows loot notes from the guild `loot` feed to all members once a raid's wishlist phase is locked, gates relayed `wishlists` sections on `viewers` (owner decision Dec 14, 2026), strips `-Realm` and NFC-normalizes winner names before signing, and adds refusal messages for `role` and `dpsType` sign-up errors.
+
+## 0.3.5 (Dec 14, 2026)
+
+- Guild-raid repair warning: when you join a guild raid (a raid group where at least half the members are in your guild) and any equipped item is below 100% durability, a dismissible popup and a chat line remind you to repair (not verified in game). Fires once per raid join (survives a `/reload` while in the raid, and resets when you leave). Can be turned off in Settings > General ("Warn me to repair when I join a guild raid", on by default).
 
 ## 0.3.4 (Dec 10, 2026)
 
