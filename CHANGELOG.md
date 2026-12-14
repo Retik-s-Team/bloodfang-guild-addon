@@ -4,6 +4,10 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
+## 0.3.5 (Dec 14, 2026)
+
+- Guild-raid repair warning: when you join a guild raid (a raid group where at least half the members are in your guild) and any equipped item is below 100% durability, a dismissible popup and a chat line remind you to repair (not verified in game). Fires once per raid join (survives a `/reload` while in the raid, and resets when you leave). Can be turned off in Settings > General ("Warn me to repair when I join a guild raid", on by default).
+
 ## 0.3.4 (Dec 10, 2026)
 
 - Raid roster, Invite all: invites now go out one at a time, about 0.3 s apart, instead of all in the same moment. Testing on a Classic-era client showed that inviting everyone at once didn't work (not verified in game).
