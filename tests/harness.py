@@ -141,7 +141,9 @@ local function unhex(h) return (h:gsub("..", function(x) return string.char(tonu
 function E2E_TAKE_SENT() local out = {} for i, m in ipairs(E2E_SENT) do out[i] = { prefix = m.prefix, hex = hex(m.msg), channel = m.channel, target = m.target } end E2E_SENT = {} return out end
 function E2E_DELIVER_HEX(prefix, h, channel, sender) E2E_DELIVER(prefix, unhex(h), channel, sender) end
 GetRealZoneText = function() return (E2E_INSTANCE and E2E_INSTANCE.zone) or "Eastern Kingdoms" end
-GetSubZoneText = function() return "" end
+GetSubZoneText = function() return E2E_SUBZONE or "" end
+GetMinimapZoneText = function() return E2E_MINIMAP_ZONE or "" end
+CombatLogGetCurrentEventInfo = function() if E2E_CLEU then return unpack(E2E_CLEU) end end
 InCombatLockdown = function() return E2E_COMBAT == true end
 -- E2E_INSTANCE = { name, typ ("raid"|"none"|...), mapId, max, zone }. typ "none" or unset is the open world:
 -- GetInstanceInfo still returns the continent name, as the client does.
@@ -158,9 +160,10 @@ GetInstanceInfo = function()
   return (i and i.name) or "Eastern Kingdoms", "none", 0, "", 0, 0, false, (i and i.mapId) or 0
 end
 IsInRaid = function() return E2E_RAID ~= nil end
-IsInGroup = function() return E2E_RAID ~= nil end
-GetNumGroupMembers = function() return E2E_RAID and #E2E_RAID or 0 end
+IsInGroup = function() return E2E_RAID ~= nil or E2E_PARTY ~= nil end
+GetNumGroupMembers = function() return E2E_RAID and #E2E_RAID or (E2E_PARTY and (#E2E_PARTY + 1) or 0) end
 -- E2E_RAID = { { name, class file, guid, rank (2 leader, 1 assist), isML }, ... }
+-- E2E_PARTY = { { name, class file, guid }, ... } for party1..party4 (nil in raid tests)
 GetRaidRosterInfo = function(i)
   local m = E2E_RAID and E2E_RAID[i]
   if not m then return nil end
@@ -168,10 +171,11 @@ GetRaidRosterInfo = function(i)
 end
 UnitIsGroupLeader = function(u) return u == "player" and E2E_LEADER == true end
 local function raidMember(u) local i = type(u) == "string" and tonumber(u:match("^raid(%d+)$")) return i and E2E_RAID and E2E_RAID[i] end
-UnitGUID = function(u) if u == nil or u == "player" then return E2E_GUID end local m = raidMember(u) return m and m[3] end
-UnitName = function(u) if u == "player" then return E2E_NAME or "Testchar", nil end local m = raidMember(u) return m and m[1] end
+local function partyMember(u) local i = type(u) == "string" and tonumber(u:match("^party(%d+)$")) return i and E2E_PARTY and E2E_PARTY[i] end
+UnitGUID = function(u) if u == nil or u == "player" then return E2E_GUID end local m = raidMember(u) or partyMember(u) return m and m[3] end
+UnitName = function(u) if u == "player" then return E2E_NAME or "Testchar", nil end local m = raidMember(u) or partyMember(u) return m and m[1] end
 local unitClass = UnitClass
-UnitClass = function(u) if u == nil or u == "player" then return unitClass(u) end local m = raidMember(u) if m then return m[2], m[2] end end
+UnitClass = function(u) if u == nil or u == "player" then return unitClass(u) end local m = raidMember(u) or partyMember(u) if m then return m[2], m[2] end end
 date = os.date
 UnitIsUnit = function(a, b) return a == b end
 GetLootMethod = function() return E2E_LOOT_METHOD or "group", E2E_ML_PARTY, E2E_ML_RAID end
@@ -180,7 +184,14 @@ GetNumLootItems = function() return E2E_LOOT and #E2E_LOOT or 0 end
 GetLootSlotInfo = function(i) local l = E2E_LOOT and E2E_LOOT[i] if l then return l.icon or 134400, l.name, 1, nil, l.quality or 4 end end
 GetLootSlotLink = function(i) local l = E2E_LOOT and E2E_LOOT[i] if l then return l.link or ("|cffa335ee|Hitem:" .. l.item .. "::::::::60:::::|h[" .. l.name .. "]|h|r") end end
 GetLootThreshold = function() return 4 end
-GetMasterLootCandidate = function(slot, i) local m = E2E_RAID and E2E_RAID[i] return m and m[1] end
+GetMasterLootCandidate = function(slot, i)
+  if E2E_RAID then local m = E2E_RAID[i] return m and m[1] end
+  if E2E_PARTY then
+    if i == 1 then return E2E_NAME or "Testchar" end
+    local m = E2E_PARTY[i - 1]
+    return m and m[1]
+  end
+end
 E2E_GIVEN = {}
 GiveMasterLoot = function(slot, i) E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i } end
 -- E2E_ITEMS[id] = { name, quality, icon }
@@ -216,7 +227,9 @@ KNOWN_EVENTS = ["ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER
                 # master loot (Classic Era 1.15 API names; not checked against the wowless data here)
                 "START_LOOT_ROLL", "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER",
                 # Invite all redraws on a leader change (Classic Era 1.15 API name; not checked against the wowless data here)
-                "PARTY_LEADER_CHANGED"]
+                "PARTY_LEADER_CHANGED",
+                # Test-raid boss kill and subzone detection (gated behind ns.TEST_RAIDS)
+                "BOSS_KILL", "COMBAT_LOG_EVENT_UNFILTERED", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "ZONE_CHANGED_NEW_AREA"]
 
 
 def toc_files():
@@ -233,7 +246,7 @@ def toc_files():
     return out
 
 
-def new(label="luajit", guid=GUID, t0=T0, pubkey=FEED_PUB, feed_lua=None, db=None, ui=True, strict=None, site_url=None):
+def new(label="luajit", guid=GUID, t0=T0, pubkey=FEED_PUB, feed_lua=None, db=None, ui=True, strict=None, site_url=None, test_raids=False):
     """A fresh runtime with the addon loaded.
     feed_lua: text of a Feed.lua (contract/SPEC.md 3.7.5), run before the addon files as the client would.
     db: Lua source of the <Addon>DB table (default: this character linked with SECRET).
@@ -260,6 +273,8 @@ def new(label="luajit", guid=GUID, t0=T0, pubkey=FEED_PUB, feed_lua=None, db=Non
     ns.title = "Guild Addon"
     if site_url is not None:
         ns.siteUrl = site_url
+    if test_raids:
+        ns.TEST_RAIDS = True
     run = lua.eval("function(src, name, ns) local f = assert(loadstring(src, name)) return f('%s', ns) end" % ADDON)
     if feed_lua is not None:
         run(feed_lua, "Feed.lua", ns)
