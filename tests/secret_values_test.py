@@ -48,7 +48,7 @@ canaccessvalue = function(v) return not isSecret(v) end
 local mt = getmetatable("")
 local lib = mt.__index
 mt.__index = function(s, k)
-  if isSecret(s) then error("attempt to index a secret string value, while execution tainted by 'Bloodfang'", 2) end
+  if isSecret(s) then error("attempt to index a secret string value, while execution tainted by 'SomeAddon'", 2) end
   return lib[k]
 end
 local oldlen, oldcat = mt.__len, mt.__concat
