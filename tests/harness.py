@@ -229,7 +229,7 @@ KNOWN_EVENTS = ["ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER
                 # Invite all redraws on a leader change (Classic Era 1.15 API name; not checked against the wowless data here)
                 "PARTY_LEADER_CHANGED",
                 # Test-raid boss kill and subzone detection (gated behind ns.TEST_RAIDS)
-                "BOSS_KILL", "COMBAT_LOG_EVENT_UNFILTERED", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "ZONE_CHANGED_NEW_AREA"]
+                "BOSS_KILL", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "ZONE_CHANGED_NEW_AREA"]
 
 
 def toc_files():

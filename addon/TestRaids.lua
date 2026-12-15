@@ -175,7 +175,7 @@ local function inBrs()
   return mapId == BRS_MAP or name == LBRS_NAME or name == UBRS_NAME or name == "Blackrock Spire"
 end
 
--- Strong (boss) signal from a creature ID seen in UNIT_DIED, GetLootSourceInfo, or target corpse.
+-- Strong (boss) signal from a creature ID seen in GetLootSourceInfo or the target corpse.
 function tr.onNpcSeen(npcId)
   if not tr.enabled() or not npcId then return nil end
   local wing = tr.wingForNpc(npcId)
@@ -234,26 +234,6 @@ if ns.on then
   ns.on("PLAYER_LOGIN", function()
     if tr.enabled() then
       ns.print("TEST BUILD: Ragefire Chasm recording enabled (LBRS/UBRS split active)")
-    end
-  end)
-
-  ns.on("COMBAT_LOG_EVENT_UNFILTERED", function()
-    if not tr.enabled() then return end
-    if type(CombatLogGetCurrentEventInfo) ~= "function" then return end
-    local ok, _, subevent, _, _, _, _, _, destGuid = pcall(CombatLogGetCurrentEventInfo)
-    if not ok or ns.unusable(subevent) or subevent ~= "UNIT_DIED" then return end
-    local npcId = npcIdFromGuid(destGuid)
-    if not npcId then return end
-    local b = RFC_BOSSES[npcId] or LBRS_BOSSES[npcId] or UBRS_BOSSES[npcId]
-    if not b then return end
-    local mapId = currentMapId()
-    if b.mapId ~= mapId then return end
-    if b.mapId == BRS_MAP then
-      wing229, wing229Locked = b.instance, true
-      if ns.loot and ns.loot.setInstanceWing then ns.loot.setInstanceWing(BRS_MAP, b.instance, true) end
-    end
-    if ns.loot and ns.loot.recordBossKill then
-      ns.loot.recordBossKill(b.name, b.enc, destGuid)
     end
   end)
 

@@ -761,7 +761,7 @@ local function award(s, who, link)
   end
 end
 
--- Record a boss kill detected outside ENCOUNTER_END (UNIT_DIED / BOSS_KILL in TestRaids.lua).
+-- Record a boss kill detected outside ENCOUNTER_END (BOSS_KILL in TestRaids.lua).
 function loot.recordBossKill(name, enc, src)
   local t = now()
   local dup = lastBoss and lastBoss.countedAt and (t - lastBoss.countedAt) <= 10 and (

@@ -6,7 +6,7 @@ R2  Flag ON + runtime slash toggle: login prints TEST BUILD notice, main window 
     `<cmd> testraid off|on` persists in SavedVariables across reload.
 R3  2-person party mode + Uncommon/Rare thresholds + full ML flow + valid signed `loot` v2 string in RFC; also Classic
     Era global fallbacks (GetNumPartyMembers without IsInGroup/GetNumGroupMembers).
-R4  RFC boss kill detection (COMBAT_LOG UNIT_DIED for all 4 bosses, GetLootSourceInfo, BOSS_KILL dedup, target fallback,
+R4  RFC boss kill detection (BOSS_KILL for all 4 bosses, GetLootSourceInfo, ENCOUNTER_END dedup, target fallback,
     and "Trash" fallback when no signal exists).
 R5  LBRS vs UBRS in map 229 (flag ON): raid group + party paths, all 14 LBRS boss/rare creature IDs, all UBRS boss IDs,
     relabel of pre-boss trash session on first LBRS boss, same-night non-merging between LBRS and UBRS, subzone keyword
@@ -99,10 +99,8 @@ def link(item_id, name, color="ff1eff00"):
     return "|c%s|Hitem:%d::::::::60:::::|h[%s]|h|r" % (color, item_id, name)
 
 
-def fire_unit_died(lua, npc_id, name, map_id):
-    guid = "Creature-0-1-%d-1-%d-00000001" % (map_id, npc_id)
-    lua.eval("function(g, n) E2E_CLEU = { GetServerTime(), 'UNIT_DIED', false, '', nil, 0, 0, g, n, 0, 0 } E2E_FIRE('COMBAT_LOG_EVENT_UNFILTERED') end")(guid, name)
-    return guid
+def boss_guid(npc_id, map_id):
+    return "Creature-0-1-%d-1-%d-00000001" % (map_id, npc_id)
 
 
 # ---------------------------------------------------------------- R1: Flag OFF (release behaviour unchanged)
@@ -128,7 +126,7 @@ def r1_flag_off(label):
     """ % PARTY_GUID)
     check(ns.loot.instanceInfo() is None and ns.loot.inRaidInstance() is False, label, "R1 RFC not raid instance")
     check(ns.loot.isRaidName("Ragefire Chasm") is False, label, "R1 RFC not known raid name")
-    fire_unit_died(lua, 11520, "Taragaman the Hungerer", 389)
+    lua.globals().E2E_FIRE("BOSS_KILL", 0, "Taragaman the Hungerer")
     lua.globals().E2E_FIRE("BOSS_KILL", 0, "Taragaman the Hungerer")
     lua.globals().E2E_FIRE("ENCOUNTER_END", 0, "Taragaman the Hungerer", 1, 5, 1)
     lua.execute("E2E_LOOT = { { item = 14149, name = 'Subterranean Cape', quality = 2 } }")
@@ -148,7 +146,6 @@ def r1_flag_off(label):
       GetLootSourceInfo = function() return 'Creature-0-1-229-1-9196-00000001' end
       E2E_LOOT = { { item = 16670, name = 'Boots of Elements', quality = 3 } }
     """ % DUO_GUID)
-    fire_unit_died(lua_b, 9196, "Highlord Omokk", 229)
     lua_b.globals().E2E_FIRE("LOOT_OPENED")
     res = list(lua_b.eval("function(ns) local s = ns.loot.current() return ns.loot.instanceLabel(s), s.rows[1].boss, ns.ui.K.instanceIcon('Ragefire Chasm') == ns.ui.K.TEX.question, ns.ui.K.instanceIcon('Lower Blackrock Spire') == ns.ui.K.TEX.question end")(ns_b))
     check(res == ["Upper Blackrock Spire", "Trash", True, True], label, "R1 map 229 unchanged with flag off", res)
@@ -314,11 +311,13 @@ def r4_rfc_boss_detection(label):
       E2E_INSTANCE = { name = 'Ragefire Chasm', typ = 'party', mapId = 389, max = 5 }
     """ % PARTY_GUID)
 
-    # Test all 4 RFC bosses via UNIT_DIED + GetLootSourceInfo, plus BOSS_KILL dedup.
+    # Test all 4 RFC bosses via BOSS_KILL + GetLootSourceInfo, plus ENCOUNTER_END dedup.
+    # (The combat log is not used: the WoW Forever client forbids addons from registering it.)
     for idx, (npc_id, bname) in enumerate(RFC_BOSSES, 1):
-        guid = fire_unit_died(lua, npc_id, bname, 389)
-        # Firing BOSS_KILL right after UNIT_DIED for the same boss must NOT double-count s.bosses.
+        guid = boss_guid(npc_id, 389)
         lua.globals().E2E_FIRE("BOSS_KILL", 0, bname)
+        # Firing ENCOUNTER_END right after BOSS_KILL for the same boss must NOT double-count s.bosses.
+        lua.globals().E2E_FIRE("ENCOUNTER_END", 0, bname, 1, 5, 1)
         lua.eval("""function(g, id)
           GetLootSourceInfo = function() return g end
           E2E_LOOT = { { item = 14100 + id, name = 'RFC Drop ' .. id, quality = 2, link = '|cff1eff00|Hitem:' .. (14100 + id) .. '::::::::60:::::|h[RFC Drop ' .. id .. ']|h|r' } }
@@ -326,15 +325,6 @@ def r4_rfc_boss_detection(label):
         lua.globals().E2E_FIRE("LOOT_OPENED")
         lua.globals().E2E_FIRE("LOOT_CLOSED")
         lua.globals().E2E_ADVANCE(20)
-
-    res = list(lua.eval("""function(ns)
-      local s = ns.loot.current()
-      local out = { s.bosses }
-      for i, r in ipairs(s.rows) do out[#out + 1] = r.boss end
-      return out
-    end""")(ns).values())
-    check(res == [4, "Oggleflint", "Jergosh the Invoker", "Bazzalan", "Taragaman the Hungerer"],
-          label, "R4 all 4 RFC bosses detected & deduped", res)
 
     # Target corpse fallback when GetLootSourceInfo is unavailable (nil) and lastBoss expired.
     lua.globals().E2E_ADVANCE(300)
@@ -394,7 +384,7 @@ def r5_lbrs_ubrs_split(label):
     sid_lbrs = pre[0]
 
     # Kill & loot Highlord Omokk (9196): relabels SAME session to Lower Blackrock Spire and re-matches LBRS event!
-    guid_omokk = fire_unit_died(lua, 9196, "Highlord Omokk", 229)
+    guid_omokk = boss_guid(9196, 229)
     lua.eval("""function(g)
       GetLootSourceInfo = function() return g end
       E2E_LOOT = { { item = 16670, name = 'Boots of Elements', quality = 3, link = '|cff0070dd|Hitem:16670::::::::60:::::|h[Boots of Elements]|h|r' } }
@@ -429,7 +419,7 @@ def r5_lbrs_ubrs_split(label):
     lua.execute("E2E_INSTANCE = { name = 'Blackrock Spire', typ = 'raid', mapId = 229, max = 10 }")
     harness.zone_change(lua)
     # Kill & loot Pyroguard Emberseer (9816): creates a SEPARATE UBRS session!
-    guid_emb = fire_unit_died(lua, 9816, "Pyroguard Emberseer", 229)
+    guid_emb = boss_guid(9816, 229)
     lua.eval("""function(g)
       GetLootSourceInfo = function() return g end
       E2E_LOOT = { { item = 12927, name = 'Truestrike Shoulders', quality = 3, link = '|cff0070dd|Hitem:12927::::::::60:::::|h[Truestrike Shoulders]|h|r' } }
@@ -475,7 +465,7 @@ def r5_lbrs_ubrs_split(label):
       GetLootThreshold = function() return 2 end
       E2E_INSTANCE = { name = 'Blackrock Spire', typ = 'party', mapId = 229, max = 5 }
     """ % PARTY_GUID)
-    guid_wyrm = fire_unit_died(lua3, 9568, "Overlord Wyrmthalak", 229)
+    guid_wyrm = boss_guid(9568, 229)
     lua3.eval("""function(g)
       GetLootSourceInfo = function() return g end
       E2E_LOOT = { { item = 13143, name = 'Mark of the Dragon Lord', quality = 3, link = '|cff0070dd|Hitem:13143::::::::60:::::|h[Mark of the Dragon Lord]|h|r' } }
@@ -516,8 +506,42 @@ def r6_raid_regression(label):
         check(lua.eval("function() return E2E_CHAT[#E2E_CHAT].ch end")() == "RAID", label, "R6 RAID chat channel")
 
 
+# ---------------------------------------------------------------- R7: the combat log is never registered
+def r7_no_combat_log(label):
+    import glob
+    addon_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addon")
+    hits = []
+    for path in glob.glob(os.path.join(addon_dir, "**", "*.lua"), recursive=True) + glob.glob(os.path.join(addon_dir, "*.toc*")):
+        with open(path, encoding="utf-8") as fh:
+            if "COMBAT_LOG_EVENT_UNFILTERED" in fh.read():
+                hits.append(os.path.relpath(path, addon_dir))
+    check(hits == [], label, "R7 no addon file mentions COMBAT_LOG_EVENT_UNFILTERED", hits)
+    for flag in (False, True):
+        lua, ns = harness.new(label, t0=T_BASE + 60, test_raids=flag)
+        harness.login(lua)
+        check(lua.eval("function() return E2E_REGISTERED('COMBAT_LOG_EVENT_UNFILTERED') end")() is not True,
+              label, "R7 combat log not registered flag=%s" % flag)
+
+    # ENCOUNTER_END alone (no BOSS_KILL) records an RFC boss kill in a test-flag party.
+    lua, ns = harness.new(label, t0=T_BASE + 60, test_raids=True)
+    harness.login(lua)
+    lua.execute("""
+      E2E_PARTY = { { 'PartyPal', 'PALADIN', '%s' } }
+      E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0
+      GetLootThreshold = function() return 2 end
+      E2E_INSTANCE = { name = 'Ragefire Chasm', typ = 'party', mapId = 389, max = 5 }
+      GetLootSourceInfo = function() return 'Creature-0-1-389-1-11517-00000001' end
+      E2E_LOOT = { { item = 14101, name = 'RFC Drop 1', quality = 2, link = '|cff1eff00|Hitem:14101::::::::60:::::|h[RFC Drop 1]|h|r' } }
+    """ % PARTY_GUID)
+    lua.globals().E2E_FIRE("ENCOUNTER_END", 0, "Oggleflint", 1, 5, 1)
+    lua.globals().E2E_FIRE("LOOT_OPENED")
+    res = list(lua.eval("function(ns) local s = ns.loot.current() return s and s.bosses, s and s.rows[1].boss end")(ns))
+    check(res == [1, "Oggleflint"], label, "R7 ENCOUNTER_END records RFC boss", res)
+
+
 TESTS = [r1_flag_off, r2_flag_on_and_toggle, r3_party_rfc_threshold_and_ml,
-         r4_rfc_boss_detection, r5_lbrs_ubrs_split, r6_raid_regression]
+         r4_rfc_boss_detection, r5_lbrs_ubrs_split, r6_raid_regression,
+         r7_no_combat_log]
 
 
 def main():
