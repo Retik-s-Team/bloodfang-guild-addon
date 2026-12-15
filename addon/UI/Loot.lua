@@ -131,10 +131,12 @@ local function mlLine(s)
   local ml
   if api("loot", "isML") then ml = (UnitName("player") or "?") .. " (you)"
   elseif s and s.ml then ml = K.charName(s.ml) end
-  if not ml and ns.group and ns.group.masterLooter then
+  -- Only in a group: alone, the loot method is never "master", and a stray "Master looter: <you>" line was not shown before.
+  local inGroup = ns.group and ns.group.size() > 0 or (GetNumGroupMembers and (GetNumGroupMembers() or 0) > 0)
+  if not ml and inGroup and ns.group and ns.group.masterLooter then
     ml = (ns.group.masterLooter())
   end
-  if not ml and ns.group and ns.group.isInGroup() then
+  if not ml and inGroup and ns.group then
     for _, m in ipairs(ns.group.members()) do
       if m.isML and m.name then ml = m.name break end
     end
@@ -142,7 +144,7 @@ local function mlLine(s)
   if ml then parts[#parts + 1] = "Master looter: " .. ml end
   -- The loot threshold means something only in a group; alone it was a stray "threshold Uncommon".
   local th = ns.getLootThreshold and ns.getLootThreshold()
-  local grouped = (ns.group and ns.group.isInGroup()) or (GetNumGroupMembers and (GetNumGroupMembers() or 0) > 0)
+  local grouped = inGroup
   if th and QUALITY_NAME[th] and (ml or grouped) then parts[#parts + 1] = "Loot threshold: " .. QUALITY_NAME[th] end
   if not canSend() then parts[#parts + 1] = "read-only: the master looter, raid leader or officers edit and send" end
   return table.concat(parts, " · ")

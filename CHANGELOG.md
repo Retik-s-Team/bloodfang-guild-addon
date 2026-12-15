@@ -4,6 +4,12 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
+## 0.3.7 (Dec 14, 2026)
+
+- Master loot and loot tracking now work in a 5-man party as well as a raid (shared group helper for the roster, master looter and chat channel; not verified in game).
+- The loot threshold is read from the group and Uncommon is honoured exactly: an Uncommon item is recorded at an Uncommon threshold and ignored at Rare.
+- Test builds only (off by default; the flag is stamped by the build script with --test-raids, or toggled in game with /bfr testraid on): Ragefire Chasm is recorded as a test raid, and Lower Blackrock Spire is told apart from Upper Blackrock Spire (same instance map) by boss and subzone. Normal builds behave as 0.3.6.
+
 ## 0.3.6 (Dec 14, 2026)
 
 - Loot tracker and master loot fixes (not verified in game):
