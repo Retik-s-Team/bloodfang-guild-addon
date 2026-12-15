@@ -4,16 +4,12 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
-## 0.3.8 (Dec 15, 2026)
-
-This version includes everything in 0.3.7 (the secret-value fixes below).
+## 0.3.7 (Dec 15, 2026)
 
 - Loot is now recorded only by the master looter, and only in a scheduled guild raid: the loot method is Master loot, you are the looter, you are in the raid instance, and the site has a raid night for that instance on now (from 1 hour before it starts to 4 hours after it ends) that the addon has synced. In any other group (a pug, a raid with another looter, an instance nothing is scheduled for) nothing is recorded or queued for upload, and Home and Loot say why. "X receives loot" chat lines no longer add rows or start a list; they only complete a row the master looter's loot window already made (not verified in game).
 - Fix: greens (and anything below the group's loot threshold) no longer reach the list through chat lines, and a threshold the client can't give as a usable number falls back to Rare. The threshold is read from `C_PartyInfo.GetLootThreshold`, then `GetLootThreshold`.
 - New: Loot > History lists the loot lists saved on this PC, each with a Delete button (asks first). Delete removes the list and its pending upload.
 - Change: the repair warning is now only a popup reading "Your gear is not fully repaired" (no chat line), and only in a scheduled guild raid you are signed up for (or on the roster of), not in any raid that is mostly guildmates.
-
-## 0.3.7 (Dec 14, 2026)
 
 - Fix: a boss kill no longer raises "attempt to index local ... (a secret string value)" when the target's name or GUID is a secret value on the WoW Forever client (the error stopped the kill from being counted and could stop the loot list from starting). Unit names, GUIDs, loot sources and chat text are now checked before use, and secret values are never saved (not verified in game).
 
