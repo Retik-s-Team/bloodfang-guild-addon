@@ -66,8 +66,10 @@ function loot.isLeader() return call(UnitIsGroupLeader, "player") == true end
 -- instance nothing is scheduled for) gets no session and no rows, so nothing is queued for upload.
 -- Returns true, raid, event id; or false and why: "no-instance", "no-master", "not-ml" or "no-event".
 function loot.gate()
-  local name = loot.instanceInfo()
+  local name, mapId = loot.instanceInfo()
   if not name then return false, "no-instance" end
+  -- The client's name for a map can differ from the site's (map 229 is "Blackrock Spire"): use the label the addon knows.
+  name = loot.instanceLabel({ instance = name, mapId = mapId }) or name
   if ns.getLootMethod() ~= "master" then return false, "no-master" end
   if not loot.isML() then return false, "not-ml" end
   local raid, event = ns.feed.raidAt(now(), name, usable(call(UnitGUID, "player")), { instance = true })
