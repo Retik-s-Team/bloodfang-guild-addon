@@ -707,7 +707,7 @@ function UI.showToast(text, r)
   local x = 38
   local W = 360 -- the mockup's width; wider when the line needs it (one line, never cut)
   if type(r) == "table" and (r.wname or r.winner) then
-    local lbl = c:text("lbl", "Recorded:", x, 0, { size = 12.5, mid = 36 })
+    local lbl = c:text("lbl", r.display and "Received:" or "Recorded:", x, 0, { size = 12.5, mid = 36 })
     x = x + math.ceil(lbl:GetStringWidth()) + 6
     local _, cl = api("loot", "member", r.wname)
     cl = cl or K.charClass(r.winner)

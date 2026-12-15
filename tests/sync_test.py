@@ -481,11 +481,13 @@ RAID = [["Testchar", "PRIEST", "Player-4395-0ABCDEF1", 2, True], ["Testwin", "WA
         ["Testbench", "MAGE", "Player-4395-0ABCDEF3", 0], ["Testpug", "ROGUE", "Player-4395-0ABCDEF4", 0]]
 
 
-def loot_feed(officer=False):
-    secs = [signing.section("raids", "guild", T9, {"raids": [{"group": 2, "name": "Example raid", "instance": "Molten Core", "size": 40,
-                            "mode": "open", "kind": "recurring", "oneOff": None, "nights": [],
-                            "next": [{"event": "ev1", "start": T9 - 1800, "end": T9 + 9000, "cancelled": False}],
-                            "counts": {"TANK": 0, "HEALER": 0, "MELEE": 0, "RANGED": 0, "none": 0, "total": 0}}]}),
+def loot_feed(officer=False, instances=("Molten Core",)):
+    # One scheduled raid night per instance (group 2 for the first), all on now: loot is only recorded in a guild raid.
+    raids = [{"group": 2 + i, "name": "Example raid", "instance": inst, "size": 40,
+              "mode": "open", "kind": "recurring", "oneOff": None, "nights": [],
+              "next": [{"event": "ev1" if i == 0 else "ev%d" % (i + 1), "start": T9 - 1800, "end": T9 + 9000, "cancelled": False}],
+              "counts": {"TANK": 0, "HEALER": 0, "MELEE": 0, "RANGED": 0, "none": 0, "total": 0}} for i, inst in enumerate(instances)]
+    secs = [signing.section("raids", "guild", T9, {"raids": raids}),
             signing.section("chars", "guild", T9, {"chars": [{"guid": "Player-4395-0ABCDEF2", "name": "Testwin", "class": "WARRIOR", "level": 60},
                                                             {"guid": "Player-4395-0ABCDEF1", "name": "Testchar", "class": "PRIEST", "level": 60}]})]
     if officer:
@@ -493,8 +495,8 @@ def loot_feed(officer=False):
     return golden.feed_lua(signing.feed(secs), fetched=T9)
 
 
-def loot_runtime(label, officer=False, ml=False, leader=False):
-    lua, ns = harness.new(label, t0=T9 + 60, feed_lua=loot_feed(officer))
+def loot_runtime(label, officer=False, ml=False, leader=False, instances=("Molten Core",)):
+    lua, ns = harness.new(label, t0=T9 + 60, feed_lua=loot_feed(officer, instances))
     harness.login(lua)
     lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
     g = lua.globals()
@@ -539,14 +541,19 @@ def r9_loot(label):
     fire("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(17204, "Eye of Sulfuras", "ff8000"))
     r = lua.eval("function(ns) local r = ns.loot.current().rows[1] return r.winner, r.wname, r.method, r.boss, r.enc, #ns.loot.current().rows end")(ns)
     check(list(r) == ["Player-4395-0ABCDEF2", "Testwin", "MS", "Ragnaros", 672, 1], label, "R9 award", r)
-    # A raider's chat line adds a row; an OS roll sets OS; rare items are ignored; another locale parses with its strings.
+    # Chat lines for loot the loot window didn't make add no row (owner decision Dec 15, 2026: only the master looter's loot
+    # window makes rows), in any locale; the rows below are added by hand, as the Loot page's Add an item does.
     fire("CHAT_MSG_SYSTEM", "Testpug rolls 55 (1-99)")
     fire("CHAT_MSG_LOOT", "Testpug receives loot: %s." % link(16922, "Leggings of Transcendence"))
     fire("CHAT_MSG_LOOT", "Testpug receives loot: %s." % link(9999, "Plain Ring", "0070dd"))
     lua.execute('LOOT_ITEM = "%s bekommt Beute: %s."')
     fire("CHAT_MSG_LOOT", "Testbench bekommt Beute: %s." % link(18814, "Choker of the Fire Lord"))
     lua.execute("LOOT_ITEM = '%s receives loot: %s.'")
-    got = lua.eval("function(ns) local t = {} for _, r in ipairs(ns.loot.current().rows) do t[#t+1] = r.item .. ':' .. tostring(r.wname) .. ':' .. tostring(r.method) end return table.concat(t, ',') end")(ns)
+    rows_src = "function(ns) local t = {} for _, r in ipairs(ns.loot.current().rows) do t[#t+1] = r.item .. ':' .. tostring(r.wname) .. ':' .. tostring(r.method) end return table.concat(t, ',') end"
+    got = lua.eval(rows_src)(ns)
+    check(got == "17204:Testwin:MS", label, "R9 chat lines add no rows", got)
+    lua.eval("function(ns) ns.loot.addRow({ item = 16922, name = 'Leggings of Transcendence', quality = 4, wname = 'Testpug', method = 'OS' }) ns.loot.addRow({ item = 18814, name = 'Choker of the Fire Lord', quality = 4, wname = 'Testbench' }) end")(ns)
+    got = lua.eval(rows_src)(ns)
     check(got == "17204:Testwin:MS,16922:Testpug:OS,18814:Testbench:nil", label, "R9 rows", got)
     # A row without a winner blocks sending; the review lists it, and winners not linked on the site.
     lua.eval("function(ns) ns.loot.addRow({ item = 17063, name = 'Band of Accuria' }) end")(ns)
@@ -578,11 +585,14 @@ def r9_loot(label):
         check(can is want and toast is want, label, "R9 who may send / toast default", kw, can, toast)
     lua3.execute("GuildaddonDB.settings.toast = false")
     check(lua3.eval("function(ns) return ns.loot.toastEnabled() end")(ns3) is False, label, "R9 toast setting")
-    lua4, ns4 = loot_runtime(label)
-    lua4.eval("function(ns) ns.loot.start(true) ns.loot.addRow({ item = 1, name = 'x', wname = 'Testwin' }) end")(ns4)
+    # A raider has no list of their own now, so the list is made while the player is the master looter, then the role is lost
+    # (and not remembered on the list): the player can't send it.
+    lua4, ns4 = loot_runtime(label, ml=True)
+    lua4.eval("function(ns) local s = ns.loot.start(true) ns.loot.addRow({ item = 1, name = 'x', wname = 'Testwin' }) s.ml = nil end")(ns4)
+    lua4.execute("E2E_LOOT_METHOD = 'group' E2E_ML_PARTY = nil")
     check(list(lua4.eval("function(ns) return ns.loot.markReady() end")(ns4)) == [None, "perm"], label, "R9 raider can't send")
     # The toast fires for a sender with the item and winner.
-    toasts = lua.eval("function(ns) local t = {} ns.loot.onToast[#ns.loot.onToast+1] = function(x) t[#t+1] = x end E2E_FIRE('CHAT_MSG_LOOT', 'Testwin receives loot: |cffa335ee|Hitem:19137::|h[Onslaught Girdle]|h|r.') return t[1] end")(ns)
+    toasts = lua.eval("function(ns) local t = {} ns.loot.onToast[#ns.loot.onToast+1] = function(x) t[#t+1] = x end E2E_LOOT = { { item = 19137, name = 'Onslaught Girdle', quality = 4 } } E2E_FIRE('LOOT_OPENED') E2E_FIRE('CHAT_MSG_LOOT', 'Testwin receives loot: |cffa335ee|Hitem:19137::|h[Onslaught Girdle]|h|r.') return t[1] end")(ns)
     check(toasts and "Testwin" in toasts and "Onslaught Girdle" in toasts, label, "R9 toast", toasts)
 
 
@@ -796,7 +806,7 @@ def r12_account_storage(label):
     so several accounts' files merge without doubt; old settings migrate once."""
     toc = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addon", "Addon.toc.template"), encoding="utf-8").read()
     check("## SavedVariables: @ADDON_NAME@DB" in toc and "PerCharacter" not in toc, label, "R12 account-wide SavedVariables only")
-    lua, ns = harness.new(label, db="{ chars = { [E2E_GUID] = { secret = '%s' } }, outbox = {}, settings = { rollMS = 50, rollOS = 20 } }" % ("11" * 32))
+    lua, ns = harness.new(label, feed_lua=loot_feed(), db="{ chars = { [E2E_GUID] = { secret = '%s' } }, outbox = {}, settings = { rollMS = 50, rollOS = 20 } }" % ("11" * 32))
     harness.login(lua)
     acct = lua.eval("function() return GuildaddonDB.account end")()
     check(isinstance(acct, str) and re.fullmatch(r"[0-9a-f]{16}", acct), label, "R12 account id", acct)
@@ -809,6 +819,9 @@ def r12_account_storage(label):
         check(list(e) == [harness.GUID, acct], label, "R12 outbox entry identity", key, e)
     t = lua.eval("function() local t = GuildaddonDB.toons[E2E_GUID] return t and t.account end")()
     check(t == acct, label, "R12 toon carries the account", t)
+    # A list is only made by the master looter in a scheduled guild raid (the feed has Molten Core on now).
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
     harness.enter_raid(lua, "Molten Core", 409)
     s = lua.eval("function(ns) local s = ns.loot.start(true) return s.recorder, s.account end")(ns)
     check(list(s) == [harness.GUID, acct], label, "R12 loot recording identity", s)
@@ -1103,6 +1116,7 @@ def r17_loot_review_blockers(label):
     lua6, ns6 = harness.new(label, t0=T9 + 60, feed_lua=ov_feed)
     harness.login(lua6)
     lua6.eval("function(ns) ns.feed.verifyNow() end")(ns6)
+    lua6.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
     harness.enter_raid(lua6, "Upper Blackrock Spire", 229)
     a6 = lua6.eval("function(ns) local s = ns.loot.start(false) return s.group, s.event end")(ns6)
     check(list(a6) == [3, "ev-ubrs-b"], label, "A6 picks matching instance + roster raid", a6)
@@ -1111,6 +1125,8 @@ def r17_loot_review_blockers(label):
     lua7, ns7 = loot_runtime(label, ml=True, officer=False, leader=False)
     fire7 = lua7.eval("function(e, ...) E2E_FIRE(e, ...) end")
     fire7("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
+    lua7.execute("E2E_LOOT = { { item = 17204, name = 'Eye of Sulfuras', quality = 5 } }")
+    fire7("LOOT_OPENED")  # the row comes from the master looter's loot window; the chat line then names the winner
     fire7("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(17204, "Eye of Sulfuras", "ff8000"))
     # Disband raid: no longer ML or in raid.
     lua7.execute("E2E_LOOT_METHOD = 'group' E2E_ML_PARTY = nil E2E_RAID = nil")
@@ -1138,7 +1154,10 @@ def r17_loot_review_blockers(label):
     # Advance past 180s expiry with nil loot source -> Trash (no enc).
     lua8.globals().E2E_ADVANCE(240)
     lua8.execute("GetLootSourceInfo = nil")
-    fire8("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(19137, "Onslaught Girdle"))
+    # (a row now comes only from the loot window, so this one is opened there, not named by a chat line)
+    lua8.execute("E2E_LOOT = { { item = 19137, name = 'Onslaught Girdle', quality = 4 } }")
+    fire8("LOOT_OPENED")
+    fire8("LOOT_CLOSED")
     # Editing boss clears enc.
     lua8.eval("function(ns) ns.loot.edit(ns.loot.current().rows[1].k, { boss = 'Trash' }) end")(ns8)
     a8 = lua8.eval("""function(ns)
@@ -1150,7 +1169,7 @@ def r17_loot_review_blockers(label):
 
 def r18_loot_review_remaining(label):
     # A9: Hyjal Summit and Barrow Deeps survive syncPlace() and label properly.
-    lua, ns = loot_runtime(label, ml=True)
+    lua, ns = loot_runtime(label, ml=True, instances=("Hyjal Summit", "Barrow Deeps", "The Barrow Deeps"))
     for inst in ("Hyjal Summit", "Barrow Deeps", "The Barrow Deeps"):
         lua.execute("E2E_INSTANCE = { name = %r, typ = 'raid', mapId = 9999 }" % inst)
         a9 = lua.eval("function(ns) local s = ns.loot.start(false) ns.loot.syncPlace() return ns.loot.isRaidName(s.instance), ns.loot.instanceLabel(s), s.recording end")(ns)

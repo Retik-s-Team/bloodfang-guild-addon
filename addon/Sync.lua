@@ -351,24 +351,31 @@ function feed.upcoming(n, at)
 end
 -- The raid night a loot list belongs to (SPEC 3.6.3: [start - 1 h, end + 4 h]): raid, event id.
 -- When multiple raids overlap, prefer one matching the current instance and the player's roster membership.
-function feed.raidAt(at, instanceName, playerGuid)
+-- opts (all optional) make the match strict, for "is this group a scheduled guild raid?":
+--   instance: only a raid whose instance is instanceName (the name must be given);
+--   member: only a raid the player is signed up for or is on the roster of (playerGuid).
+function feed.raidAt(at, instanceName, playerGuid, opts)
+  opts = opts or {}
   local inst = type(instanceName) == "string" and instanceName:gsub("\226\128\153", "'"):lower() or nil
   local bestRaid, bestEv, bestScore, bestDist
   for _, r in ipairs(feed.raids()) do
     for _, e in ipairs(r.next or {}) do
       if not e.cancelled and at >= (e.start or 0) - 3600 and at <= (e["end"] or 0) + 4 * 3600 then
         local score = 0
-        if inst and type(r.instance) == "string" and r.instance:gsub("\226\128\153", "'"):lower() == inst then
-          score = score + 2
-        end
+        local sameInstance = inst and type(r.instance) == "string" and r.instance:gsub("\226\128\153", "'"):lower() == inst
+        if sameInstance then score = score + 2 end
+        local onRoster = false
         if playerGuid then
           for _, m in ipairs(feed.roster(r.group)) do
-            if m.guid == playerGuid then score = score + 1 break end
+            if m.guid == playerGuid then onRoster = true score = score + 1 break end
           end
         end
-        local dist = math.abs(at - (e.start or 0))
-        if not bestRaid or score > bestScore or (score == bestScore and dist < bestDist) then
-          bestRaid, bestEv, bestScore, bestDist = r, e.event, score, dist
+        local member = onRoster or feed.mySignup(r.group) ~= nil
+        if (not opts.instance or sameInstance) and (not opts.member or member) then
+          local dist = math.abs(at - (e.start or 0))
+          if not bestRaid or score > bestScore or (score == bestScore and dist < bestDist) then
+            bestRaid, bestEv, bestScore, bestDist = r, e.event, score, dist
+          end
         end
       end
     end
