@@ -306,11 +306,15 @@ function ns.getLootMethod()
   end
   return method, party, raid
 end
+-- The group's loot threshold (0 Poor .. 5 Legendary), or nil when the client doesn't give a usable number. Tries the
+-- C_PartyInfo function first, then the global, so a client that has the first but returns nothing still gets read.
 function ns.getLootThreshold()
-  local fn = (C_PartyInfo and C_PartyInfo.GetLootThreshold) or GetLootThreshold
-  if type(fn) ~= "function" then return nil end
-  local ok, th = pcall(fn)
-  if ok and type(th) == "number" then return th end
+  for _, fn in ipairs({ C_PartyInfo and C_PartyInfo.GetLootThreshold or false, GetLootThreshold or false }) do
+    if type(fn) == "function" then
+      local ok, th = pcall(fn)
+      if ok and type(th) == "number" and not ns.unusable(th) then return th end
+    end
+  end
   return nil
 end
 function ns.getItemInfo(...)

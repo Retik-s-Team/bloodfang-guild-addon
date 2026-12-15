@@ -135,8 +135,9 @@ def r1_flag_off(label):
     check(ns.loot.current() is None, label, "R1 RFC starts no session when flag off")
 
     # Map 229 with flag OFF behaves identically to release (always Upper Blackrock Spire, LBRS NPC ignored).
-    lua_b, ns_b = harness.new(label, t0=T_BASE + 60, test_raids=False)
+    lua_b, ns_b = harness.new(label, t0=T_BASE + 60, feed_lua=make_feed([raid_entry(2, "UBRS Tonight", "Upper Blackrock Spire", 10, "ev-ubrs")]), test_raids=False)
     harness.login(lua_b)
+    lua_b.eval("function(ns) ns.feed.verifyNow() end")(ns_b)
     lua_b.execute("""
       E2E_RAID = { { 'Testchar', 'MAGE', E2E_GUID, 2, true }, { 'DruidDuo', 'DRUID', '%s', 0, false } }
       E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0
@@ -282,6 +283,7 @@ def r3_party_rfc_threshold_and_ml(label):
     # Threshold = Rare (3): green (quality 2) is ignored; Rare (quality 3) is recorded.
     lua2, ns2 = harness.new(label, t0=T_BASE + 60, feed_lua=feed, test_raids=True)
     harness.login(lua2)
+    lua2.eval("function(ns) ns.feed.verifyNow() end")(ns2)
     lua2.execute("""
       E2E_PARTY = { { 'PartyPal', 'PALADIN', '%s' } }
       E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0
@@ -302,8 +304,10 @@ def r3_party_rfc_threshold_and_ml(label):
 
 # ---------------------------------------------------------------- R4: RFC boss detection (all signals + fallback)
 def r4_rfc_boss_detection(label):
-    lua, ns = harness.new(label, t0=T_BASE + 60, test_raids=True)
+    feed = make_feed([raid_entry(7, "RFC Sanity Check", "Ragefire Chasm", 5, "ev-rfc")])
+    lua, ns = harness.new(label, t0=T_BASE + 60, feed_lua=feed, test_raids=True)
     harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
     lua.execute("""
       E2E_PARTY = { { 'PartyPal', 'PALADIN', '%s' } }
       E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0
@@ -523,8 +527,9 @@ def r7_no_combat_log(label):
               label, "R7 combat log not registered flag=%s" % flag)
 
     # ENCOUNTER_END alone (no BOSS_KILL) records an RFC boss kill in a test-flag party.
-    lua, ns = harness.new(label, t0=T_BASE + 60, test_raids=True)
+    lua, ns = harness.new(label, t0=T_BASE + 60, feed_lua=make_feed([raid_entry(7, "RFC Sanity Check", "Ragefire Chasm", 5, "ev-rfc")]), test_raids=True)
     harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
     lua.execute("""
       E2E_PARTY = { { 'PartyPal', 'PALADIN', '%s' } }
       E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0

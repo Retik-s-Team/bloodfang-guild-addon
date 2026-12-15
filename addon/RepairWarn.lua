@@ -1,8 +1,9 @@
--- Guild-raid repair warning: when the player joins a guild raid (in a raid group where at least half of the members,
--- counting the player, are in the player's guild) and any equipped item has durability below THRESHOLD, show a
--- dismissible StaticPopup and print one chat line. Fires once per raid join; persisted per character GUID in
--- db.repairWarn (outside db.settings so it survives Core.lua's SETTINGS whitelist across /reload) and cleared when the
--- player is seen outside a guild raid.
+-- Guild-raid repair warning: when the player joins a scheduled guild raid group (a raid group where at least half of the
+-- members, counting the player, are in the player's guild, and the site has a raid night on now, [start - 1 h, end + 4 h],
+-- that the player is signed up for or on the roster of) and any equipped item has durability below THRESHOLD, show a
+-- dismissible StaticPopup (no chat line). A pug, or a guild raid the player isn't in tonight's raid for, never warns.
+-- Fires once per raid join; persisted per character GUID in db.repairWarn (outside db.settings so it survives Core.lua's
+-- SETTINGS whitelist across /reload) and cleared when the player is seen outside such a raid.
 local ADDON, ns = ...
 
 -- Single durability threshold for "needs repair": any equipped item with durability below this fraction of max
@@ -11,7 +12,7 @@ local ADDON, ns = ...
 local THRESHOLD = 1.0
 local FIRST_SLOT, LAST_SLOT = 1, 19
 local POPUP = ADDON .. "_REPAIR_WARN"
-local WARN_TEXT = "Your gear isn't fully repaired. Raiders are expected to arrive at 100% durability."
+local WARN_TEXT = "Your gear is not fully repaired"
 
 local function num(f, ...)
   if type(f) ~= "function" then return 0 end
@@ -185,7 +186,6 @@ local function needsRepair()
 end
 
 local function warn()
-  ns.print(WARN_TEXT)
   if type(StaticPopupDialogs) == "table" and type(StaticPopup_Show) == "function" then
     StaticPopupDialogs[POPUP] = StaticPopupDialogs[POPUP] or {
       text = WARN_TEXT,
@@ -199,6 +199,14 @@ local function warn()
   end
 end
 
+-- A raid night on the site that is on now and that this player is signed up for or on the roster of (any instance: the
+-- group forms before the raid walks in). Uses the same night window as the loot tracker (feed.raidAt).
+local function scheduledRaidSignedUp(guid)
+  if not (ns.feed and ns.feed.raidAt and type(GetServerTime) == "function") then return false end
+  local ok, raid = pcall(ns.feed.raidAt, GetServerTime(), nil, guid, { member = true })
+  return ok and raid ~= nil
+end
+
 local function check()
   local d = ns.db and ns.db()
   local guid = playerGuid()
@@ -206,7 +214,7 @@ local function check()
   if type(d.repairWarn) ~= "table" then d.repairWarn = {} end
   local status = guildRaidStatus()
   if status == "unknown" then return end
-  if status ~= "yes" then
+  if status ~= "yes" or not scheduledRaidSignedUp(guid) then
     d.repairWarn[guid] = nil
     return
   end

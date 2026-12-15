@@ -73,7 +73,8 @@ local function drawTiles(c, bw)
   if recording then
     t2text = (place and (place .. " · ") or "") .. (K.plural(n, "item") .. " so far.")
   else
-    t2text = "Not recording\nStarts in a raid" .. (n and n > 0 and ("\n" .. K.plural(n, "item") .. " in the last list") or "")
+    local _, why = api("loot", "notRecordingWhy")
+    t2text = "Not recording\n" .. (api("loot", "gateText", why, true) or "Starts in a raid") .. (n and n > 0 and ("\n" .. K.plural(n, "item") .. " in the last list") or "")
   end
   local t2 = { K.TEX.bag, "Loot tracker", t2text }
   -- 3: sync
