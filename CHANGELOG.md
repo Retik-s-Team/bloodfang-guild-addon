@@ -6,6 +6,7 @@ so a PR that changes the addon adds a new dated section at the top. CI fails it 
 
 ## 0.3.7 (Dec 14, 2026)
 
+- Fix: a boss kill no longer raises "attempt to index local ... (a secret string value)" when the target's name or GUID is a secret value on the WoW Forever client (the error stopped the kill from being counted and could stop the loot list from starting). Unit names, GUIDs, loot sources and chat text are now checked before use, and secret values are never saved (not verified in game).
 - Test build: no longer listens to the combat log (the WoW Forever client forbids it, which showed an ADDON_ACTION_FORBIDDEN error at login). Test-raid bosses are detected from ENCOUNTER_END, BOSS_KILL, the loot source creature ID and the target.
 - Master loot and loot tracking now work in a 5-man party as well as a raid (shared group helper for the roster, master looter and chat channel; not verified in game).
 - The loot threshold is read from the group and Uncommon is honoured exactly: an Uncommon item is recorded at an Uncommon threshold and ignored at Rare.

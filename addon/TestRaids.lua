@@ -84,7 +84,7 @@ local wing229, wing229Locked = nil, false
 
 local function pass(ok, ...) if ok then return ... end end
 local function call(fn, ...) if type(fn) ~= "function" then return nil end return pass(pcall(fn, ...)) end
-local function usableStr(v) return type(v) == "string" and not ns.unusable(v) and v ~= "" and v or nil end
+local function usableStr(v) if ns.usableStr then return ns.usableStr(v) end return type(v) == "string" and not ns.unusable(v) and v ~= "" and v or nil end
 local function npcIdFromGuid(g)
   if type(g) ~= "string" or ns.unusable(g) then return nil end
   local id = g:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-") or g:match("^Vehicle%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
@@ -111,12 +111,14 @@ function tr.isTestMap(mapId)
 end
 
 function tr.isTestInstanceName(name)
-  if not tr.enabled() or type(name) ~= "string" then return false end
+  name = usableStr(name)
+  if not tr.enabled() or not name then return false end
   return TEST_NAMES[name] ~= nil
 end
 
 function tr.icon(name)
-  if not tr.enabled() or type(name) ~= "string" then return nil end
+  name = usableStr(name)
+  if not tr.enabled() or not name then return nil end
   return TEST_ICONS[name]
 end
 
@@ -206,7 +208,7 @@ end
 -- Fallback boss lookup from current target when GetLootSourceInfo is unavailable.
 function tr.targetBoss()
   if not tr.enabled() then return nil end
-  local tg = call(UnitGUID, "target")
+  local tg = usableStr(call(UnitGUID, "target"))
   local npcId = npcIdFromGuid(tg)
   if npcId then
     local b = tr.onNpcSeen(npcId) or UBRS_BOSSES[npcId]
@@ -242,9 +244,9 @@ if ns.on then
     local bname = usableStr(bossName)
     if not bname then return end
     local enc = tonumber(encId)
-    tr.onEncounterEnd(enc, bname, call(UnitGUID, "target"))
+    tr.onEncounterEnd(enc, bname, usableStr(call(UnitGUID, "target")))
     if ns.loot and ns.loot.inRaidInstance and ns.loot.inRaidInstance() and ns.loot.recordBossKill then
-      local tg = call(UnitGUID, "target")
+      local tg = usableStr(call(UnitGUID, "target"))
       local tn = usableStr(call(UnitName, "target"))
       local src = (tg and tn and tn:lower() == bname:lower()) and tg or nil
       ns.loot.recordBossKill(bname, enc, src)

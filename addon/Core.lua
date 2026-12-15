@@ -286,6 +286,13 @@ function ns.unusable(v)
   end
   return false
 end
+-- A client string the addon may index, compare (:lower, ==), match or store: a non-empty string that is not secret.
+-- Anything else (nil, a secret value, "") gives nil. Use it on every value from UnitName, UnitGUID, GetLootSourceInfo,
+-- chat events and similar before touching it.
+function ns.usableStr(v)
+  if type(v) ~= "string" or ns.unusable(v) or v == "" then return nil end
+  return v
+end
 
 -- Client API shims (WoW Forever / Midnight C_* namespaces with Classic Era global fallbacks).
 local function pass(ok, ...) if ok then return ... end end
