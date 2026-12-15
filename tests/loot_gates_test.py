@@ -283,6 +283,17 @@ TESTS = [g1_not_master_looter, g2_not_a_guild_raid, g3_master_looter_in_guild_ra
          g6_raider_toast_is_display_only]
 
 
+def g7_client_name_differs_from_site_name(label):
+    # The client names map 229 "Blackrock Spire", the site's raid says "Upper Blackrock Spire": the map's own name is used.
+    lua, ns = setup(label, instance="Blackrock Spire")
+    play_raid_night(lua, ns)
+    st = state(lua, ns)
+    check(st[0] == 1 and st[1] == 2 and st[4] is True, label, "G7 recorded under the site's raid name", st)
+
+
+TESTS.append(g7_client_name_differs_from_site_name)
+
+
 def main():
     for label in ("luajit", "lua51"):
         for fn in TESTS:
