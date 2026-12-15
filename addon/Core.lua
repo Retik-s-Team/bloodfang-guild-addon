@@ -316,6 +316,127 @@ function ns.sendChat(msg, chatType, language, target)
   if type(fn) ~= "function" then return false end
   return (pcall(fn, msg, chatType, language, target))
 end
+
+-- Unified raid/party group helper (returns the same record shape for both raid and 5-man party; every client API call is
+-- guarded so Classic Era and WoW Forever builds with missing globals never error).
+local group = {}
+ns.group = group
+local function gCall(fn, ...) if type(fn) ~= "function" then return nil end return pass(pcall(fn, ...)) end
+local function gNum(fn, ...)
+  if type(fn) ~= "function" then return 0 end
+  local ok, n = pcall(fn, ...)
+  if not ok or ns.unusable(n) then return 0 end
+  return tonumber(n) or 0
+end
+local function gYes(fn, ...)
+  if type(fn) ~= "function" then return nil end
+  local ok, v = pcall(fn, ...)
+  if not ok or ns.unusable(v) then return nil end
+  return v and true or false
+end
+local function gShort(name)
+  if name == nil or ns.unusable(name) or type(name) ~= "string" or name == "" then return nil end
+  return name:match("^([^%-]+)") or name
+end
+local function gUnitName(unit)
+  local n = gCall(UnitName, unit)
+  if type(n) == "string" and not ns.unusable(n) and n ~= "" and n ~= UNKNOWNOBJECT then return n end
+  return nil
+end
+local function gUnitClass(unit)
+  local _, c = gCall(UnitClass, unit)
+  if type(c) == "string" and not ns.unusable(c) and c ~= "" then return c end
+  return nil
+end
+local function gUnitGuid(unit)
+  local g = gCall(UnitGUID, unit)
+  if type(g) == "string" and not ns.unusable(g) and g ~= "" then return g end
+  return nil
+end
+function group.isInRaid()
+  local v = gYes(IsInRaid)
+  if v ~= nil then return v end
+  return gNum(GetNumRaidMembers) > 0
+end
+function group.isInGroup()
+  local v = gYes(IsInGroup)
+  if v ~= nil then return v end
+  return gNum(GetNumGroupMembers) > 0 or gNum(GetNumRaidMembers) > 0 or gNum(GetNumPartyMembers) > 0
+end
+-- Members in the party or raid, the player included (0 when solo).
+function group.size()
+  if type(GetNumGroupMembers) == "function" then return gNum(GetNumGroupMembers) end
+  local r = gNum(GetNumRaidMembers)
+  if r > 0 then return r end
+  local p = gNum(GetNumPartyMembers)
+  return p > 0 and p + 1 or 0
+end
+function group.chatChannel()
+  if group.isInRaid() then return "RAID" end
+  if group.isInGroup() then return "PARTY" end
+  return nil
+end
+-- Current master looter when loot method is "master": shortName, unit, isMe.
+function group.masterLooter()
+  local method, party, raid = ns.getLootMethod()
+  if method ~= "master" then return nil end
+  if party == 0 then
+    return gShort(gUnitName("player")), "player", true
+  end
+  if raid ~= nil then
+    local unit = "raid" .. raid
+    local isMe = gYes(UnitIsUnit, unit, "player") == true
+    local n = gUnitName(unit)
+    if not n and type(GetRaidRosterInfo) == "function" then
+      local rn = gCall(GetRaidRosterInfo, raid)
+      if type(rn) == "string" and not ns.unusable(rn) and rn ~= "" then n = rn end
+    end
+    if not n and isMe then n = gUnitName("player") end
+    return gShort(n), unit, isMe
+  end
+  if party ~= nil then
+    local unit = "party" .. party
+    return gShort(gUnitName(unit)), unit, false
+  end
+  return nil
+end
+-- Members in the current raid or party: { { name, guid, class, unit, isML }, ... }.
+-- Raid path preserves GetRaidRosterInfo / raid1..N order and fields; party path reads player + party1..4.
+function group.members()
+  local out = {}
+  local method, mlParty, mlRaid = ns.getLootMethod()
+  if group.isInRaid() then
+    local n = group.size()
+    local limit = n > 0 and n or 40
+    for i = 1, limit do
+      local unit = "raid" .. i
+      local rname, _, _, _, _, rclass, _, _, _, _, isML = gCall(GetRaidRosterInfo, i)
+      local name = (type(rname) == "string" and not ns.unusable(rname) and rname ~= "") and rname or nil
+      local class = (type(rclass) == "string" and not ns.unusable(rclass) and rclass ~= "") and rclass or nil
+      if not name then name = gUnitName(unit) end
+      if name then
+        if not class then class = gUnitClass(unit) end
+        out[#out + 1] = { name = gShort(name), guid = gUnitGuid(unit), class = class, unit = unit,
+          isML = (isML == true) or (method == "master" and mlRaid == i) }
+      elseif i > n then
+        break
+      end
+    end
+  else
+    local pn = gUnitName("player")
+    out[1] = { name = gShort(pn), guid = gUnitGuid("player"), class = gUnitClass("player"), unit = "player",
+      isML = (method == "master" and mlParty == 0) }
+    for i = 1, 4 do
+      local unit = "party" .. i
+      local n = gUnitName(unit)
+      if n then
+        out[#out + 1] = { name = gShort(n), guid = gUnitGuid(unit), class = gUnitClass(unit), unit = unit,
+          isML = (method == "master" and mlParty == i) }
+      end
+    end
+  end
+  return out
+end
 ev:SetScript("OnEvent", function(_, event, ...) for _, fn in ipairs(ns.events[event]) do fn(...) end end)
 -- This WoW account's id: random, made once, kept in the account-wide SavedVariables. It doesn't use math.random, so the
 -- addon's other random values (export ids, link nonces) stay as they were.

@@ -99,17 +99,20 @@ local function yes(f, ...)
   return ok and v and true or false
 end
 local function inRaid()
+  if ns.group and ns.group.isInRaid then return ns.group.isInRaid() end
   local v = yes(IsInRaid)
   if v ~= nil then return v end
   return num(GetNumRaidMembers) > 0
 end
 local function inGroup()
+  if ns.group and ns.group.isInGroup then return ns.group.isInGroup() end
   local v = yes(IsInGroup)
   if v ~= nil then return v end
   return num(GetNumGroupMembers) > 0 or num(GetNumRaidMembers) > 0 or num(GetNumPartyMembers) > 0
 end
 -- Members in the party or raid, the player included (0 when solo).
 local function members()
+  if ns.group and ns.group.size then return ns.group.size() end
   if type(GetNumGroupMembers) == "function" then return num(GetNumGroupMembers) end
   local r = num(GetNumRaidMembers)
   if r > 0 then return r end
@@ -153,6 +156,9 @@ end
 local function groupNames()
   local out = {}
   local function add(n) local k = short(n) if k then out[k] = true end end
+  if ns.group and ns.group.members then
+    for _, m in ipairs(ns.group.members()) do add(m.name) end
+  end
   add(unitName("player"))
   for i = 1, 4 do add(unitName("party" .. i)) end
   for i = 1, RAID_MAX do add(unitName("raid" .. i)) end

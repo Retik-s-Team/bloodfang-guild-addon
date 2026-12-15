@@ -47,6 +47,10 @@ end
 
 -- ---------- who is who ----------
 function loot.isML()
+  if ns.group and ns.group.masterLooter then
+    local _, _, isMe = ns.group.masterLooter()
+    return isMe == true
+  end
   local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return false end
   if party == 0 then return true end
@@ -122,21 +126,10 @@ function loot.member(name)
     local _, c = call(UnitClass, "player")
     return call(UnitGUID, "player"), c, me:match("^([^%-]+)") or me
   end
-  if call(IsInRaid) then
-    for i = 1, 40 do
-      local n = call(UnitName, "raid" .. i)
-      if n == nil and i > (call(GetNumGroupMembers) or 0) then break end
-      if type(n) == "string" then
-        local ns0 = n:match("^([^%-]+)") or n
-        if ns0:lower() == low then local _, c = call(UnitClass, "raid" .. i) return call(UnitGUID, "raid" .. i), c, ns0 end
-      end
-    end
-  else
-    for i = 1, 4 do
-      local n = call(UnitName, "party" .. i)
-      if type(n) == "string" then
-        local ns0 = n:match("^([^%-]+)") or n
-        if ns0:lower() == low then local _, c = call(UnitClass, "party" .. i) return call(UnitGUID, "party" .. i), c, ns0 end
+  if ns.group and ns.group.members then
+    for _, m in ipairs(ns.group.members()) do
+      if type(m.name) == "string" and m.name:lower() == low then
+        return m.guid, m.class, m.name
       end
     end
   end
@@ -829,7 +822,7 @@ end
 function loot.announce(slot)
   local link = call(GetLootSlotLink, slot)
   local msg = ("Roll for %s: /roll %d main spec, /roll %d off spec"):format(link or "this item", ROLL_MAIN, ROLL_OFF)
-  ns.sendChat(msg, call(IsInRaid) and "RAID" or "PARTY")
+  ns.sendChat(msg, (ns.group and ns.group.chatChannel()) or (call(IsInRaid) and "RAID" or "PARTY"))
   return msg
 end
 function loot.give(slot, name)

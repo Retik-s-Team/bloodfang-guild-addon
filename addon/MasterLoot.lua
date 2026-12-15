@@ -72,6 +72,7 @@ end)
 
 -- ---------- who is who ----------
 function ml.mlName()
+  if ns.group and ns.group.masterLooter then return (ns.group.masterLooter()) end
   local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return nil end
   if party == 0 then return me() end
@@ -83,20 +84,10 @@ local function fromML(sender) local m = ml.mlName() return m ~= nil and lower(sh
 
 -- Characters in the group now: { name, guid, class, unit }.
 function ml.roster()
+  if ns.group and ns.group.members then return ns.group.members() end
   local out = {}
-  if call(IsInRaid) then
-    for i = 1, call(GetNumGroupMembers) or 0 do
-      local name, _, _, _, _, class = call(GetRaidRosterInfo, i)
-      if name then out[#out + 1] = { name = short(name), guid = call(UnitGUID, "raid" .. i), class = class, unit = "raid" .. i } end
-    end
-  else
-    local _, c = call(UnitClass, "player")
-    out[1] = { name = me(), guid = call(UnitGUID, "player"), class = c, unit = "player" }
-    for i = 1, 4 do
-      local n = call(UnitName, "party" .. i)
-      if n then local _, pc = call(UnitClass, "party" .. i) out[#out + 1] = { name = short(n), guid = call(UnitGUID, "party" .. i), class = pc, unit = "party" .. i } end
-    end
-  end
+  local _, c = call(UnitClass, "player")
+  out[1] = { name = me(), guid = call(UnitGUID, "player"), class = c, unit = "player" }
   return out
 end
 function ml.inRaid(name)
@@ -478,7 +469,7 @@ local function utf8Trunc(msg, maxBytes)
 end
 local function chat(msg)
   if #msg > 255 then msg = utf8Trunc(msg, 252) .. "..." end
-  ns.sendChat(msg, call(IsInRaid) and "RAID" or "PARTY")
+  ns.sendChat(msg, (ns.group and ns.group.chatChannel()) or (call(IsInRaid) and "RAID" or "PARTY"))
   ml.lastChat = msg
   return msg
 end

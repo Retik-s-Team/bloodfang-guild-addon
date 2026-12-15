@@ -131,16 +131,18 @@ local function mlLine(s)
   local ml
   if api("loot", "isML") then ml = (UnitName("player") or "?") .. " (you)"
   elseif s and s.ml then ml = K.charName(s.ml) end
-  if not ml and GetRaidRosterInfo and GetNumGroupMembers then
-    for i = 1, (GetNumGroupMembers() or 0) do
-      local name, _, _, _, _, _, _, _, _, _, isML = GetRaidRosterInfo(i)
-      if isML then ml = name end
+  if not ml and ns.group and ns.group.masterLooter then
+    ml = (ns.group.masterLooter())
+  end
+  if not ml and ns.group and ns.group.isInGroup() then
+    for _, m in ipairs(ns.group.members()) do
+      if m.isML and m.name then ml = m.name break end
     end
   end
   if ml then parts[#parts + 1] = "Master looter: " .. ml end
   -- The loot threshold means something only in a group; alone it was a stray "threshold Uncommon".
   local th = ns.getLootThreshold and ns.getLootThreshold()
-  local grouped = GetNumGroupMembers and (GetNumGroupMembers() or 0) > 0
+  local grouped = (ns.group and ns.group.isInGroup()) or (GetNumGroupMembers and (GetNumGroupMembers() or 0) > 0)
   if th and QUALITY_NAME[th] and (ml or grouped) then parts[#parts + 1] = "Loot threshold: " .. QUALITY_NAME[th] end
   if not canSend() then parts[#parts + 1] = "read-only: the master looter, raid leader or officers edit and send" end
   return table.concat(parts, " · ")
@@ -310,7 +312,11 @@ local function candidates(r, decision)
   for _, x in ipairs((r and (api("loot", "rollsFor", r.k) or r.rolls)) or {}) do
     if x.kind ~= "Pass" then local g, cl = api("loot", "member", x.name) add(x.name, cl, x.guid or g) end
   end
-  if GetNumGroupMembers and GetRaidRosterInfo then
+  if ns.group and ns.group.isInGroup() then
+    for _, m in ipairs(ns.group.members()) do
+      if m.name then add(m.name, m.class, m.guid or api("loot", "member", m.name)) end
+    end
+  elseif GetNumGroupMembers and GetRaidRosterInfo then
     for i = 1, (GetNumGroupMembers() or 0) do
       local name, _, _, _, _, class = GetRaidRosterInfo(i)
       if name then local g = api("loot", "member", name) add(name, class, g) end
