@@ -166,6 +166,10 @@ function K.instanceIcon(name)
   if type(name) == "string" then
     local n = name:gsub("\226\128\153", "'")
     if INSTANCE_ICON[n] then return INSTANCE_ICON[n] end
+    if ns.testRaids and ns.testRaids.enabled() then
+      local ti = ns.testRaids.icon(n)
+      if ti then return ti end
+    end
   end
   return K.TEX.question
 end
