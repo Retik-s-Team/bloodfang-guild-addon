@@ -4,9 +4,21 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
-## 0.3.7 (Dec 14, 2026)
+## 0.3.7 (Dec 15, 2026)
+
+- Loot is now recorded only by the master looter, and only in a scheduled guild raid: the loot method is Master loot, you are the looter, you are in the raid instance, and the site has a raid night for that instance on now (from 1 hour before it starts to 4 hours after it ends) that the addon has synced. In any other group (a pug, a raid with another looter, an instance nothing is scheduled for) nothing is recorded or queued for upload, and Home and Loot say why. "X receives loot" chat lines no longer add rows or start a list; they only complete a row the master looter's loot window already made (not verified in game).
+- Fix: greens (and anything below the group's loot threshold) no longer reach the list through chat lines, and a threshold the client can't give as a usable number falls back to Rare. The threshold is read from `C_PartyInfo.GetLootThreshold`, then `GetLootThreshold`.
+- Fix: items below the group's current master loot threshold are now refused on manual "Add an item" too (reading quality from shift-clicked link colours and `GetItemInfo` without assuming Epic for uncached IDs), and any rows already recorded below the current threshold are hidden from Loot, Home, History, review counts, the master-loot popup and uploads so they never block sending (not verified in game).
+- New: Loot > History lists the loot lists saved on this PC, each with a Delete button (asks first). Delete removes the list and its pending upload.
+- Change: the repair warning is now only a popup reading "Your gear is not fully repaired" (no chat line), and only in a scheduled guild raid you are signed up for (or on the roster of), not in any raid that is mostly guildmates.
+- Fix: the repair warning now fires at most once per scheduled guild raid night (remembered per character by raid group, event id and raid night across /reload, zoning, deaths/releases, transient roster/guild states and re-entering the same raid group), checking durability at the initial join moment so dying mid-raid never triggers the popup (not verified in game).
+- Test builds only: the loot gate applies to test raids too, so Ragefire Chasm and Lower Blackrock Spire are recorded only when the site has a raid night for that same instance on now.
 
 - Fix: a boss kill no longer raises "attempt to index local ... (a secret string value)" when the target's name or GUID is a secret value on the WoW Forever client (the error stopped the kill from being counted and could stop the loot list from starting). Unit names, GUIDs, loot sources and chat text are now checked before use, and secret values are never saved (not verified in game).
+- Test build: no longer listens to the combat log (the WoW Forever client forbids it, which showed an ADDON_ACTION_FORBIDDEN error at login). Test-raid bosses are detected from ENCOUNTER_END, BOSS_KILL, the loot source creature ID and the target.
+- Master loot and loot tracking now work in a 5-man party as well as a raid (shared group helper for the roster, master looter and chat channel; not verified in game).
+- The loot threshold is read from the group and Uncommon is honoured exactly: an Uncommon item is recorded at an Uncommon threshold and ignored at Rare.
+- Test builds only (off by default; the flag is stamped by the build script with --test-raids, or toggled in game with /bfr testraid on): Ragefire Chasm is recorded as a test raid, and Lower Blackrock Spire is told apart from Upper Blackrock Spire (same instance map) by boss and subzone. Normal builds behave as 0.3.6.
 
 ## 0.3.6 (Dec 14, 2026)
 

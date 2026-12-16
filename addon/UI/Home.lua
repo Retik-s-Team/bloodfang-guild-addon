@@ -40,7 +40,7 @@ local function sessionInfo()
   if not s then return nil end
   local n, waiting = 0, 0
   for _, r in ipairs(s.rows or {}) do
-    if not r.gone then
+    if not r.gone and not api("loot", "rowBelowThreshold", r) then
       n = n + 1
       local st = api("loot", "status", r, s) or r.status
       if st == "pending" or st == "edited" then waiting = waiting + 1 end
@@ -73,7 +73,8 @@ local function drawTiles(c, bw)
   if recording then
     t2text = (place and (place .. " · ") or "") .. (K.plural(n, "item") .. " so far.")
   else
-    t2text = "Not recording\nStarts in a raid" .. (n and n > 0 and ("\n" .. K.plural(n, "item") .. " in the last list") or "")
+    local _, why = api("loot", "notRecordingWhy")
+    t2text = "Not recording\n" .. (api("loot", "gateText", why, true) or "Starts in a raid") .. (n and n > 0 and ("\n" .. K.plural(n, "item") .. " in the last list") or "")
   end
   local t2 = { K.TEX.bag, "Loot tracker", t2text }
   -- 3: sync

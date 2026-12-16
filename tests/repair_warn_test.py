@@ -10,9 +10,10 @@ R3  Guild-raid detection: IsInRaid (with GetNumRaidMembers fallback) AND at leas
     guild (counting the player); uses GetGuildInfo(unit) or falls back to guild roster (by name without realm); parties,
     solo, unguilded players, and < half guild raids do not warn; unloaded guild roster waits and re-checks on
     GUILD_ROSTER_UPDATE / GROUP_ROSTER_UPDATE; secret values handled safely.
-R4  Once per join & /reload persistence: warns once per join; no repeat on GROUP_ROSTER_UPDATE, zone change
-    (PLAYER_ENTERING_WORLD) or GUILD_ROSTER_UPDATE; no repeat after a simulated /reload while still in the raid; warns
-    again after leaving the raid or after the group stops being a guild raid and rejoining.
+R4  Once per scheduled raid night & /reload persistence: warns once per scheduled raid night; no repeat on
+    GROUP_ROSTER_UPDATE, zone change (PLAYER_ENTERING_WORLD), GUILD_ROSTER_UPDATE, /reload, transient non-guild-raid
+    states, or leaving and re-entering the same raid group; warns again only for a different scheduled raid (another
+    event id or another night).
 R5  Setting: "Warn me to repair when I join a guild raid" defaults ON (db.settings.repairWarn), survives Core's SETTINGS
     whitelist, suppresses the warning when off, is toggled on Settings > General, and has a slash subcommand.
 """
@@ -20,7 +21,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import harness  # noqa: E402
+import harness, golden, signing  # noqa: E402
 
 
 def check(cond, *what):
@@ -28,7 +29,39 @@ def check(cond, *what):
         raise AssertionError(" | ".join(str(w) for w in what))
 
 
-EXPECTED_TEXT = "Your gear isn't fully repaired. Raiders are expected to arrive at 100% durability."
+EXPECTED_TEXT = "Your gear is not fully repaired"
+OLD_CHAT_TEXT = "Raiders are expected to arrive at 100% durability."
+
+T9 = harness.T0
+
+
+def guild_feed(signed_up=True, on_roster=False, start=None, end=None, cancelled=False, event="ev1", group=2, t=None):
+    """A site feed with one raid night on now, and the player signed up for it (me.signups) or on its roster."""
+    now = T9 if t is None else t
+    start = now - 1800 if start is None else start
+    end = now + 9000 if end is None else end
+    raids = [{"group": group, "name": "Example raid", "instance": "Molten Core", "size": 40, "mode": "open", "kind": "recurring",
+              "oneOff": None, "nights": [], "next": [{"event": event, "start": start, "end": end, "cancelled": cancelled}],
+              "counts": {}}]
+    me = {"user": {"display": "Testuser"}, "links": [], "chars": [{"guid": harness.GUID, "name": "Testchar", "class": "MAGE", "level": 60, "main": True}],
+          "signups": [{"group": group, "guid": harness.GUID, "spec": "Fire", "role": "DPS", "at": now - 3600}] if signed_up else []}
+    members = [{"guid": harness.GUID, "name": "Testchar", "class": "MAGE"}] if on_roster else []
+    return golden.feed_lua(signing.feed([
+        signing.section("raids", "guild", now, {"raids": raids}),
+        signing.section("rosters", "guild", now, {"rosters": [{"group": group, "members": members}]}),
+        signing.section("me", "chars:" + harness.GUID, now, me),
+    ]), fetched=now)
+
+
+def new_rt(label, db=None, t0=T9, **feed_kw):
+    """A runtime whose site feed has a raid night on now that the player is signed up for (feed_kw changes that)."""
+    return harness.new(label, t0=t0, feed_lua=guild_feed(**feed_kw), db=db)
+
+
+def login(lua):
+    """harness.login, then let the feed verify (the feed is loaded and checked once the login timers run)."""
+    harness.login(lua)
+    lua.globals().E2E_ADVANCE(30)
 
 
 def setup_env(lua, gear=None, raid=None, guild_map=None, guild_roster=None, in_guild=True, in_party=False):
@@ -121,7 +154,7 @@ def chat_lines(lua):
     return [str(v) for v in lua.globals().printed.values()]
 
 
-def warn_lines(lua):
+def warn_lines(lua):  # the warning is a popup only: there must never be a chat line with it
     return [m for m in chat_lines(lua) if EXPECTED_TEXT in m]
 
 
@@ -163,10 +196,11 @@ GUILD_MAP_4_HALF = {
 
 
 def t_r1_trigger_and_popup(label):
-    """R1: warns once on joining a guild raid with low gear; StaticPopup + chat line; safe when StaticPopup missing."""
-    lua, ns = harness.new(label)
+    """R1: warns once on joining a guild raid with low gear; a StaticPopup with the exact text and no chat line; safe when
+    StaticPopup is missing."""
+    lua, ns = new_rt(label)
     setup_env(lua, gear={1: (100, 100), 5: (99, 100), 4: None})
-    harness.login(lua)
+    login(lua)
     clear_output(lua)
 
     # Join a guild raid (2 of 4 = 50% in guild)
@@ -182,25 +216,26 @@ def t_r1_trigger_and_popup(label):
     check(dlg.button1 is not None and dlg.button2 is None, label, "single OK button", dlg.button1, dlg.button2)
     check(dlg.whileDead is True and dlg.hideOnEscape is True, label, "whileDead and hideOnEscape")
     check(dlg.timeout == 0, label, "timeout 0", dlg.timeout)
-    wl = warn_lines(lua)
-    check(len(wl) == 1, label, "exactly one chat warning line", wl)
+    check(dlg.button1 == "OK" or dlg.button1 == lua.globals().OKAY, label, "OK button", dlg.button1)
+    check(warn_lines(lua) == [], label, "no chat line at all (the popup only)", warn_lines(lua))
+    check(not any(OLD_CHAT_TEXT in m for m in chat_lines(lua)), label, "the old chat wording is gone", chat_lines(lua))
 
     # StaticPopup unavailable: no error, chat line still prints
-    lua2, ns2 = harness.new(label)
+    lua2, ns2 = new_rt(label)
     setup_env(lua2, gear={5: (50, 100)})
-    harness.login(lua2)
+    login(lua2)
     clear_output(lua2)
     lua2.execute("StaticPopupDialogs = nil StaticPopup_Show = nil")
     setup_env(lua2, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     lua2.execute("StaticPopupDialogs = nil StaticPopup_Show = nil")
     lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(warn_lines(lua2)) == 1, label, "chat line still prints without StaticPopup", chat_lines(lua2))
+    check(warn_lines(lua2) == [], label, "no chat line without StaticPopup either", chat_lines(lua2))
 
 
 def t_r2_durability_rule(label):
     """R2: < 100% (current < max) over slots 1..19; skips nil; broken warns; full does not; single threshold constant."""
-    lua, ns = harness.new(label)
-    harness.login(lua)
+    lua, ns = new_rt(label)
+    login(lua)
     check(ns.repairWarn is not None, label, "ns.repairWarn table exists")
     check(ns.repairWarn.THRESHOLD == 1.0, label, "single named threshold constant = 1.0", ns.repairWarn.THRESHOLD)
 
@@ -210,27 +245,25 @@ def t_r2_durability_rule(label):
     clear_output(lua)
     check(ns.repairWarn.needsRepair() is False, label, "full gear does not need repair")
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 0 and len(warn_lines(lua)) == 0, label, "full gear does not warn")
+    check(len(popups(lua)) == 0, label, "full gear does not warn")
 
-    # Leave raid so next join triggers fresh
-    setup_env(lua, gear={1: (100, 100)}, raid=None)
-    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-
-    # 99/100 on slot 1 -> warns
+    # 99/100 on slot 1 in a fresh raid join -> warns
+    lua, ns = new_rt(label)
+    login(lua)
     setup_env(lua, gear={1: (99, 100), 4: None}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     clear_output(lua)
     check(ns.repairWarn.needsRepair() is True, label, "99/100 needs repair")
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 1 and len(warn_lines(lua)) == 1, label, "99/100 warns")
+    check(len(popups(lua)) == 1, label, "99/100 warns")
 
-    # Leave raid, test broken item (0/100) on slot 19
-    setup_env(lua, raid=None)
-    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    # Broken item (0/100) on slot 19 in a fresh raid join -> warns
+    lua, ns = new_rt(label)
+    login(lua)
     setup_env(lua, gear={1: (100, 100), 19: (0, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     clear_output(lua)
     check(ns.repairWarn.needsRepair() is True, label, "0/100 broken item on slot 19 needs repair")
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 1 and len(warn_lines(lua)) == 1, label, "broken item warns")
+    check(len(popups(lua)) == 1, label, "broken item warns")
 
     # Missing API -> safe false, no error
     lua.execute("GetInventoryItemDurability = nil")
@@ -240,35 +273,35 @@ def t_r2_durability_rule(label):
 def t_r3_guild_raid_detection(label):
     """R3: >= half guild members in raid; party/solo/unguilded/<half no warn; roster fallback + delayed load; secrets."""
     # Party (not raid) -> no warn
-    lua, ns = harness.new(label)
+    lua, ns = new_rt(label)
     setup_env(lua, gear={5: (50, 100)}, raid=None, in_party=True)
-    harness.login(lua)
+    login(lua)
     clear_output(lua)
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 0 and len(warn_lines(lua)) == 0, label, "party does not warn")
+    check(len(popups(lua)) == 0, label, "party does not warn")
 
     # Unguilded player in raid -> no warn
-    lua, ns = harness.new(label)
+    lua, ns = new_rt(label)
     setup_env(lua, gear={5: (50, 100)}, raid=RAID_GUILD_4, in_guild=False)
-    harness.login(lua)
+    login(lua)
     clear_output(lua)
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 0 and len(warn_lines(lua)) == 0, label, "unguilded player does not warn")
+    check(len(popups(lua)) == 0, label, "unguilded player does not warn")
 
     # Less than half guild members (1 of 4) -> no warn
-    lua, ns = harness.new(label)
+    lua, ns = new_rt(label)
     setup_env(lua, gear={5: (50, 100)})
-    harness.login(lua)
+    login(lua)
     clear_output(lua)
     less_half = {"player": "Example Guild", "raid1": "Example Guild", "raid2": "Other", "raid3": "Other", "raid4": "Other"}
     setup_env(lua, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=less_half)
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 0 and len(warn_lines(lua)) == 0, label, "< half guild members does not warn")
+    check(len(popups(lua)) == 0, label, "< half guild members does not warn")
 
     # Roster fallback (GetGuildInfo returns nil for other raid units, cross-realm names in raid) + delayed roster load
-    lua, ns = harness.new(label)
+    lua, ns = new_rt(label)
     setup_env(lua, gear={5: (50, 100)})
-    harness.login(lua)
+    login(lua)
     clear_output(lua)
     cross_realm_raid = [
         ("Testchar", "MAGE", harness.GUID),
@@ -280,19 +313,19 @@ def t_r3_guild_raid_detection(label):
     setup_env(lua, gear={5: (50, 100)}, raid=cross_realm_raid,
               guild_map={"player": "Example Guild", "raid1": "Example Guild"}, guild_roster=[])
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 0 and len(warn_lines(lua)) == 0, label, "waits when guild roster not loaded yet")
+    check(len(popups(lua)) == 0, label, "waits when guild roster not loaded yet")
 
     # Now guild roster loads and GUILD_ROSTER_UPDATE fires -> detects guild raid and warns!
     setup_env(lua, gear={5: (50, 100)}, raid=cross_realm_raid,
               guild_map={"player": "Example Guild", "raid1": "Example Guild"},
               guild_roster=["Testchar-Testrealm", "Allyone-OtherRealm"])
     lua.globals().E2E_FIRE("GUILD_ROSTER_UPDATE")
-    check(len(popups(lua)) == 1 and len(warn_lines(lua)) == 1, label, "warns once guild roster loads")
+    check(len(popups(lua)) == 1, label, "warns once guild roster loads")
 
     # Secret values from GetGuildInfo / GetRaidRosterInfo: no error
-    lua, ns = harness.new(label)
+    lua, ns = new_rt(label)
     setup_env(lua, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
-    harness.login(lua)
+    login(lua)
     clear_output(lua)
     lua.execute("canaccessvalue = function(v) return v ~= 'SECRET' end")
     lua.execute("GetGuildInfo = function(u) if u == 'player' then return 'Example Guild' end return 'SECRET' end")
@@ -301,71 +334,81 @@ def t_r3_guild_raid_detection(label):
     check(len(popups(lua)) == 0, label, "secret guild info handled without error")
 
     # Classic fallback: IsInRaid and GetNumGroupMembers absent, GetNumRaidMembers present
-    lua, ns = harness.new(label)
+    lua, ns = new_rt(label)
     setup_env(lua, gear={5: (50, 100)})
-    harness.login(lua)
+    login(lua)
     clear_output(lua)
     setup_env(lua, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     lua.execute("IsInRaid = nil GetNumGroupMembers = nil GetNumRaidMembers = function() return 4 end")
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 1 and len(warn_lines(lua)) == 1, label, "GetNumRaidMembers fallback works")
+    check(len(popups(lua)) == 1, label, "GetNumRaidMembers fallback works")
 
 
 def t_r4_once_per_join_and_reload(label):
-    """R4: warns once per join; no repeat on roster/zone/reload; warns again after leaving or losing guild-raid status."""
-    lua, ns = harness.new(label)
+    """R4: warns once per scheduled raid night; no repeat on roster/zone/reload/re-entry/transient dips; warns again on a new raid."""
+    lua, ns = new_rt(label)
     setup_env(lua, gear={5: (50, 100)})
-    harness.login(lua)
+    login(lua)
     clear_output(lua)
 
     # Join guild raid -> warns once
     setup_env(lua, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 1 and len(warn_lines(lua)) == 1, label, "warns on initial join")
+    check(len(popups(lua)) == 1, label, "warns on initial join")
 
     # More roster updates, zone change, guild roster update -> no repeat
     clear_output(lua)
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
     harness.zone_change(lua)
     lua.globals().E2E_FIRE("GUILD_ROSTER_UPDATE")
-    check(len(popups(lua)) == 0 and len(warn_lines(lua)) == 0, label, "no repeat on roster/zone/guild updates")
+    check(len(popups(lua)) == 0, label, "no repeat on roster/zone/guild updates")
 
     # Simulate /reload while still in the raid (even if guild roster isn't loaded at first, then loads)
     saved = serialize_db(lua)
-    lua2, ns2 = harness.new(label, db=saved)
+    lua2, ns2 = new_rt(label, db=saved)
     setup_env(lua2, gear={5: (50, 100)}, raid=RAID_GUILD_4,
               guild_map={"player": "Example Guild", "raid1": "Example Guild"}, guild_roster=[])
-    harness.login(lua2)
+    login(lua2)
     lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
     # Roster arrives after reload
     setup_env(lua2, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     lua2.globals().E2E_FIRE("GUILD_ROSTER_UPDATE")
     lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua2)) == 0 and len(warn_lines(lua2)) == 0, label, "no repeat after /reload while in raid")
+    check(len(popups(lua2)) == 0, label, "no repeat after /reload while in raid")
 
-    # Leave the raid -> clears flag -> rejoin warns again
+    # Leave the raid and re-enter the same raid group (same scheduled event/night) -> must NOT warn again
     setup_env(lua2, gear={5: (50, 100)}, raid=None)
     lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
     clear_output(lua2)
     setup_env(lua2, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua2)) == 1 and len(warn_lines(lua2)) == 1, label, "warns again after leaving and rejoining")
+    check(len(popups(lua2)) == 0, label, "no repeat after leaving and re-entering same raid")
 
-    # Group stops being a guild raid (< half) -> clears flag -> becomes guild raid again -> warns again
+    # Transient dip below half guild members -> returns to guild raid -> must NOT warn again
     less_half = {"player": "Example Guild", "raid1": "Example Guild", "raid2": "Other", "raid3": "Other", "raid4": "Other"}
     setup_env(lua2, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=less_half)
     lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
     clear_output(lua2)
     setup_env(lua2, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua2)) == 1 and len(warn_lines(lua2)) == 1, label, "warns again after non-guild-raid -> guild-raid")
+    check(len(popups(lua2)) == 0, label, "no repeat after transient non-guild-raid dip")
+
+    # Different scheduled raid (new event id) with the same saved DB -> warns once again
+    saved2 = serialize_db(lua2)
+    lua3, ns3 = new_rt(label, db=saved2, event="ev2")
+    setup_env(lua3, gear={5: (50, 100)})
+    login(lua3)
+    clear_output(lua3)
+    setup_env(lua3, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua3.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua3)) == 1, label, "warns again for a different scheduled event")
 
 
 def t_r5_setting_and_ui(label):
     """R5: setting defaults ON, survives Core SETTINGS whitelist, disables warning when off, Settings > General toggle."""
-    lua, ns = harness.new(label)
+    lua, ns = new_rt(label)
     setup_env(lua, gear={5: (50, 100)})
-    harness.login(lua)
+    login(lua)
     check(ns.db().settings.repairWarn is True, label, "repairWarn defaults to true")
 
     # Settings > General toggle exists, is on by default, and toggles the setting
@@ -386,12 +429,12 @@ def t_r5_setting_and_ui(label):
     clear_output(lua)
     setup_env(lua, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(len(popups(lua)) == 0 and len(warn_lines(lua)) == 0, label, "no warning when setting is off")
+    check(len(popups(lua)) == 0, label, "no warning when setting is off")
 
     # Setting false survives /reload (Core's SETTINGS whitelist)
     saved = serialize_db(lua)
-    lua2, ns2 = harness.new(label, db=saved)
-    harness.login(lua2)
+    lua2, ns2 = new_rt(label, db=saved)
+    login(lua2)
     check(ns2.db().settings.repairWarn is False, label, "repairWarn=false survives ADDON_LOADED whitelist")
 
     # Slash subcommand toggles on/off
@@ -401,12 +444,228 @@ def t_r5_setting_and_ui(label):
     check(ns2.db().settings.repairWarn is False, label, "slash repairwarn off")
 
 
+def joined_popups(label, guild_map=GUILD_MAP_4_HALF, feed=True, **feed_kw):
+    """Popups shown on joining a (mostly guild) raid group with damaged gear, for a given site feed."""
+    lua, ns = new_rt(label, **feed_kw) if feed else harness.new(label)
+    setup_env(lua, gear={5: (50, 100)})
+    login(lua)
+    clear_output(lua)
+    setup_env(lua, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=guild_map)
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(warn_lines(lua) == [], label, "never a chat line", chat_lines(lua))
+    return len(popups(lua))
+
+
+def t_r6_only_a_scheduled_guild_raid_you_signed_up_for(label):
+    """R6 (Ian, Dec 15, 2026: a guildmate got the warning in a non-guild raid): the warning needs a raid night on the site that
+    is on now (1 h before its start to 4 h after its end) that the player is signed up for or on the roster of, on top of
+    the group being mostly guildmates."""
+    check(joined_popups(label) == 1, label, "signed up for the raid night on now: warns")
+    check(joined_popups(label, signed_up=False, on_roster=True) == 1, label, "on the roster (a static raid): warns")
+    check(joined_popups(label, signed_up=False) == 0, label, "a raid night on now but not signed up: no warning")
+    check(joined_popups(label, feed=False) == 0, label, "no site raid list at all (a pug): no warning")
+    check(joined_popups(label, start=T9 - 30000, end=T9 - 20000) == 0, label, "that night's raid ended hours ago: no warning")
+    check(joined_popups(label, start=T9 + 5000, end=T9 + 15000) == 0, label, "the raid is over an hour away: no warning")
+    check(joined_popups(label, start=T9 + 3000, end=T9 + 15000) == 1, label, "the raid starts within the hour: warns")
+    check(joined_popups(label, cancelled=True) == 0, label, "a cancelled raid night: no warning")
+    pug = {"player": "Example Guild", "raid1": "Example Guild", "raid2": "Other", "raid3": "Other", "raid4": "Other"}
+    check(joined_popups(label, guild_map=pug) == 0, label, "signed up, but this group is a pug: no warning")
+
+
+def t_r7_popup_only_exact_text(label):
+    """R7: the popup says exactly "Your gear is not fully repaired", has one OK button and the chat line is gone."""
+    lua, ns = new_rt(label)
+    setup_env(lua, gear={5: (50, 100)})
+    login(lua)
+    check(ns.repairWarn.WARN_TEXT == "Your gear is not fully repaired", label, "text", ns.repairWarn.WARN_TEXT)
+    clear_output(lua)
+    setup_env(lua, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    ps = popups(lua)
+    check(len(ps) == 1, label, "one popup", ps)
+    dlg = lua.globals().StaticPopupDialogs[ps[0]]
+    check(dlg.text == "Your gear is not fully repaired", label, "exact popup text", dlg.text)
+    check(dlg.button1 is not None and dlg.button2 is None, label, "one OK button")
+    check(chat_lines(lua) == [] or all("repaired" not in m for m in chat_lines(lua)), label, "no chat message", chat_lines(lua))
+
+
+def t_r8_no_popup_after_mid_raid_death(label):
+    """R8: joining a scheduled guild raid at full durability, then dying and losing durability mid-raid, must never pop up
+    on durability/death/zone/roster/transient-state events, /reload, or re-entering the same raid; a new raid night or
+    event can warn again."""
+    lua, ns = new_rt(label)
+    setup_env(lua, gear={1: (100, 100), 5: (100, 100)})
+    login(lua)
+    clear_output(lua)
+
+    # No durability or death events may be registered
+    for ev in ("UPDATE_INVENTORY_DURABILITY", "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST", "UNIT_INVENTORY_CHANGED"):
+        check(not lua.globals().E2E_REGISTERED(ev), label, "event must not be registered", ev)
+
+    # Join the scheduled guild raid at full durability -> no popup, but raid is marked checked
+    setup_env(lua, gear={1: (100, 100), 5: (100, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua)) == 0, label, "full durability on join does not warn")
+
+    # Mid-raid death: gear drops to 90/100
+    setup_env(lua, gear={1: (90, 100), 5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua.globals().E2E_FIRE("UPDATE_INVENTORY_DURABILITY")
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    harness.zone_change(lua)
+    lua.globals().E2E_FIRE("GUILD_ROSTER_UPDATE")
+    lua.globals().E2E_FIRE("PLAYER_GUILD_UPDATE")
+    check(len(popups(lua)) == 0, label, "dying and roster/zone updates never warn")
+
+    # Transient states during death/release/zoning: IsInRaid briefly false, IsInGuild briefly false,
+    # guild membership briefly < half, feed lookup briefly failing
+    setup_env(lua, gear={1: (90, 100), 5: (90, 100)}, raid=None)
+    harness.zone_change(lua)
+    setup_env(lua, gear={1: (90, 100), 5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF, in_guild=False)
+    lua.globals().E2E_FIRE("PLAYER_GUILD_UPDATE")
+    less_half = {"player": "Example Guild", "raid1": "Example Guild", "raid2": "Other", "raid3": "Other", "raid4": "Other"}
+    setup_env(lua, gear={1: (90, 100), 5: (90, 100)}, raid=RAID_GUILD_4, guild_map=less_half)
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    lua.eval("function(ns) ns._origRaidAt = ns.feed.raidAt ns.feed.raidAt = function() return nil end end")(ns)
+    setup_env(lua, gear={1: (90, 100), 5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    lua.eval("function(ns) ns.feed.raidAt = ns._origRaidAt end")(ns)
+
+    # Normal raid state resumes after release/zone back into instance -> still no popup
+    harness.zone_change(lua)
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    lua.globals().E2E_FIRE("GUILD_ROSTER_UPDATE")
+    check(len(popups(lua)) == 0, label, "transient states after death never re-arm the warning")
+
+    # /reload while damaged in the raid (including before and after async feed verification) -> no popup
+    saved = serialize_db(lua)
+    lua2, ns2 = new_rt(label, db=saved)
+    setup_env(lua2, gear={1: (90, 100), 5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    harness.login(lua2)  # PLAYER_ENTERING_WORLD runs before feed verifies
+    lua2.globals().E2E_ADVANCE(30)  # feed finishes verifying
+    lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua2)) == 0, label, "/reload while damaged in raid does not warn")
+
+    # Leaving and re-entering the same raid group while damaged -> no popup
+    setup_env(lua2, gear={1: (90, 100), 5: (90, 100)}, raid=None)
+    lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    setup_env(lua2, gear={1: (90, 100), 5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua2)) == 0, label, "leaving and re-entering the same raid group does not warn")
+
+    # Next night (different raid night start/end, even with same event name) -> warns once again
+    next_night = T9 + 86400
+    saved2 = serialize_db(lua2)
+    lua3, ns3 = new_rt(label, db=saved2, t0=next_night, t=next_night, event="ev1")
+    setup_env(lua3, gear={1: (90, 100), 5: (90, 100)})
+    login(lua3)
+    clear_output(lua3)
+    setup_env(lua3, gear={1: (90, 100), 5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua3.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua3)) == 1, label, "different raid night warns once")
+
+    # Different scheduled raid group / event on the same night -> warns once again
+    lua4, ns4 = new_rt(label, db=saved2, group=3, event="ev-bwl")
+    setup_env(lua4, gear={1: (90, 100), 5: (90, 100)})
+    login(lua4)
+    clear_output(lua4)
+    setup_env(lua4, gear={1: (90, 100), 5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua4.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua4)) == 1, label, "different scheduled raid group/event warns once")
+
+
+def t_r9_join_before_feed_and_edge_cases(label):
+    """R9: being in the raid before the site feed loads uses join-moment durability; overlapping raids don't re-pop mid-raid;
+    legacy boolean SavedVariables upgrades safely."""
+    # Case A: join at full durability BEFORE feed finishes verifying, then die (90/100), then feed finishes -> NO popup
+    lua, ns = new_rt(label)
+    setup_env(lua, gear={5: (100, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    harness.login(lua)  # PLAYER_ENTERING_WORLD snapshots 100/100; feed verification is still queued
+    check(len(popups(lua)) == 0, label, "no popup before feed loads")
+    setup_env(lua, gear={5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)  # dies before feed loads
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    lua.globals().E2E_ADVANCE(30)  # feed finishes verifying -> feed.onChange runs check
+    lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    harness.zone_change(lua)
+    check(len(popups(lua)) == 0, label, "no popup when feed loads after dying if gear was full at join")
+
+    # Case B: join with damaged gear (50/100) BEFORE feed finishes verifying -> pops once when feed finishes
+    lua2, ns2 = new_rt(label)
+    setup_env(lua2, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    harness.login(lua2)
+    check(len(popups(lua2)) == 0, label, "waits for feed before warning")
+    lua2.globals().E2E_ADVANCE(30)
+    check(len(popups(lua2)) == 1, label, "warns once when feed finishes if damaged at join")
+    clear_output(lua2)
+    lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua2)) == 0, label, "does not warn a second time after feed load")
+
+    # Case C: join with damaged gear before feed loads, then repair to 100% before feed loads -> NO popup
+    lua3, ns3 = new_rt(label)
+    setup_env(lua3, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    harness.login(lua3)
+    setup_env(lua3, gear={5: (100, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua3.globals().E2E_ADVANCE(30)
+    check(len(popups(lua3)) == 0, label, "no popup if repaired before feed loads")
+
+    # Case D: overlapping back-to-back raids: staying in the same raid group across the midpoint after dying does not pop,
+    # while leaving and joining the second raid group does pop once
+    ov_feed = golden.feed_lua(signing.feed([
+        signing.section("raids", "guild", T9, {"raids": [
+            {"group": 1, "name": "First raid", "instance": "Onyxia's Lair", "size": 40, "mode": "open", "kind": "recurring",
+             "oneOff": None, "nights": [], "next": [{"event": "ev-first", "start": T9, "end": T9 + 3600, "cancelled": False}], "counts": {}},
+            {"group": 2, "name": "Second raid", "instance": "Molten Core", "size": 40, "mode": "open", "kind": "recurring",
+             "oneOff": None, "nights": [], "next": [{"event": "ev-second", "start": T9 + 3600, "end": T9 + 14400, "cancelled": False}], "counts": {}},
+        ]}),
+        signing.section("rosters", "guild", T9, {"rosters": [
+            {"group": 1, "members": [{"guid": harness.GUID, "name": "Testchar", "class": "MAGE"}]},
+            {"group": 2, "members": [{"guid": harness.GUID, "name": "Testchar", "class": "MAGE"}]},
+        ]}),
+        signing.section("me", "chars:" + harness.GUID, T9, {
+            "user": {"display": "Testuser"}, "links": [],
+            "chars": [{"guid": harness.GUID, "name": "Testchar", "class": "MAGE", "level": 60, "main": True}],
+            "signups": [],
+        }),
+    ]), fetched=T9)
+    lua4, ns4 = harness.new(label, t0=T9, feed_lua=ov_feed)
+    setup_env(lua4, gear={5: (100, 100)})
+    login(lua4)
+    clear_output(lua4)
+    setup_env(lua4, gear={5: (100, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua4.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua4)) == 0, label, "first raid join at full gear: no popup")
+    # Advance past midpoint so feed.raidAt now prefers ev-second, then die while still in the same raid group
+    lua4.globals().E2E_ADVANCE(2400)
+    setup_env(lua4, gear={5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua4.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua4)) == 0, label, "still in same raid group when raidAt shifts to next raid: no mid-raid popup")
+    # Leave first raid and join second raid still damaged -> warns once for second raid
+    setup_env(lua4, gear={5: (90, 100)}, raid=None)
+    lua4.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    setup_env(lua4, gear={5: (90, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua4.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua4)) == 1, label, "joining second raid group while damaged warns once")
+
+    # Case E: legacy SavedVariables boolean (repairWarn[guid] = true) upgrades cleanly without error
+    legacy_db = "{ chars = { [E2E_GUID] = { secret = '%s' } }, outbox = {}, settings = {}, repairWarn = { [E2E_GUID] = true } }" % harness.SECRET
+    lua5, ns5 = new_rt(label, db=legacy_db)
+    setup_env(lua5, gear={5: (50, 100)})
+    login(lua5)
+    clear_output(lua5)
+    setup_env(lua5, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
+    lua5.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(len(popups(lua5)) == 1, label, "legacy boolean repairWarn upgrades cleanly and warns on join")
+
+
 TESTS = [
     t_r1_trigger_and_popup,
     t_r2_durability_rule,
     t_r3_guild_raid_detection,
     t_r4_once_per_join_and_reload,
     t_r5_setting_and_ui,
+    t_r6_only_a_scheduled_guild_raid_you_signed_up_for,
+    t_r7_popup_only_exact_text,
+    t_r8_no_popup_after_mid_raid_death,
+    t_r9_join_before_feed_and_edge_cases,
 ]
 
 

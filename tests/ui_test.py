@@ -2554,7 +2554,7 @@ def t_loot_model(label):
     ns.ui.redraw()
     ban = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
     check("Not recording yet" in ban and "automatically" in ban and (body(ns, "start") is None or not shown(body(ns, "start"))), label, "no list: explains, no Start", ban[:200])
-    ev(lua, "function(ns) ns.loot.isML = function() return false end ns.loot.start(true).ml = nil GetNumGroupMembers = function() return 0 end GetLootThreshold = function() return 2 end end", ns)
+    ev(lua, "function(ns) local s = ns.loot.start(true) s.ml = nil ns.loot.isML = function() return false end GetNumGroupMembers = function() return 0 end GetLootThreshold = function() return 2 end end", ns)
     ns.ui.redraw()
     check(shown(body(ns, "empty")) and text(body(ns, "empty")).startswith("No items recorded yet"), label, "empty list says so", text(body(ns, "empty")))
     check("threshold" not in text(body(ns, "ml")).lower(), label, "alone: no stray threshold line", text(body(ns, "ml")))
@@ -2652,7 +2652,7 @@ def t_loot_raid_instance(label):
     harness.leave_instance(lua, "Kalimdor", 1)
     lua.globals().E2E_RAID = lua.table_from([lua.table_from(["Testchar", "PRIEST", F.ME, 2, True])])
     lua.eval("function(ns) ns.loot.syncPlace() end")(ns)
-    started = ev(lua, "function(ns) return ns.loot.start(true) end", ns)
+    started = ev(lua, "function(ns) return (ns.loot.start(true)) end", ns)
     check(started is None and ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "start refused in Kalimdor")
     ev(lua, "function() E2E_FIRE('ENCOUNTER_END', 672, 'Ragnaros', 9, 40, 1) end")
     check(ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "boss kill in the open world starts nothing")
@@ -2669,6 +2669,10 @@ def t_loot_raid_instance(label):
 
     # Enter Molten Core, first boss kill starts a session labelled Molten Core (never GetRealZoneText).
     ev(lua, "function() GetRealZoneText = function() return 'Kalimdor' end end")
+    # Recording needs the master looter in a scheduled guild raid: Molten Core is on the site from 19:00 (a list starts from
+    # 1 h before), and the player is the looter, so move the clock into the window.
+    ev(lua, "function() E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0 end")
+    lua.globals().E2E_ADVANCE(1500)
     harness.enter_raid(lua, "Molten Core", 409)
     harness.zone_change(lua)
     check(ev(lua, "function(ns) return ns.loot.inRaidInstance() end", ns) is True, label, "in Molten Core")

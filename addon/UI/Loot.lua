@@ -43,7 +43,7 @@ local function statusOf(r, s) return api("loot", "status", r, s) or r.status or 
 local function rows(s)
   local out = {}
   for _, r in ipairs((s and s.rows) or {}) do
-    if not r.gone and statusOf(r, s) ~= "removed" then out[#out + 1] = r end
+    if not r.gone and not api("loot", "rowBelowThreshold", r) and statusOf(r, s) ~= "removed" then out[#out + 1] = r end
   end
   return out
 end
@@ -151,7 +151,8 @@ local function drawRaid(c, st, bw, bh)
   if not s then
     -- Recording is automatic: no Start button. It begins at the first boss kill in a raid instance, and "Add an item"
     -- can add to tonight's list; it never starts a list in the open world.
-    c:banner("none", 0, 0, bw, "info", "Not recording yet.", "Loot is recorded automatically. It starts at the first boss kill or eligible loot in a raid instance, and pauses when you leave. Re-entering the same raid the same night continues the same list. Nothing to start or stop here.")
+    local why = api("loot", "notRecordingWhy")
+    c:banner("none", 0, 0, bw, "info", "Not recording yet.", (why and (why .. " ") or "") .. "Loot is recorded automatically, only for the master looter in a guild raid scheduled on the site. It starts at the first boss kill or eligible loot in that raid's instance, and pauses when you leave. Re-entering the same raid the same night continues the same list. Nothing to start or stop here.")
     return
   end
   local all = rows(s)
@@ -171,7 +172,8 @@ local function drawRaid(c, st, bw, bh)
     if recording then
       K.tipLine(tt, (s.manual and "This list began when an item was added by hand." or "This list began automatically in this raid.") .. " Recording is automatic: it is on only while you are in the raid instance, and pauses when you leave. Re-entering the same raid the same night continues this list. There is nothing to start or stop.", "ink2", true)
     else
-      K.tipLine(tt, "Recording is off because you are not in this list's raid instance. Re-entering the same raid the same night continues this list. The next boss kill in a new raid starts a new one.", "ink2", true)
+      local why = api("loot", "notRecordingWhy")
+      K.tipLine(tt, (why or "Recording is off because you are not in this list's raid instance.") .. " Re-entering the same raid the same night as the master looter continues this list. The next boss kill in a new guild raid starts a new one.", "ink2", true)
     end
   end, true)
   x = cw + 12
@@ -257,7 +259,7 @@ end
 -- ---------------------------------------------------------------- d2: the decision panel
 local function findRow(k)
   local r = api("loot", "row", k)
-  if r then return r end
+  if r and not api("loot", "rowBelowThreshold", r) then return r end
   for _, x in ipairs(rows(session())) do if x.k == k then return x end end
 end
 
@@ -559,12 +561,18 @@ local function drawEdit(o, st)
       if ok and (e.note or "") ~= (r.note or "") then api("loot", "edit", r.k, { note = e.note }) end
       if ok then st.edit = nil else e.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") end
     else
+      e.err = nil
       local text = e.itemText or ""
       local id = tonumber(text:match("item:(%d+)") or text:match("^%s*(%d+)%s*$"))
       if not id then e.err = "Shift-click the item into the box, or type its item ID." UI.redraw() return end
-      local name, q, icon = text:match("%[(.-)%]"), 4, nil
-      if ns.getItemInfo then local n2, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(id) name, q, icon = n2 or name, q2 or q, ic end
-      local row = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, boss = (e.boss and e.boss ~= "") and e.boss or nil,
+      local name, q, icon = text:match("%[(.-)%]"), api("loot", "qualityFromLink", text), nil
+      if ns.getItemInfo then
+        local n2, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(id)
+        if type(n2) == "string" and not ns.unusable(n2) and n2 ~= "" then name = n2 end
+        if q == nil and type(q2) == "number" and not ns.unusable(q2) then q = q2 end
+        if not ns.unusable(ic) then icon = ic end
+      end
+      local row, why = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, boss = (e.boss and e.boss ~= "") and e.boss or nil,
         winner = e.winner, wname = e.wname, method = e.decision and ns.ml and ns.ml.METHOD[e.decision] or "MS", note = (e.note ~= "" and e.note) or nil })
       if row and e.decision then
         local ok, err = api("ml", "record", row.k, { decision = e.decision, name = e.wname, reason = e.reason })
@@ -573,7 +581,15 @@ local function drawEdit(o, st)
           e.err = ERR[err or ""] or ("Saved without the decision (" .. tostring(err) .. ").")
         end
       end
-      if row and not e.err then st.edit = nil elseif not row then e.err = "The row wasn't added." end
+      if row and not e.err then st.edit = nil
+      elseif not row then
+        if why == "below-threshold" then
+          e.err = "That item is below the loot threshold."
+        else
+          local ok, gwhy = api("loot", "gate")
+          e.err = (not ok and api("loot", "gateText", gwhy)) or "The row wasn't added."
+        end
+      end
     end
     UI.redraw()
   end })
@@ -839,19 +855,77 @@ function page.foot(st)
     } }
 end
 
--- ---------------------------------------------------------------- history (feed loot section)
+-- ---------------------------------------------------------------- history
+-- Delete (a saved list on this PC): asks first, then removes the list from the saved variables and its upload from the
+-- outbox (Loot.lua loot.deleteSession). Rows the site already has stay there.
+local DELETE_POPUP = ADDON .. "_LOOT_DELETE"
+UI.LOOT_DELETE_POPUP = DELETE_POPUP
+local pendingDelete
+function UI.confirmDeleteLoot(id, label)
+  if not (StaticPopupDialogs and StaticPopup_Show) then return false end
+  pendingDelete = id
+  StaticPopupDialogs[DELETE_POPUP] = StaticPopupDialogs[DELETE_POPUP] or {
+    text = "Delete the loot list for %s? It is removed from this computer and from the upload queue. Loot the site already has stays there.",
+    button1 = "Delete", button2 = CANCEL or "Cancel",
+    OnAccept = function()
+      local id2 = pendingDelete
+      pendingDelete = nil
+      if id2 then api("loot", "deleteSession", id2) end
+      UI.redraw()
+    end,
+    OnCancel = function() pendingDelete = nil end,
+    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+  }
+  StaticPopup_Show(DELETE_POPUP, label or "this raid")
+  return true
+end
+
+local MAX_SAVED = 6
+-- "Saved on this PC": every loot list kept in the saved variables, newest first, each with a Delete button. Returns the
+-- y below the section (0 when there are none).
+local function drawSavedLists(c, st, bw)
+  local lists = api("loot", "sessions") or {}
+  if #lists == 0 then return 0 end
+  local y = c:sec("hSavedSec", 0, 0, bw, "Saved on this PC", #lists > MAX_SAVED and ("newest " .. MAX_SAVED .. " of " .. #lists) or nil)
+  c:hline("hSavedTop", 0, y, bw)
+  y = y + 1
+  for i = 1, math.min(MAX_SAVED, #lists) do
+    local s = lists[i]
+    local ry = y + (i - 1) * 34
+    local label = api("loot", "instanceLabel", s) or s.raid or s.instance or "Raid"
+    local n = #rows(s)
+    local when = K.dateShort(s.startedAt) .. ", " .. K.time(s.startedAt)
+    c:text("hS" .. i .. "D", when, 8, ry, { size = 12, color = "ink3", mid = 33 })
+    c:text("hS" .. i .. "N", label, 150, ry, { size = 13, mid = 33, w = bw - 150 - 330 })
+    c:text("hS" .. i .. "C", K.plural(n, "item"), bw - 320, ry, { size = 12, color = "ink3", mid = 33 })
+    local w = waiting(s)
+    if api("loot", "isRecording", s) then c:chip("hS" .. i .. "T", bw - 250, ry, "red", "Recording", { mid = 33 })
+    elseif w > 0 then c:chip("hS" .. i .. "T", bw - 250, ry, "warn", w .. " pending upload", { mid = 33 })
+    elseif s.sentAt then c:chip("hS" .. i .. "T", bw - 250, ry, "ok", "Sent", { mid = 33 })
+    else c:chip("hS" .. i .. "T", bw - 250, ry, "mute", "Not sent", { mid = 33 }) end
+    local id = s.id
+    c:button("hS" .. i .. "X", bw - 8, ry, "Delete", { variant = "danger", sm = true, right = true, mid = 33,
+      onClick = function() UI.confirmDeleteLoot(id, label .. ", " .. K.dateShort(s.startedAt)) end })
+    c:hline("hS" .. i .. "L", 0, ry + 33, bw)
+  end
+  return y + math.min(MAX_SAVED, #lists) * 34 + 14
+end
+
+-- The site's loot history (feed loot section), below the lists saved on this PC.
 local function drawHistory(c, st, bw, bh)
+  local oy = drawSavedLists(c, st, bw)
   local list = api("feed", "lootHistory") or {}
+  if oy > 0 then oy = c:sec("hSiteSec", 0, oy, bw, "Site loot history") - 4 end
   if #list == 0 then
-    c:banner("histNone", 0, 0, bw, "info", "No loot history yet.", "The site's last four weeks of loot show up here after a sync.")
+    c:banner("histNone", 0, oy, bw, "info", "No loot history yet.", "The site's last four weeks of loot show up here after a sync.")
     return
   end
   local xs, ws = K.cols(bw, { 60, 150, "fr", 140, 90 })
-  c:hline("hTop", 0, 0, bw)
+  c:hline("hTop", 0, oy, bw)
   local hd = { "Date", "Boss", "Item", "Winner", "Method" }
-  for i, t in ipairs(hd) do c:text("hHd" .. i, t:upper(), xs[i], 1, { size = 10.5, color = "ink3", mid = 26 }) end
-  c:hline("hHdLine", 0, 27, bw)
-  local y = 28
+  for i, t in ipairs(hd) do c:text("hHd" .. i, t:upper(), xs[i], oy + 1, { size = 10.5, color = "ink3", mid = 26 }) end
+  c:hline("hHdLine", 0, oy + 27, bw)
+  local y = oy + 28
   local fit = math.max(1, math.floor((bh - y) / 34))
   local first = math.min(st.scroll or 0, math.max(0, #list - fit))
   st.scroll = first

@@ -410,6 +410,9 @@ def _f_e(label):
     fire = lua.eval("function(e, ...) E2E_FIRE(e, ...) end")
     fire("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
     fire("LOOT_OPENED")
+    # A chat line only names the winner of a row the master looter's loot window (or Add an item) made: this one is a row
+    # added by hand, so the popup above keeps showing the three window items.
+    lua.eval("function(ns) ns.loot.addRow({ item = 17066, name = 'Drillborer Disk', quality = 4 }) end")(ns)
     fire("CHAT_MSG_LOOT", "Testdagger receives loot: |cffa335ee|Hitem:17066::::::::60:::::|h[Drillborer Disk]|h|r.")
     return lua, ns
 
