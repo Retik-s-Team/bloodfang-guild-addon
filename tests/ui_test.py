@@ -2900,7 +2900,7 @@ def invite_btn(ns):
 
 
 def t_invite_all_visibility(label):
-    """Invite all: officers who are not in a group, lead the party or raid, or assist in a raid see it; nobody else."""
+    """Invite all: in a raid, raid leaders and assistants see it regardless of officer status; outside a raid, solo or party-leader officers see it."""
     cases = [  # (officer, group kind, leader, assist, visible, what)
         (True, None, False, False, True, "officer, not in a group"),
         (True, "party", True, False, True, "officer, party leader"),
@@ -2911,8 +2911,9 @@ def t_invite_all_visibility(label):
         (True, "raid", False, False, False, "officer, raid member"),
         (False, None, False, False, False, "non-officer, not in a group"),
         (False, "party", True, False, False, "non-officer, party leader"),
-        (False, "raid", True, False, False, "non-officer, raid leader"),
-        (False, "raid", False, True, False, "non-officer, raid assistant"),
+        (False, "party", False, True, False, "non-officer, assistant flag in a party (not a raid)"),
+        (False, "raid", True, False, True, "non-officer, raid leader"),
+        (False, "raid", False, True, True, "non-officer, raid assistant"),
         (False, "raid", False, False, False, "non-officer, raid member"),
     ]
     rts = {True: invite_rt(label, officer=True), False: invite_rt(label, officer=False)}
@@ -2923,6 +2924,17 @@ def t_invite_all_visibility(label):
         b = invite_btn(ns)
         check((b is not None) == visible, label, what, "Invite all shown" if b else "Invite all hidden")
         check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) == visible, label, what, "canInviteAll")
+    # non-officer raid assistant clicking Invite all actually invites from the guild rosters section
+    lua_no, ns_no = rts[False]
+    set_group(lua_no, "raid", ("Testchar", "Testwin"), leader=False, assist=True)
+    lua_no.globals().E2E_INVITED = lua_no.table_from([])
+    ev(lua_no, "function(ns) ns.ui.redraw() end", ns_no)
+    b_no = invite_btn(ns_no)
+    check(b_no is not None, label, "non-officer raid assistant button present before click")
+    if b_no is not None:
+        click(b_no)
+        lua_no.globals().E2E_ADVANCE(10)
+        check(len(invited(lua_no)) > 0, label, "non-officer raid assistant Invite all sends invites", invited(lua_no))
     lua, ns = rts[True]
     set_group(lua)
     ev(lua, "function(ns) ns.ui.redraw() end", ns)
@@ -2964,6 +2976,89 @@ def t_invite_all_redraw(label):
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
     check(invite_btn(ns) is not None, label, "left the group: shown")
     check(not errors(ns), label, "no errors", errors(ns))
+
+    # Non-officer: hidden solo / party leader / raid member, shown after promotion to assist or leader in a raid.
+    lua2, ns2 = invite_rt(label, officer=False)
+    g2 = lua2.globals()
+    check(invite_btn(ns2) is None, label, "non-officer solo: hidden")
+    set_group(lua2, "raid", ("Testwin", "Testchar"), leader=False, assist=False)
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns2) is None, label, "non-officer raid member: hidden after GROUP_ROSTER_UPDATE")
+    g2.E2E_ASSIST = True
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns2) is not None, label, "non-officer promoted to assist: shown after GROUP_ROSTER_UPDATE")
+    g2.E2E_ASSIST = False
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns2) is None, label, "non-officer demoted from assist: hidden after GROUP_ROSTER_UPDATE")
+    g2.E2E_LEADER = True
+    g2.E2E_FIRE("PARTY_LEADER_CHANGED")
+    check(invite_btn(ns2) is not None, label, "non-officer made raid leader: shown after PARTY_LEADER_CHANGED")
+    g2.E2E_LEADER = False
+    g2.E2E_FIRE("PARTY_LEADER_CHANGED")
+    check(invite_btn(ns2) is None, label, "non-officer lost raid leader: hidden after PARTY_LEADER_CHANGED")
+    set_group(lua2, "party", ("Testchar", "Testwin"), leader=True, assist=False)
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns2) is None, label, "non-officer party leader: hidden after GROUP_ROSTER_UPDATE")
+    check(not errors(ns2), label, "non-officer redraw: no errors", errors(ns2))
+
+
+def t_invite_all_secret_flags(label):
+    """Secret return values from UnitIsGroupLeader/Assistant do not error and fall back to GetRaidRosterInfo rank."""
+    lua, ns = invite_rt(label, officer=False)
+    lua.execute(r'''
+      E2E_SECRET_VAL = {}
+      issecretvalue = function(v) return v == E2E_SECRET_VAL end
+      canaccessvalue = function(v) return v ~= E2E_SECRET_VAL end
+      E2E_RAID_RANK = 0
+      E2E_RAID_NAME = "Testchar-Testrealm"
+      UnitIsGroupLeader = function() return E2E_SECRET_VAL end
+      UnitIsGroupAssistant = function() return E2E_SECRET_VAL end
+      GetRaidRosterInfo = function(i)
+        if E2E_GROUP ~= "raid" then return nil end
+        if i == 1 then return E2E_SECRET_VAL, E2E_SECRET_VAL, 1, 60, "Mage", "MAGE" end
+        if i == 2 then return E2E_RAID_NAME, E2E_RAID_RANK, 1, 60, "Priest", "PRIEST" end
+      end
+    ''')
+    g = lua.globals()
+    set_group(lua, "raid", ("Other", "Testchar"), leader=False, assist=False)
+    # Secret leader/assist + raid member (rank 0): must not error and must NOT treat truthy secret sentinel as true
+    g.E2E_RAID_RANK = 0
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) is False, label, "secret flags + rank 0: false")
+    check(invite_btn(ns) is None, label, "secret flags + rank 0: hidden")
+    # Secret leader/assist + raid assistant (rank 1): falls back to GetRaidRosterInfo rank
+    g.E2E_RAID_RANK = 1
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) is True, label, "secret flags + rank 1: true")
+    check(invite_btn(ns) is not None, label, "secret flags + rank 1: shown")
+    # Secret leader/assist + raid leader (rank 2): falls back to GetRaidRosterInfo rank
+    g.E2E_RAID_RANK = 2
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) is True, label, "secret flags + rank 2: true")
+    check(invite_btn(ns) is not None, label, "secret flags + rank 2: shown")
+    # Secret rank in GetRaidRosterInfo as well: no error, hidden
+    lua.execute("E2E_RAID_RANK = E2E_SECRET_VAL")
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) is False, label, "secret flags + secret rank: false")
+    check(invite_btn(ns) is None, label, "secret flags + secret rank: hidden")
+    check(not errors(ns), label, "secret flags: no errors", errors(ns))
+    # Officer in a raid with secret leader/assist and rank 0: must not treat a truthy secret value as true
+    lua_o, ns_o = invite_rt(label, officer=True)
+    lua_o.execute(r'''
+      E2E_SECRET_VAL = {}
+      issecretvalue = function(v) return v == E2E_SECRET_VAL end
+      canaccessvalue = function(v) return v ~= E2E_SECRET_VAL end
+      UnitIsGroupLeader = function() return E2E_SECRET_VAL end
+      UnitIsGroupAssistant = function() return E2E_SECRET_VAL end
+      GetRaidRosterInfo = function(i)
+        if E2E_GROUP == "raid" and i == 1 then return "Testchar", 0, 1, 60, "Priest", "PRIEST" end
+      end
+    ''')
+    set_group(lua_o, "raid", ("Testchar", "Testwin"), leader=False, assist=False)
+    ev(lua_o, "function(ns) ns.ui.redraw() end", ns_o)
+    check(ev(lua_o, "function(ns) return ns.ui.canInviteAll() end", ns_o) is False, label, "officer secret flags + rank 0: false")
+    check(invite_btn(ns_o) is None, label, "officer secret flags + rank 0: hidden")
+    check(not errors(ns_o), label, "officer secret flags: no errors", errors(ns_o))
 
 
 def invited(lua):
@@ -3823,7 +3918,7 @@ TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, 
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,
-         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_who, t_invite_all_convert, t_settings_characters,
+         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_secret_flags, t_invite_all_who, t_invite_all_convert, t_settings_characters,
          t_invite_all_sequential, t_invite_all_onupdate, t_invite_all_solo_to_raid, t_invite_all_group_match,
          t_invite_all_joined_midway, t_invite_all_cancel, t_invite_all_errors, t_roster_in_group_color,
          t_roster_self_frame, t_invite_all_realm_names, t_invite_all_guild_roster_ask, t_invite_all_unreadable,
