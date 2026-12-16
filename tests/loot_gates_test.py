@@ -294,6 +294,173 @@ def g7_client_name_differs_from_site_name(label):
 TESTS.append(g7_client_name_differs_from_site_name)
 
 
+def g8_below_threshold_enforced(label):
+    """BLO-69 follow-up: never record, show, count or upload loot below the group's current threshold."""
+    # Helper loot.belowThreshold: known number below qualityMin is true; at/above, nil, or secret is false.
+    lua, ns = setup(label, threshold=3)
+    res = list(lua.eval("""function(ns)
+      local b = ns.loot.belowThreshold
+      return b(0), b(1), b(2), b(3), b(4), b(5), b(nil)
+    end""")(ns))
+    check(res == [True, True, True, False, False, False, False], label, "G8 belowThreshold at Rare", res)
+    lua.execute("GetLootThreshold = function() return 2 end")
+    res2 = list(lua.eval("""function(ns)
+      local b = ns.loot.belowThreshold
+      return b(1), b(2), b(3), b(nil)
+    end""")(ns))
+    check(res2 == [True, False, False, False], label, "G8 belowThreshold at Uncommon", res2)
+    # Secret quality value is treated as unknown (not below, and never errors).
+    lua.execute("GetLootThreshold = function() return 3 end issecretvalue = function(v) return v == 2 end canaccessvalue = function(v) return v ~= 2 end")
+    check(lua.eval("function(ns) return ns.loot.belowThreshold(2) end")(ns) is False, label, "G8 belowThreshold secret value")
+
+    # (a) Threshold Rare, ML in scheduled guild raid: manual addRow of a green is refused and no row exists.
+    lua, ns = setup(label, threshold=3)
+    stock(lua)
+    r1 = list(lua.eval("function(ns) local r, why = ns.loot.addRow({ item = 13361, name = 'Mighty Girdle', quality = 2 }) return r, why end")(ns))
+    check(r1 == [None, "below-threshold"], label, "G8a direct addRow green refused", r1)
+    check(state(lua, ns) == [0, 0, 0, 0, False], label, "G8a no session or row created", state(lua, ns))
+    # Even without passing quality explicitly, a cached green item ID is refused.
+    r2 = list(lua.eval("function(ns) local r, why = ns.loot.addRow({ item = 13361, name = 'Mighty Girdle' }) return r, why end")(ns))
+    check(r2 == [None, "below-threshold"], label, "G8a cached green without explicit quality refused", r2)
+    check(state(lua, ns) == [0, 0, 0, 0, False], label, "G8a still no session or row", state(lua, ns))
+    # Manual "Add an item" UI path: shift-clicked green link (even if uncached!) shows below-threshold message, not gate error.
+    lua.execute("E2E_ITEMS = {}")
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    add_btn = ns.ui.canvas.head.w["addRow"]
+    add_btn.Click(add_btn)
+    panel = ns.ui.lootPanel.c.w
+    lua.globals().E2E_TYPE(panel["edItemBox"], link(13361, "Mighty Girdle", "1eff00"))
+    panel["edSave"].Click(panel["edSave"])
+    err_w = ns.ui.lootPanel.c.w["edErr"]
+    err_txt = err_w.GetText(err_w) if err_w else None
+    check(err_txt == "That item is below the loot threshold.", label, "G8a UI green link message", err_txt)
+    check("Master loot" not in (err_txt or "") and "guild raid" not in (err_txt or ""), label, "G8a UI does not reuse gate text", err_txt)
+    check(state(lua, ns) == [0, 0, 0, 0, False], label, "G8a UI green link adds no row", state(lua, ns))
+    # Cached green added by bare item ID via UI is also refused with the threshold message.
+    stock(lua)
+    lua.globals().E2E_TYPE(ns.ui.lootPanel.c.w["edItemBox"], "13361")
+    ns.ui.lootPanel.c.w["edSave"].Click(ns.ui.lootPanel.c.w["edSave"])
+    err_w = ns.ui.lootPanel.c.w["edErr"]
+    check(err_w and err_w.GetText(err_w) == "That item is below the loot threshold.", label, "G8a UI cached green ID refused")
+    check(state(lua, ns) == [0, 0, 0, 0, False], label, "G8a UI cached green ID adds no row", state(lua, ns))
+    # Changing the input to a Rare item clears the error, adds the row, and closes the dialog.
+    lua.globals().E2E_TYPE(ns.ui.lootPanel.c.w["edItemBox"], "13360")
+    ns.ui.lootPanel.c.w["edSave"].Click(ns.ui.lootPanel.c.w["edSave"])
+    check(state(lua, ns)[1] == 1 and not ns.ui.lootPanel.IsShown(ns.ui.lootPanel), label, "G8a UI rare item succeeds after refusal", state(lua, ns))
+
+    # (b) Green recorded while threshold was Uncommon is no longer shown/counted/uploaded after threshold raised to Rare,
+    # and does not block sending (needs-winner).
+    lua, ns = setup(label, threshold=2)
+    stock(lua)
+    fire(lua, "ENCOUNTER_START", 276, "Pyroguard Emberseer", 1, 10)
+    fire(lua, "ENCOUNTER_END", 276, "Pyroguard Emberseer", 1, 10, 1)
+    open_window(lua, [13359, 13361])
+    # Epic is awarded; green stays undecided and still in the open loot window.
+    fire(lua, "CHAT_MSG_LOOT", "DruidDuo receives loot: %s." % link(13359, "Crown of Tyranny", "a335ee"))
+    fire(lua, "LOOT_SLOT_CLEARED", 1)
+    # While threshold is Uncommon (2), both rows are counted, green blocks review, and popupState sees the green.
+    before = list(lua.eval("""function(ns)
+      local rv = ns.loot.review()
+      local ps = ns.loot.popupState()
+      local u = ns.ml.undecided()
+      return rv.total, rv.withWinner, rv.needsWinner, #u, ps ~= nil and #ps.items or 0
+    end""")(ns))
+    check(before == [2, 1, 1, 1, 1], label, "G8b at Uncommon both tracked", before)
+    # Now raise threshold to Rare (3) and notify.
+    lua.execute("GetLootThreshold = function() return 3 end")
+    fire(lua, "PARTY_LOOT_METHOD_CHANGED")
+    after = list(lua.eval("""function(ns)
+      local rv = ns.loot.review()
+      local ps = ns.loot.popupState()
+      local u = ns.ml.undecided()
+      local p = ns.loot.payload(ns.loot.current())
+      local ids = {}
+      for _, it in ipairs(p.items) do ids[#ids + 1] = it.item end
+      return rv.total, rv.withWinner, rv.needsWinner, #rv.needs, #u, ps == nil, table.concat(ids, ",")
+    end""")(ns))
+    check(after == [1, 1, 0, 0, 0, True, "13359"], label, "G8b at Rare green hidden from review/ml/popup/payload", after)
+    # Loot list UI: hides the green, All count is 1, Needs a decision count is 0.
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    shown_raid = " ".join(str(x) for x in lua.eval(SHOWN_TEXTS)(ns.ui.canvas.body).values())
+    check("Crown of Tyranny" in shown_raid and "Mighty Girdle" not in shown_raid, label, "G8b Loot list hides green", shown_raid)
+    f1_cnt = ns.ui.canvas.body.w["filter1"].cnt.GetText(ns.ui.canvas.body.w["filter1"].cnt)
+    f2_cnt = ns.ui.canvas.body.w["filter2"].cnt.GetText(ns.ui.canvas.body.w["filter2"].cnt)
+    check(f1_cnt == "1" and f2_cnt == "0", label, "G8b Loot filter counts exclude green", f1_cnt, f2_cnt)
+    # Home tile count excludes the green.
+    ns.ui.show("home", None)
+    tile = ns.ui.canvas.body.w["tile2Text"].GetText(ns.ui.canvas.body.w["tile2Text"])
+    check("1 item so far" in tile, label, "G8b Home tile excludes green", tile)
+    # History saved list count excludes the green.
+    ns.ui.show("loot", lua.table_from({"tab": "history"}))
+    hist_cnt = ns.ui.canvas.body.w["hS1C"].GetText(ns.ui.canvas.body.w["hS1C"])
+    check(hist_cnt == "1 item", label, "G8b History saved list excludes green", hist_cnt)
+    # Mark ready to send succeeds (undecided green does NOT block with needs-winner) and uploads ONLY the epic.
+    check(not ns.ui.lootSendBlocked(), label, "G8b UI send not blocked by hidden green")
+    ok = lua.eval("function(ns) return ns.loot.markReady() end")(ns)
+    check(ok is True, label, "G8b markReady succeeds", ok)
+    uploaded_ids = list(lua.eval("""function(ns)
+      local e = GuildaddonDB.outbox['loot:' .. ns.loot.current().id]
+      local _, _, env = ns.decodeString(e.s)
+      local out = {}
+      for _, it in ipairs(env.p.items) do out[#out + 1] = it.item end
+      return out
+    end""")(ns).values())
+    check(uploaded_ids == [13359], label, "G8b uploaded payload has only epic", uploaded_ids)
+    # Saved data was kept (read-time filtering), and the hidden green was NOT falsely marked sentAt.
+    green_sent = lua.eval("function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == 13361 then return r.sentAt ~= nil end end return 'missing' end")(ns)
+    check(green_sent is False, label, "G8b hidden green kept unsent", green_sent)
+    # Lowering threshold back to Uncommon and reopening the same corpse reuses the green row without duplicating it.
+    fire(lua, "LOOT_CLOSED")
+    lua.execute("GetLootThreshold = function() return 2 end")
+    open_window(lua, [13361])
+    green_rows = lua.eval("function(ns) local n = 0 for _, r in ipairs(ns.loot.current().rows) do if r.item == 13361 then n = n + 1 end end return n end")(ns)
+    check(green_rows == 1, label, "G8b LOOT_OPENED reuses existing green row when threshold lowered again", green_rows)
+    fire(lua, "LOOT_CLOSED")
+    # A session containing ONLY a decided green cannot be sent once threshold is raised to Rare.
+    lua2, ns2 = setup(label, threshold=2)
+    stock(lua2)
+    open_window(lua2, [13361])
+    fire(lua2, "CHAT_MSG_LOOT", "DruidDuo receives loot: %s." % link(13361, "Mighty Girdle", "1eff00"))
+    fire(lua2, "LOOT_CLOSED")
+    lua2.execute("GetLootThreshold = function() return 3 end")
+    mr = list(lua2.eval("function(ns) return ns.loot.markReady() end")(ns2))
+    check(mr == [None, "empty"] and state(lua2, ns2)[2] == 0, label, "G8b green-only session not sent at Rare", mr, state(lua2, ns2))
+
+    # (c) Loot window still records items >= threshold at Rare and still records greens at Uncommon.
+    lua3, ns3 = setup(label, threshold=3)
+    stock(lua3)
+    open_window(lua3, [13359, 13360, 13361])
+    items3 = list(lua3.eval("function(ns) local t = {} for _, r in ipairs(ns.loot.current().rows) do t[#t + 1] = r.item end return t end")(ns3).values())
+    check(items3 == [13359, 13360], label, "G8c Rare threshold records epic+rare, skips green", items3)
+    lua4, ns4 = setup(label, threshold=2)
+    stock(lua4)
+    open_window(lua4, [13361])
+    items4 = list(lua4.eval("function(ns) local t = {} for _, r in ipairs(ns.loot.current().rows) do t[#t + 1] = r.item end return t end")(ns4).values())
+    check(items4 == [13361], label, "G8c Uncommon threshold still records green", items4)
+
+    # (d) Manual add of an uncached item by ID does not default quality to 4 (keeps nil); link colour is used when present.
+    lua5, ns5 = setup(label, threshold=3)
+    lua5.execute("E2E_ITEMS = {}")
+    ns5.ui.show("loot", lua5.table_from({"tab": "raid"}))
+    ns5.ui.canvas.head.w["addRow"].Click(ns5.ui.canvas.head.w["addRow"])
+    lua5.globals().E2E_TYPE(ns5.ui.lootPanel.c.w["edItemBox"], "99887")
+    ns5.ui.lootPanel.c.w["edSave"].Click(ns5.ui.lootPanel.c.w["edSave"])
+    row_q = lua5.eval("function(ns) local r = ns.loot.current().rows[1] return r.item, r.quality == nil, r.quality end")(ns5)
+    check(list(row_q) == [99887, True, None], label, "G8d uncached item by ID keeps nil quality, not 4", list(row_q))
+    # Once the client caches that ID as a green, read-time filtering hides it at threshold Rare.
+    lua5.execute("E2E_ITEMS[99887] = { 'Late Cached Green', 2 }")
+    check(lua5.eval("function(ns) return ns.loot.review().total end")(ns5) == 0, label, "G8d late-cached green is filtered out")
+    # Shift-clicked link for an uncached Rare takes quality 3 from the link colour, not 4.
+    ns5.ui.canvas.head.w["addRow"].Click(ns5.ui.canvas.head.w["addRow"])
+    lua5.globals().E2E_TYPE(ns5.ui.lootPanel.c.w["edItemBox"], link(99886, "Uncached Rare", "0070dd"))
+    ns5.ui.lootPanel.c.w["edSave"].Click(ns5.ui.lootPanel.c.w["edSave"])
+    q_rare = lua5.eval("function(ns) local rs = ns.loot.current().rows return rs[#rs].item, rs[#rs].quality end")(ns5)
+    check(list(q_rare) == [99886, 3], label, "G8d uncached link takes quality from colour", list(q_rare))
+
+
+TESTS.append(g8_below_threshold_enforced)
+
+
 def main():
     for label in ("luajit", "lua51"):
         for fn in TESTS:

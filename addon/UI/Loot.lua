@@ -43,7 +43,7 @@ local function statusOf(r, s) return api("loot", "status", r, s) or r.status or 
 local function rows(s)
   local out = {}
   for _, r in ipairs((s and s.rows) or {}) do
-    if not r.gone and statusOf(r, s) ~= "removed" then out[#out + 1] = r end
+    if not r.gone and not api("loot", "rowBelowThreshold", r) and statusOf(r, s) ~= "removed" then out[#out + 1] = r end
   end
   return out
 end
@@ -259,7 +259,7 @@ end
 -- ---------------------------------------------------------------- d2: the decision panel
 local function findRow(k)
   local r = api("loot", "row", k)
-  if r then return r end
+  if r and not api("loot", "rowBelowThreshold", r) then return r end
   for _, x in ipairs(rows(session())) do if x.k == k then return x end end
 end
 
@@ -561,12 +561,18 @@ local function drawEdit(o, st)
       if ok and (e.note or "") ~= (r.note or "") then api("loot", "edit", r.k, { note = e.note }) end
       if ok then st.edit = nil else e.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") end
     else
+      e.err = nil
       local text = e.itemText or ""
       local id = tonumber(text:match("item:(%d+)") or text:match("^%s*(%d+)%s*$"))
       if not id then e.err = "Shift-click the item into the box, or type its item ID." UI.redraw() return end
-      local name, q, icon = text:match("%[(.-)%]"), 4, nil
-      if ns.getItemInfo then local n2, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(id) name, q, icon = n2 or name, q2 or q, ic end
-      local row = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, boss = (e.boss and e.boss ~= "") and e.boss or nil,
+      local name, q, icon = text:match("%[(.-)%]"), api("loot", "qualityFromLink", text), nil
+      if ns.getItemInfo then
+        local n2, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(id)
+        if type(n2) == "string" and not ns.unusable(n2) and n2 ~= "" then name = n2 end
+        if q == nil and type(q2) == "number" and not ns.unusable(q2) then q = q2 end
+        if not ns.unusable(ic) then icon = ic end
+      end
+      local row, why = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, boss = (e.boss and e.boss ~= "") and e.boss or nil,
         winner = e.winner, wname = e.wname, method = e.decision and ns.ml and ns.ml.METHOD[e.decision] or "MS", note = (e.note ~= "" and e.note) or nil })
       if row and e.decision then
         local ok, err = api("ml", "record", row.k, { decision = e.decision, name = e.wname, reason = e.reason })
@@ -577,8 +583,12 @@ local function drawEdit(o, st)
       end
       if row and not e.err then st.edit = nil
       elseif not row then
-        local ok, why = api("loot", "gate")
-        e.err = (not ok and api("loot", "gateText", why)) or "The row wasn't added."
+        if why == "below-threshold" then
+          e.err = "That item is below the loot threshold."
+        else
+          local ok, gwhy = api("loot", "gate")
+          e.err = (not ok and api("loot", "gateText", gwhy)) or "The row wasn't added."
+        end
       end
     end
     UI.redraw()

@@ -49,6 +49,23 @@ function loot.qualityMin()
   if type(th) == "number" and not ns.unusable(th) and th >= 0 and th <= 5 then return th end
   return DEFAULT_QUALITY_MIN
 end
+-- True when quality is a known usable number below the group's current loot threshold. Unknown (nil) is not below.
+function loot.belowThreshold(quality)
+  return type(quality) == "number" and not ns.unusable(quality) and quality < loot.qualityMin()
+end
+local function rowQuality(r)
+  if type(r) ~= "table" then return nil end
+  if type(r.quality) == "number" and not ns.unusable(r.quality) then return r.quality end
+  if r.item and ns.getItemInfo then
+    local _, _, q = ns.getItemInfo(r.item)
+    if type(q) == "number" and not ns.unusable(q) then return q end
+  end
+  return nil
+end
+-- True when a saved row's quality is known to be below the group's current loot threshold.
+function loot.rowBelowThreshold(r)
+  return loot.belowThreshold(rowQuality(r))
+end
 
 -- ---------- who is who ----------
 function loot.isML()
@@ -443,9 +460,17 @@ local function bossForSource(src)
 end
 
 function loot.addRow(f)
+  local q = f and f.quality
+  if type(q) ~= "number" or ns.unusable(q) then q = nil end
+  if q == nil and f and f.item and ns.getItemInfo then
+    local _, _, q2 = ns.getItemInfo(f.item)
+    if type(q2) == "number" and not ns.unusable(q2) then q = q2 end
+  end
+  if loot.belowThreshold(q) then return nil, "below-threshold" end
   -- Attach to tonight's list if there is one; never start a session in the open world.
-  local s = session() or loot.current() or loot.start(true)
-  if not s then return nil end
+  local s, why = session() or loot.current()
+  if not s then s, why = loot.start(true) end
+  if not s then return nil, why end
   local t = now()
   local lb = freshBoss()
   local boss = f.boss or (lb and lb.name) or "Trash"
@@ -453,7 +478,7 @@ function loot.addRow(f)
   if enc == nil and f.boss == nil and lb then enc = lb.enc end
   local wname = cleanWinnerName(f.wname)
   local r = { k = ns.randomHex(8), boss = boss, enc = enc,
-    item = f.item, name = f.name, quality = f.quality, icon = f.icon, winner = f.winner, wname = wname, method = f.method, note = f.note,
+    item = f.item, name = f.name, quality = q, icon = f.icon, winner = f.winner, wname = wname, method = f.method, note = f.note,
     at = f.at or t, ed = f.at or t, rolls = {} }
   if r.winner == nil and r.wname then r.winner = loot.member(r.wname) end
   s.rows[#s.rows + 1] = r
@@ -529,7 +554,7 @@ function loot.review(s)
   local haveChars = ns.feed.get("chars") ~= nil
   local bosses = {}
   for _, r in ipairs(s.rows) do
-    if not r.gone then
+    if not r.gone and not loot.rowBelowThreshold(r) then
       rv.total = rv.total + 1
       local b = bosses[r.boss]
       if not b then b = { boss = r.boss, count = 0, winners = {} } bosses[r.boss] = b rv.byBoss[#rv.byBoss + 1] = b end
@@ -588,24 +613,26 @@ local function bounded(v, lo, hi) v = tonumber(v) if v and v == math.floor(v) an
 function loot.payload(s)
   local items = ns.array()
   for _, r in ipairs(s.rows) do
-    local byHand = not r.winner and (r.decision == "bank" or r.decision == "disenchant")
-    if (r.winner or byHand) and #items < MAX_ITEMS then
-      local e = { k = r.k, boss = r.boss, item = r.item, winner = r.winner, method = r.method or "MS", at = r.at, ed = math.max(r.ed or r.at, r.at) }
-      if r.decision and ns.ml and ns.ml.DECISIONS[r.decision] then
-        e.decision = r.decision
-        local reason = r.reason and ns.ml.reason(r.reason)
-        if reason then e.reason = reason end
-        if r.decision == "rank-roll" then e.rank, e.copy, e.tied = bounded(r.rank, 1, 1000), bounded(r.copy, 1, 20), bounded(r.tied, 1, 40) end
-        if r.decision ~= "bank" and r.decision ~= "disenchant" then e.roll = bounded(r.roll, 1, 100) end
+    if not loot.rowBelowThreshold(r) then
+      local byHand = not r.winner and (r.decision == "bank" or r.decision == "disenchant")
+      if (r.winner or byHand) and #items < MAX_ITEMS then
+        local e = { k = r.k, boss = r.boss, item = r.item, winner = r.winner, method = r.method or "MS", at = r.at, ed = math.max(r.ed or r.at, r.at) }
+        if r.decision and ns.ml and ns.ml.DECISIONS[r.decision] then
+          e.decision = r.decision
+          local reason = r.reason and ns.ml.reason(r.reason)
+          if reason then e.reason = reason end
+          if r.decision == "rank-roll" then e.rank, e.copy, e.tied = bounded(r.rank, 1, 1000), bounded(r.copy, 1, 20), bounded(r.tied, 1, 40) end
+          if r.decision ~= "bank" and r.decision ~= "disenchant" then e.roll = bounded(r.roll, 1, 100) end
+        end
+        if r.enc then e.enc = r.enc end
+        if r.name and r.name ~= "" then e.name = r.name end
+        local wn = cleanWinnerName(r.wname)
+        if wn then e.wname = wn end
+        if r.note and r.note ~= "" then e.note = r.note end
+        if r.was then e.was = r.was end
+        if r.gone then e.gone = true end
+        items[#items + 1] = e
       end
-      if r.enc then e.enc = r.enc end
-      if r.name and r.name ~= "" then e.name = r.name end
-      local wn = cleanWinnerName(r.wname)
-      if wn then e.wname = wn end
-      if r.note and r.note ~= "" then e.note = r.note end
-      if r.was then e.was = r.was end
-      if r.gone then e.gone = true end
-      items[#items + 1] = e
     end
   end
   local p = { group = s.group, items = items }
@@ -633,7 +660,9 @@ function loot.markReady(s)
   local t = now()
   ns.outbox.put("loot:" .. s.id, "loot", str, { label = ("Loot · %s, %s"):format(s.instance or s.raid or "Raid", date("%b %d", s.startedAt or t)),
     sub = ("%d items · ready %s"):format(#p.items, date("%H:%M", t)), group = s.group, id = id })
-  for _, r in ipairs(s.rows) do r.sentAt, r.edited = t, false end
+  for _, r in ipairs(s.rows) do
+    if not loot.rowBelowThreshold(r) then r.sentAt, r.edited = t, false end
+  end
   s.ready, s.sentAt = true, t
   changed()
   return true
@@ -641,12 +670,21 @@ end
 
 -- ---------- client events ----------
 local QCOLOR = { ["ff9d9d9d"] = 0, ["ffffffff"] = 1, ["ff1eff00"] = 2, ["ff0070dd"] = 3, ["ffa335ee"] = 4, ["ffff8000"] = 5 }
+local function qualityFromLink(link)
+  link = usable(link)
+  if not link then return nil end
+  return QCOLOR[(link:match("|c(%x%x%x%x%x%x%x%x)") or ""):lower()]
+end
+loot.qualityFromLink = qualityFromLink
 local function itemInfo(link)
   link = usable(link)
   local id = tonumber(link and link:match("item:(%d+)"))
   local name = link and link:match("%[(.-)%]")
-  local q = link and QCOLOR[(link:match("|c(%x%x%x%x%x%x%x%x)") or ""):lower()]
+  local q = qualityFromLink(link)
   local n2, _, q2, _, _, _, _, _, _, icon = ns.getItemInfo(link or id)
+  if type(n2) ~= "string" or ns.unusable(n2) or n2 == "" then n2 = nil end
+  if type(q2) ~= "number" or ns.unusable(q2) then q2 = nil end
+  if ns.unusable(icon) then icon = nil end
   return id, n2 or name, q2 or q, icon
 end
 
@@ -687,7 +725,7 @@ local function activeRow(s)
   if not s then return nil end
   for i = #s.rows, 1, -1 do
     local r = s.rows[i]
-    if not r.winner and not r.gone and now() - (r.at or 0) < 600 then return r end
+    if not r.winner and not r.gone and not loot.rowBelowThreshold(r) and now() - (r.at or 0) < 600 then return r end
   end
 end
 
@@ -705,7 +743,7 @@ local function award(s, who, link)
   for i = #s.rows, 1, -1 do
     local x = s.rows[i]
     local recent = math.max(x.ed or 0, x.at or 0)
-    if x.item == id and not x.gone and t - recent < 600 then
+    if x.item == id and not x.gone and not loot.rowBelowThreshold(x) and t - recent < 600 then
       if x.decision == "bank" or x.decision == "disenchant" then
         if (not x.winner or x.winner == guid) and (not x.looted or t - recent < 5) then
           x.looted = true
@@ -722,7 +760,7 @@ local function award(s, who, link)
   for i = #s.rows, 1, -1 do
     local x = s.rows[i]
     local recent = math.max(x.ed or 0, x.at or 0)
-    if x.item == id and not x.gone and not x.winner and not x.decision and t - recent < 600 then
+    if x.item == id and not x.gone and not loot.rowBelowThreshold(x) and not x.winner and not x.decision and t - recent < 600 then
       r = x
       break
     end
@@ -743,6 +781,7 @@ local function award(s, who, link)
 end
 
 ns.on("PLAYER_ENTERING_WORLD", function() loot.syncPlace() end)
+ns.on("PARTY_LOOT_METHOD_CHANGED", function() changed() end)
 ns.on("ENCOUNTER_START", function() inEncounter = true end)
 ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
   inEncounter = false
@@ -761,7 +800,12 @@ ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
   end
 end)
 function loot.inEncounter() return inEncounter end
-function loot.slotRow(slot) if lootOpen and not givenSlot[slot] then return slotRow[slot] end end
+function loot.slotRow(slot)
+  if not (lootOpen and not givenSlot[slot]) then return nil end
+  local k = slotRow[slot]
+  local r = k and loot.row(k)
+  if r and not r.gone and not loot.rowBelowThreshold(r) then return k end
+end
 
 ns.on("LOOT_OPENED", function()
   lootOpen = true
@@ -791,7 +835,7 @@ ns.on("LOOT_OPENED", function()
       while s.seen[base .. ":" .. idx] do
         local candK = s.seen[base .. ":" .. idx]
         local candR = not usedInOpen[candK] and loot.row(candK, s)
-        if candR and not candR.gone and not candR.looted then
+        if candR and not candR.gone and not candR.looted and not loot.rowBelowThreshold(candR) then
           if not candR.winner and not candR.decision then k = candK break end
           if not k then k = candK end
         end
@@ -799,11 +843,15 @@ ns.on("LOOT_OPENED", function()
       end
       if not k then
         local r = loot.addRow({ item = id, name = name, quality = q, icon = icon, boss = boss, enc = enc })
-        s.seen[base .. ":" .. idx] = r.k
-        k = r.k
+        if r then
+          s.seen[base .. ":" .. idx] = r.k
+          k = r.k
+        end
       end
-      usedInOpen[k] = true
-      slotRow[slot] = k
+      if k then
+        usedInOpen[k] = true
+        slotRow[slot] = k
+      end
     end
   end
   changed()
@@ -879,7 +927,7 @@ function loot.popupState()
   for slot = 1, call(GetNumLootItems) or 0 do
     local k = slotRow[slot]
     local r = k and not givenSlot[slot] and loot.row(k)
-    if r then
+    if r and not r.gone and not loot.rowBelowThreshold(r) then
       local cands = {}
       for i = 1, 40 do
         local n = usable(call(GetMasterLootCandidate, slot, i))
@@ -914,8 +962,10 @@ function loot.give(slot, name)
       if k then
         local guid = loot.member(cand)
         local r = loot.row(k)
-        if r and not r.winner then r.winner, r.wname = guid, cleanWinnerName(cand) end
-        if r and not r.method then r.method = methodFromRolls(r) end
+        if r and not loot.rowBelowThreshold(r) then
+          if not r.winner then r.winner, r.wname = guid, cleanWinnerName(cand) end
+          if not r.method then r.method = methodFromRolls(r) end
+        end
       end
       changed()
       return true
@@ -926,6 +976,6 @@ end
 -- Bank / DE (frame e): set the row's method; the item then goes to the banker or enchanter with Give.
 function loot.markMethod(slot, method)
   local r = slotRow[slot] and loot.row(slotRow[slot])
-  if r then r.method = method r.ed = math.max(now(), r.at or 0) changed() return true end
+  if r and not loot.rowBelowThreshold(r) then r.method = method r.ed = math.max(now(), r.at or 0) changed() return true end
   return false
 end
