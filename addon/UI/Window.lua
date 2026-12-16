@@ -276,7 +276,11 @@ local function drawSide(H)
   c:vline("edge", SIDE_W - 1, 0, H, "line")
   c:icon("logo", 16, 15, 32, K.brandIcon(), { noBorder = true })
   c:text("brand", (ns.title or ADDON):upper(), 58, 15, { size = 15, color = "gold", w = SIDE_W - 58 - 8 })
-  c:text("version", "Guild addon " .. tostring(ns.version or ""), 58, 36, { size = 11, color = "ink3" })
+  if ns.testRaids and ns.testRaids.enabled() then
+    c:text("version", "TEST BUILD · " .. tostring(ns.version or ""), 58, 36, { size = 11, color = "warn", w = SIDE_W - 58 - 8 })
+  else
+    c:text("version", "Guild addon " .. tostring(ns.version or ""), 58, 36, { size = 11, color = "ink3" })
+  end
   c:hline("brandLine", 0, 63, SIDE_W)
   local y = 72
   local n = 0
@@ -400,7 +404,11 @@ local function drawFoot(p, st, W)
     local btn, w = c:button(key, x, 0, b[1], { variant = b[2], sm = true, onClick = b[3], disabled = b[4], right = true, mid = FOOT_H })
     x = x - w - 10
   end
-  c:text("text", f.text or "", 24, 0, { size = 11.5, color = "ink3", mid = FOOT_H, w = math.max(40, x - 24 - 6), wrap = true })
+  local footText = f.text or ""
+  if ns.testRaids and ns.testRaids.enabled() then
+    footText = K.paint("warn", "TEST BUILD") .. (footText ~= "" and (" · " .. footText) or "")
+  end
+  c:text("text", footText, 24, 0, { size = 11.5, color = "ink3", mid = FOOT_H, w = math.max(40, x - 24 - 6), wrap = true })
   c:finish()
 end
 

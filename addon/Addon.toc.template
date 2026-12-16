@@ -20,6 +20,7 @@ Specs.lua
 Outbox.lua
 Sync.lua
 Signup.lua
+TestRaids.lua
 Loot.lua
 MasterLoot.lua
 Relay.lua

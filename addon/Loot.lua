@@ -69,6 +69,10 @@ end
 
 -- ---------- who is who ----------
 function loot.isML()
+  if ns.group and ns.group.masterLooter then
+    local _, _, isMe = ns.group.masterLooter()
+    return isMe == true
+  end
   local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return false end
   if party == 0 then return true end
@@ -179,21 +183,10 @@ function loot.member(name)
     local _, c = call(UnitClass, "player")
     return usable(call(UnitGUID, "player")), usable(c), me:match("^([^%-]+)") or me
   end
-  if call(IsInRaid) then
-    for i = 1, 40 do
-      local n = usable(call(UnitName, "raid" .. i))
-      if n == nil and i > (call(GetNumGroupMembers) or 0) then break end
-      if type(n) == "string" then
-        local ns0 = n:match("^([^%-]+)") or n
-        if ns0:lower() == low then local _, c = call(UnitClass, "raid" .. i) return usable(call(UnitGUID, "raid" .. i)), usable(c), ns0 end
-      end
-    end
-  else
-    for i = 1, 4 do
-      local n = usable(call(UnitName, "party" .. i))
-      if type(n) == "string" then
-        local ns0 = n:match("^([^%-]+)") or n
-        if ns0:lower() == low then local _, c = call(UnitClass, "party" .. i) return usable(call(UnitGUID, "party" .. i)), usable(c), ns0 end
+  if ns.group and ns.group.members then
+    for _, m in ipairs(ns.group.members()) do
+      if type(m.name) == "string" and m.name:lower() == low then
+        return m.guid, m.class, m.name
       end
     end
   end
@@ -226,6 +219,7 @@ local function knownRaidName(name)
   local n = normInst(name)
   if not n or n == "" then return false end
   if RAID_NAME[n] ~= nil then return true end
+  if ns.testRaids and ns.testRaids.enabled() and ns.testRaids.isTestInstanceName(n) then return true end
   if ns.feed and ns.feed.raids then
     local low = n:lower()
     for _, r in ipairs(ns.feed.raids()) do
@@ -243,6 +237,10 @@ function loot.instanceInfo()
   local name, typ, _, _, _, _, _, mapId = call(GetInstanceInfo)
   name = usable(name)
   local inInst, instType = call(IsInInstance)
+  if ns.testRaids and ns.testRaids.enabled() then
+    local tname, tmap = ns.testRaids.resolveInstance(name, typ, instType, mapId)
+    if tname then return tname, tmap end
+  end
   if typ == "raid" or instType == "raid" or (mapId and RAID_MAP[mapId]) or knownRaidName(name) then
     return name or RAID_MAP[mapId], mapId
   end
@@ -267,6 +265,10 @@ local function sameNight(s, t)
 end
 local function sameInstance(s, name, mapId)
   if not s then return false end
+  if ns.testRaids and ns.testRaids.enabled() and (mapId == 229 or s.mapId == 229) then
+    if mapId and s.mapId and mapId ~= s.mapId then return false end
+    return name ~= nil and s.instance ~= nil and s.instance == name
+  end
   if mapId and s.mapId and mapId == s.mapId then return true end
   if name and s.instance and s.instance == name then return true end
   return false
@@ -318,6 +320,7 @@ function loot.start(manual)
   local s = { id = ns.randomHex(8), group = raid and raid.group, event = event, raid = raid and raid.name or name,
     instance = name, mapId = mapId, startedAt = t, recording = true, manual = manual and true or false, rows = {}, bosses = 0,
     recorder = usable(UnitGUID("player")), account = db().account }
+  if mapId == 229 and ns.testRaids and ns.testRaids.enabled() and ns.testRaids.wingConfirmed() then s.wingLocked = true end
   loot.captureRole(s)
   local L = store()
   L.sessions[s.id] = s
@@ -354,8 +357,13 @@ end
 -- tonight's list to match whether the player is in that instance now.
 function loot.syncPlace()
   local L = store()
+  if ns.testRaids and ns.testRaids.enabled() then
+    local _, _, _, _, _, _, _, rawMap = call(GetInstanceInfo)
+    if rawMap ~= 229 then ns.testRaids.clearVisit() end
+  end
   for id, s in pairs(L.sessions) do
     local ok = (s.mapId and RAID_MAP[s.mapId]) or knownRaidName(s.instance)
+      or (ns.testRaids and ns.testRaids.enabled() and ns.testRaids.isTestMap(s.mapId))
     if not ok then
       s.recording = false
       s.instance, s.mapId = nil, nil -- never show a continent or zone
@@ -378,6 +386,55 @@ function loot.syncPlace()
     if s and s.recording then s.recording = false end
   end
   changed()
+end
+-- Relabel or split a map-229 session (LBRS vs UBRS) when TestRaids detects a strong boss or subzone signal.
+function loot.setInstanceWing(mapId, wing, lock)
+  if not (ns.testRaids and ns.testRaids.enabled()) then return nil end
+  local L = store()
+  local s = loot.current()
+  if s and s.mapId == mapId and sameNight(s) then
+    if s.instance == wing then
+      if lock then s.wingLocked = true end
+      return s
+    end
+    if not s.wingLocked then
+      local existing = loot.findTonight(wing, mapId)
+      if existing and existing ~= s then
+        for _, r in ipairs(s.rows or {}) do existing.rows[#existing.rows + 1] = r end
+        existing.bosses = (existing.bosses or 0) + (s.bosses or 0)
+        existing.recording = true
+        if lock then existing.wingLocked = true end
+        L.sessions[s.id] = nil
+        L.current = existing.id
+        changed()
+        return existing
+      end
+      s.instance = wing
+      if lock then s.wingLocked = true end
+      local raid, event = ns.feed.raidAt(s.startedAt or now(), wing, s.recorder or usable(call(UnitGUID, "player")))
+      if raid then
+        s.group, s.event, s.raid = raid.group, event, raid.name
+      else
+        s.group, s.event, s.raid = nil, nil, wing
+      end
+      changed()
+      return s
+    elseif lock then
+      s.recording = false
+      L.current = nil
+      local existing = loot.findTonight(wing, mapId)
+      if existing then
+        existing.recording = true
+        existing.wingLocked = true
+        L.current = existing.id
+        changed()
+        return existing
+      end
+      changed()
+      return loot.start(false)
+    end
+  end
+  return nil
 end
 local function session()
   local s = loot.current()
@@ -430,8 +487,16 @@ local function bossForSource(src)
   local npcId = npcIdFromGuid(src)
   if npcId and BOSS_NPC[npcId] then
     local b = BOSS_NPC[npcId]
-    if lastBoss and lastBoss.enc == b.enc then lastBoss.src = src end
+    if ns.testRaids and ns.testRaids.enabled() then ns.testRaids.onNpcSeen(npcId) end
+    if lastBoss and ((b.enc and lastBoss.enc == b.enc) or (lastBoss.name == b.name)) then lastBoss.src = src end
     return b.name, b.enc
+  end
+  if npcId and ns.testRaids and ns.testRaids.enabled() then
+    local b = ns.testRaids.onNpcSeen(npcId)
+    if b then
+      if lastBoss and ((b.enc and lastBoss.enc == b.enc) or (lastBoss.name == b.name)) then lastBoss.src = src end
+      return b.name, b.enc
+    end
   end
   local lb = freshBoss()
   if src then
@@ -454,6 +519,13 @@ local function bossForSource(src)
       return lb.name, lb.enc
     end
     return "Trash", nil
+  end
+  if ns.testRaids and ns.testRaids.enabled() then
+    local tb, tg = ns.testRaids.targetBoss()
+    if tb then
+      if lastBoss and lastBoss.name == tb.name then lastBoss.src = lastBoss.src or tg end
+      return tb.name, tb.enc
+    end
   end
   if lb then return lb.name, lb.enc end
   return "Trash", nil
@@ -780,6 +852,25 @@ local function award(s, who, link)
   end
 end
 
+-- Record a boss kill detected outside ENCOUNTER_END (BOSS_KILL in TestRaids.lua).
+function loot.recordBossKill(name, enc, src)
+  name, src = usable(name), usable(src)
+  local t = now()
+  local dup = lastBoss and lastBoss.countedAt and (t - lastBoss.countedAt) <= 10 and (
+    (src and lastBoss.src and lastBoss.src == src) or
+    (name and lastBoss.name and lastBoss.name:lower() == name:lower())
+  )
+  if dup then
+    if src and not lastBoss.src then lastBoss.src = src end
+    if enc and not lastBoss.enc then lastBoss.enc = enc end
+    return
+  end
+  lastBoss = { name = name, enc = enc, at = t, src = src, countedAt = t }
+  if loot.inRaidInstance() and not session() then loot.start(false) end
+  local s = session()
+  if s then s.bosses = (s.bosses or 0) + 1 changed() end
+end
+
 ns.on("PLAYER_ENTERING_WORLD", function() loot.syncPlace() end)
 ns.on("PARTY_LOOT_METHOD_CHANGED", function() changed() end)
 ns.on("ENCOUNTER_START", function() inEncounter = true end)
@@ -787,16 +878,21 @@ ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
   inEncounter = false
   name = usable(name)
   if success == 1 or success == true then
-    lastBoss = { name = name, enc = tonumber(enc), at = now() }
+    local t = now()
+    local prev = lastBoss
     -- The target's GUID and name are secret for NPCs on the Forever client: only use them when readable.
     local tg = usable(call(UnitGUID, "target"))
     local tn = tg and usable(call(UnitName, "target"))
-    if tg and tn and name and tn:lower() == name:lower() then lastBoss.src = tg end
-    -- Only inside a raid instance (IsInRaid is also true in the open world, and must not start a list there), and only
-    -- when loot.gate allows it (loot.start refuses otherwise).
+    local src = (tg and tn and name and tn:lower() == name:lower()) and tg or nil
+    local dup = prev and prev.countedAt and (t - prev.countedAt) <= 10 and name and prev.name and prev.name:lower() == name:lower()
+    lastBoss = { name = name, enc = tonumber(enc), at = t, src = src or (dup and prev.src) or nil, countedAt = t }
+    if ns.testRaids and ns.testRaids.enabled() then
+      ns.testRaids.onEncounterEnd(tonumber(enc), name, tg)
+    end
+    -- Only inside a raid instance (IsInRaid is also true in the open world, and must not start a list there).
     if loot.inRaidInstance() and not session() then loot.start(false) end
     local s = session()
-    if s then s.bosses = (s.bosses or 0) + 1 changed() end
+    if s and not dup then s.bosses = (s.bosses or 0) + 1 changed() end
   end
 end)
 function loot.inEncounter() return inEncounter end
@@ -821,12 +917,17 @@ ns.on("LOOT_OPENED", function()
     local id, name, q2, icon = itemInfo(link)
     q = q or q2
     if id and (q or 0) >= minQ then
+      local src = usable(call(GetLootSourceInfo, slot))
+      if ns.testRaids and ns.testRaids.enabled() then
+        local sid = npcIdFromGuid(src)
+        if sid then ns.testRaids.onNpcSeen(sid) elseif src == nil then ns.testRaids.targetBoss() end
+        s = session()
+      end
       if not s then
         s = loot.start(false)
         if not s then break end
       end
       loot.captureRole(s)
-      local src = usable(call(GetLootSourceInfo, slot))
       local boss, enc = bossForSource(src)
       local base = (src or boss or "") .. ":" .. id
       s.seen = s.seen or {}
@@ -947,7 +1048,7 @@ end
 function loot.announce(slot)
   local link = usable(call(GetLootSlotLink, slot))
   local msg = ("Roll for %s: /roll %d main spec, /roll %d off spec"):format(link or "this item", ROLL_MAIN, ROLL_OFF)
-  ns.sendChat(msg, call(IsInRaid) and "RAID" or "PARTY")
+  ns.sendChat(msg, (ns.group and ns.group.chatChannel()) or (call(IsInRaid) and "RAID" or "PARTY"))
   return msg
 end
 function loot.give(slot, name)

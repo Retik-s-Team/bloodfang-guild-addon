@@ -12,7 +12,7 @@ ns.comms = ns.comms or {}
 ns.comms.handlers = ns.comms.handlers or {}
 function ns.comms.group(msg)
   if type(msg) ~= "string" or #msg > 255 then return false end
-  local ch = (IsInRaid and IsInRaid()) and "RAID" or ((IsInGroup and IsInGroup()) and "PARTY") or nil
+  local ch = ns.group and ns.group.chatChannel() or ((IsInRaid and IsInRaid()) and "RAID" or ((IsInGroup and IsInGroup()) and "PARTY") or nil)
   if not ch then return false end
   return pcall(CT.SendAddonMessage, ns.prefix, msg, ch) and true or false
 end
