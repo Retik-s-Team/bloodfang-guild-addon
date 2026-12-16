@@ -626,6 +626,7 @@ end
 -- dim style (dim, or dimText for the text-only variants), so only a disabled button looks dim.
 local VARIANT = {
   default = { "btn", 1, "btnEdge", 1, "white" }, pri = { "pri", 1, "priEdge", 1, "white" }, ghost = { "btn", 1, "btnEdge", 1, "white" },
+  cancel = { nil, 0, "line", 1, "ink2" },
   danger = { nil, 0, "dangerEdge", 1, "bad" }, link = { nil, 0, nil, 0, "gold" }, plain = { nil, 0, nil, 0, "ink2" },
   on = { "sel", 1, "edge2", 1, "gold" }, dim = { "muteBg", 1, "line", 1, "ink3" }, dimText = { nil, 0, nil, 0, "ink3" },
 }
@@ -662,7 +663,7 @@ function K.styleButton(b, text, o)
   local icon = o.role and K.ROLE_ICON[o.role]
   local iw = icon and (ROLE_ICON_SIZE + ROLE_ICON_GAP) or 0
   local tw = math.ceil(b.label:GetStringWidth())
-  local w = o.w or (tw + iw + pad * 2)
+  local w = o.w or math.max(o.minW or 0, tw + iw + pad * 2)
   local h = o.h or (o.sm and 22 or 26)
   if o.variant == "link" or o.variant == "plain" then h = o.h or 18 end
   b:SetSize(w, h)

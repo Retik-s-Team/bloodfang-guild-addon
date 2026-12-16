@@ -862,22 +862,24 @@ local DELETE_POPUP = ADDON .. "_LOOT_DELETE"
 UI.LOOT_DELETE_POPUP = DELETE_POPUP
 local pendingDelete
 function UI.confirmDeleteLoot(id, label)
-  if not (StaticPopupDialogs and StaticPopup_Show) then return false end
+  if not UI.showConfirm then return false end
+  if UI.hideConfirm then UI.hideConfirm(true) end
   pendingDelete = id
-  StaticPopupDialogs[DELETE_POPUP] = StaticPopupDialogs[DELETE_POPUP] or {
-    text = "Delete the loot list for %s? It is removed from this computer and from the upload queue. Loot the site already has stays there.",
-    button1 = "Delete", button2 = CANCEL or "Cancel",
-    OnAccept = function()
+  return UI.showConfirm({
+    id = DELETE_POPUP,
+    text = ("Delete the loot list for %s? It is removed from this computer and from the upload queue. Loot the site already has stays there."):format(label or "this raid"),
+    button1 = "Delete",
+    button2 = CANCEL or "Cancel",
+    onAccept = function()
       local id2 = pendingDelete
       pendingDelete = nil
       if id2 then api("loot", "deleteSession", id2) end
       UI.redraw()
     end,
-    OnCancel = function() pendingDelete = nil end,
-    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
-  }
-  StaticPopup_Show(DELETE_POPUP, label or "this raid")
-  return true
+    onCancel = function()
+      if pendingDelete == id then pendingDelete = nil end
+    end,
+  })
 end
 
 local MAX_SAVED = 6

@@ -1,7 +1,7 @@
 -- Guild-raid repair warning: when the player first joins a scheduled guild raid group (a raid group where at least half
 -- of the members, counting the player, are in the player's guild, and the site has a raid night on now, [start - 1 h,
 -- end + 4 h], that the player is signed up for or on the roster of) and any equipped item has durability below THRESHOLD
--- at that join moment, show a dismissible StaticPopup (no chat line). A pug, or a guild raid the player isn't in
+-- at that join moment, show a dismissible dialog (no chat line). A pug, or a guild raid the player isn't in
 -- tonight's raid for, never warns.
 -- Fires at most once per scheduled raid night: each checked raid ("<group>:<event>:<start>") is persisted per character
 -- GUID in db.repairWarn (outside db.settings so it survives Core.lua's SETTINGS whitelist across /reload) and never
@@ -189,16 +189,13 @@ local function needsRepair()
 end
 
 local function warn()
-  if type(StaticPopupDialogs) == "table" and type(StaticPopup_Show) == "function" then
-    StaticPopupDialogs[POPUP] = StaticPopupDialogs[POPUP] or {
+  local ui = ns.ui
+  if ui and type(ui.showConfirm) == "function" then
+    pcall(ui.showConfirm, {
+      id = POPUP,
       text = WARN_TEXT,
       button1 = OKAY or "OK",
-      timeout = 0,
-      whileDead = true,
-      hideOnEscape = true,
-      preferredIndex = 3,
-    }
-    pcall(StaticPopup_Show, POPUP)
+    })
   end
 end
 
