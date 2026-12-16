@@ -1326,6 +1326,10 @@ def t_ml_popup(label):
     check(text(popw(ns, "mlChip").label) == "MASTER LOOTER ONLY", label, "ml-e master looter only")
     check(text(popw(ns, "eye")).startswith("Only you see this window: you are the master looter and the loot method is Master loot."), label, "ml-e who sees it")
     check(text(popw(ns, "src")).startswith("Wishlists from the site · Phase 1 · locked lists of raid members · signed data, synced "), label, "ml-e source", text(popw(ns, "src")))
+    # Optional raid lock window: shows "Lists frozen until <local time>" when window.until is present.
+    lua.eval("function(ns) local w = ns.feed.get('wishlists') w.window = { from = '2026-12-15T16:00:00Z', ['until'] = '2026-12-16T01:00:00Z' } ns.ui.drawPopup() end")(ns)
+    check("Lists frozen until " in text(popw(ns, "src")), label, "ml-e source with window", text(popw(ns, "src")))
+    lua.eval("function(ns) local w = ns.feed.get('wishlists') w.window = nil ns.ui.drawPopup() end")(ns)
     check(text(popw(ns, "itN")) == "[Dragon's Blood Cape]" and text(popw(ns, "itBind")) == "Binds when picked up", label, "ml-e item")
     check([text(popw(ns, "rk%dN" % i)) for i in (1, 2, 3)] == ["1", "2", "4"], label, "ml-e ranks with gaps")
     check(text(popw(ns, "rk1C")) == "3 tied" and text(popw(ns, "rk3C")) == "3 raiders", label, "ml-e counts")

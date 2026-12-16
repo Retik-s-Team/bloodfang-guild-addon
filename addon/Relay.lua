@@ -201,16 +201,6 @@ local function ask()
   end)
 end
 
--- Resolve a requester's character GUID for wishlists viewer gating (SPEC 3.8.5 / C2).
-local function senderGuid(sender)
-  local c = ns.feed and ns.feed.charByName and ns.feed.charByName(sender)
-  if c and c.guid then return c.guid end
-  if ns.loot and ns.loot.member then
-    local g = ns.loot.member(sender)
-    if g then return g end
-  end
-end
-
 -- Relay side: the guild sections the asker lacks, one bulk transfer each.
 local function answer(sender, list)
   if not ns.feed.uploaderHere() then return end
@@ -218,14 +208,7 @@ local function answer(sender, list)
   for item in (list or ""):gmatch("[^,]+") do have[item] = true end
   for _, s in ipairs(ns.feed.guildSections()) do
     if s.scope == "guild" and not have[s.name .. "." .. s.rev] then
-      local allow = true
-      if s.name == "wishlists" then
-        local g = senderGuid(sender)
-        allow = g ~= nil and ns.feed.wishlistViewer and ns.feed.wishlistViewer(s, g) or false
-      end
-      if allow then
-        bulk(sender, "D", ns.jsonEncode({ name = s.name, scope = s.scope, rev = s.rev, t = s.t, sig = s.sig, body = s.body }))
-      end
+      bulk(sender, "D", ns.jsonEncode({ name = s.name, scope = s.scope, rev = s.rev, t = s.t, sig = s.sig, body = s.body }))
     end
   end
 end
