@@ -75,23 +75,6 @@ local function store(s, from)
   d.verified[vkey(s)] = { scope = s.scope, t = s.t, sig = s.sig }
 end
 
--- Whether `playerGuid` is listed in the `wishlists` section's `viewers` array (SPEC 3.8.5 / C2).
--- An old site feed without `viewers` treats it as empty (no relay).
-function feed.wishlistViewer(s, playerGuid)
-  if type(playerGuid) ~= "string" or playerGuid == "" then return false end
-  local data
-  if type(s) == "table" and type(s.body) == "string" then
-    if s == sections.wishlists then data = feed.get("wishlists") else data = ns.jsonDecode(s.body) end
-  elseif s == nil then
-    data = feed.get("wishlists")
-  end
-  if type(data) ~= "table" or type(data.viewers) ~= "table" then return false end
-  for _, g in ipairs(data.viewers) do
-    if g == playerGuid then return true end
-  end
-  return false
-end
-
 -- Offers a section from Feed.lua ("file") or a relay ("relay:<sender>"). Returns "queued", "used" or why it was dropped.
 function feed.offer(s, from)
   if not feed.available() then return "nokey" end
@@ -99,8 +82,6 @@ function feed.offer(s, from)
   local relayed = from and from:sub(1, 6) == "relay:"
   local list = scopeGuids(s.scope)
   if list and (relayed or not list[guid()]) then return "scope" end
-  -- Relayed wishlists are accepted only when this character's GUID is listed in `viewers` (SPEC 3.8.5 / C2).
-  if relayed and s.name == "wishlists" and not feed.wishlistViewer(s, guid()) then return "scope" end
   local have = sections[s.name]
   if have and (have.t > s.t or (have.t == s.t and have.rev == s.rev)) then return "older" end
   if ns.toHex(ns.sha256(s.body)):sub(1, 16) ~= s.rev:lower() then return "rev" end

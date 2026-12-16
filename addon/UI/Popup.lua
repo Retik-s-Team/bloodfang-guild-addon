@@ -22,6 +22,22 @@ local function left(endsAt) return math.max(0, math.ceil((endsAt or 0) - clock()
 local function mmss(sec) sec = math.max(0, math.ceil(sec or 0)) return ("%d:%02d"):format(math.floor(sec / 60), sec % 60) end
 UI.mmss = mmss
 
+-- Parse an ISO-8601 UTC timestamp ("YYYY-MM-DDTHH:MM:SSZ") to Unix seconds, or nil.
+local function parseIsoUtc(s)
+  if type(s) ~= "string" then return nil end
+  local y, mo, d, h, mi, sc = s:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt](%d%d):(%d%d):(%d%d)%.?%d*[Zz]$")
+  if not y then return nil end
+  y, mo, d, h, mi, sc = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(sc)
+  if mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or sc > 60 then return nil end
+  if mo <= 2 then y = y - 1 mo = mo + 12 end
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local doy = math.floor((153 * (mo - 3) + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  local days = era * 146097 + doe - 719468
+  return days * 86400 + h * 3600 + mi * 60 + sc
+end
+
 -- popupState() gives the items still in the loot window (slot, k, item, name, quality, icon, candidates, rolls).
 local function items(ps)
   if not ps then return {} end
@@ -423,8 +439,13 @@ function UI.drawPopup()
   local srcText
   if w then
     local sec = api("feed", "section", "wishlists")
-    srcText = ("Wishlists from the site · %s · locked lists of raid members · signed data, synced %s"):format(
-      (type(w.phase) == "table" and w.phase.name) or "this phase", sec and K.time(sec.t) or "?")
+    local state = "locked lists of raid members"
+    if type(w.window) == "table" and type(w.window["until"]) == "string" then
+      local untilTs = parseIsoUtc(w.window["until"])
+      state = untilTs and ("Lists frozen until " .. K.time(untilTs)) or "Lists frozen"
+    end
+    srcText = ("Wishlists from the site · %s · %s · signed data, synced %s"):format(
+      (type(w.phase) == "table" and w.phase.name) or "this phase", state, sec and K.time(sec.t) or "?")
   else
     srcText = "No wishlist data from the site: no rank rolls or council items. MS / OS, Bank and Disenchant still work."
   end

@@ -1202,56 +1202,61 @@ def r18_loot_review_remaining(label):
     c1 = lua5.eval("function(ns) local l = ns.feed.lootHistory() return ns.feed.lootNote(l[1]), ns.feed.lootNote(l[2]) == nil end")(ns5)
     check(list(c1) == ["Public locked note", True], label, "C1 guild loot note shown to non-officer", c1)
 
-    # X1 / C2: wishlists section relayed only to GUIDs in `viewers`; Sync.lua rejects relayed wishlists if receiver not in `viewers` or missing `viewers`.
-    WL_ALLOWED = "Player-1234-0ABCDEF3"
-    WL_DENIED = "Player-1234-0ABCDEF4"
+    # BLO-71 (owner decision Dec 15, 2026): wishlists section is relayed to EVERY guild member regardless of `viewers`
+    # (deprecated/ignored); signature and `chars:` scope checks stay enforced; optional `window` field is accepted.
+    WL_LISTED = "Player-1234-0ABCDEF3"
+    WL_UNLISTED = "Player-1234-0ABCDEF4"
     wl_with_viewers = signing.section("wishlists", "guild", GOLD_T + 100, {
         "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": GOLD_T},
         "council": [], "items": [], "lists": [],
-        "viewers": [GOLD_GUID, WL_ALLOWED],
+        "viewers": [GOLD_GUID, WL_LISTED],
     })
-    wl_no_viewers = signing.section("wishlists", "guild", GOLD_T + 100, {
-        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": GOLD_T},
-        "council": [], "items": [], "lists": [],
+    wl_no_viewers_window = signing.section("wishlists", "guild", GOLD_T + 200, {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": GOLD_T + 86400},
+        "window": {"from": "2026-12-15T16:00:00Z", "until": "2026-12-16T01:00:00Z"},
+        "council": [], "items": [], "lists": [
+            {"guid": WL_UNLISTED, "name": "Testpug", "class": "ROGUE", "groups": [2], "lockedAt": GOLD_T, "priority": True, "entries": [[17107, 1, 1, 0]]},
+        ],
     })
     chars_s = signing.section("chars", "guild", GOLD_T + 100, {"chars": [
         {"guid": GOLD_GUID, "name": "Testchar", "class": "PRIEST", "level": 60},
-        {"guid": WL_ALLOWED, "name": "Testbench", "class": "MAGE", "level": 60},
-        {"guid": WL_DENIED, "name": "Testpug", "class": "ROGUE", "level": 60},
+        {"guid": WL_LISTED, "name": "Testbench", "class": "MAGE", "level": 60},
+        {"guid": WL_UNLISTED, "name": "Testpug", "class": "ROGUE", "level": 60},
     ]})
     relay_feed = golden.feed_lua(signing.feed([chars_s, wl_with_viewers]), fetched=GOLD_T + 100)
     ra, nsra = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 120, feed_lua=relay_feed)
     harness.login(ra)
     ra.eval("function(ns) ns.feed.verifyNow() end")(nsra)
-    # Denied requester asks relay -> gets chars, NOT wishlists.
-    rb_deny, nsrb_deny = harness.new(label, guid=WL_DENIED, t0=GOLD_T + 120)
-    rb_deny.execute("E2E_NAME = 'Testpug'")
-    harness.login(rb_deny)
+    # Requester NOT in deprecated `viewers` asks relay -> receives both chars AND wishlists.
+    rb_all, nsrb_all = harness.new(label, guid=WL_UNLISTED, t0=GOLD_T + 120)
+    rb_all.execute("E2E_NAME = 'Testpug'")
+    harness.login(rb_all)
     ra.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testpug-Example")
     for _ in range(40):
-        for x in (ra, rb_deny):
+        for x in (ra, rb_all):
             x.globals().E2E_ADVANCE(0.5)
-        wire(ra, rb_deny, "Testpug", "Testchar-Example")
-    rb_deny.eval("function(ns) ns.feed.verifyNow() end")(nsrb_deny)
-    check(rb_deny.eval("function(ns) return ns.feed.get('chars') ~= nil, ns.feed.get('wishlists') == nil end")(nsrb_deny) == (True, True),
-          label, "C2 relay skips wishlists for non-viewer")
-    # Even if a relay tries to force-send wishlists to a non-viewer, Sync.lua rejects it ("scope").
-    rej = rb_deny.eval("function(ns, s) return ns.feed.offer(s, 'relay:Testchar') end")(nsrb_deny, rb_deny.table_from(wl_with_viewers))
-    check(rej == "scope", label, "C2 Sync.lua rejects relayed wishlists for non-viewer", rej)
-    # Old site (no viewers field) -> Sync.lua treats viewers as empty (no relay).
-    rb_ok, nsrb_ok = harness.new(label, guid=WL_ALLOWED, t0=GOLD_T + 120)
-    rb_ok.execute("E2E_NAME = 'Testbench'")
-    harness.login(rb_ok)
-    rej_old = rb_ok.eval("function(ns, s) return ns.feed.offer(s, 'relay:Testchar') end")(nsrb_ok, rb_ok.table_from(wl_no_viewers))
-    check(rej_old == "scope", label, "C2 missing viewers field rejected on relay", rej_old)
-    # Allowed requester asks relay -> receives wishlists and Sync.lua accepts it.
-    ra.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testbench-Example")
-    for _ in range(40):
-        for x in (ra, rb_ok):
-            x.globals().E2E_ADVANCE(0.5)
-        wire(ra, rb_ok, "Testbench", "Testchar-Example")
-    rb_ok.eval("function(ns) ns.feed.verifyNow() end")(nsrb_ok)
-    check(rb_ok.eval("function(ns) return ns.feed.get('wishlists') ~= nil end")(nsrb_ok) is True, label, "C2 allowed viewer receives relayed wishlists")
+        wire(ra, rb_all, "Testpug", "Testchar-Example")
+    rb_all.eval("function(ns) ns.feed.verifyNow() end")(nsrb_all)
+    check(rb_all.eval("function(ns) return ns.feed.get('chars') ~= nil, ns.feed.get('wishlists') ~= nil end")(nsrb_all) == (True, True),
+          label, "BLO-71 relay sends wishlists to every guild member regardless of viewers")
+    # Sync.lua accepts relayed wishlists with `window` and no `viewers` field.
+    acc = rb_all.eval("function(ns, s) local r = ns.feed.offer(s, 'relay:Testchar') ns.feed.verifyNow() return r end")(nsrb_all, rb_all.table_from(wl_no_viewers_window))
+    check(acc in ("queued", "used"), label, "BLO-71 Sync.lua accepts relayed wishlists with window and no viewers", acc)
+    win = rb_all.eval("function(ns) local w = ns.feed.get('wishlists') return w and w.window and w.window.from, w and w.window and w.window['until'] end")(nsrb_all)
+    check(win == ("2026-12-15T16:00:00Z", "2026-12-16T01:00:00Z"), label, "BLO-71 wishlists window fields preserved", win)
+    # Signature check still enforced on relayed wishlists.
+    bad_wl = dict(wl_no_viewers_window, sig="00" * 64, t=GOLD_T + 300)
+    rb_bad, nsrb_bad = harness.new(label, guid=WL_UNLISTED, t0=GOLD_T + 320)
+    harness.login(rb_bad)
+    rb_bad.eval("function(ns, s) ns.feed.offer(s, 'relay:Testchar') ns.feed.verifyNow() end")(nsrb_bad, rb_bad.table_from(bad_wl))
+    check(rb_bad.eval("function(ns) return ns.feed.get('wishlists') == nil end")(nsrb_bad) is True, label, "BLO-71 bad signature on relayed wishlists still rejected")
+    # Golden feed/wishlists.window.v1.json verifies and loads cleanly.
+    wl_win_golden = json.load(open(os.path.join(ROOT, "feed", "wishlists.window.v1.json"), encoding="utf-8"))["section"]
+    rb_g, nsrb_g = harness.new(label, guid=WL_UNLISTED, t0=GOLD_T + 120)
+    harness.login(rb_g)
+    rb_g.eval("function(ns, s) ns.feed.offer(s, 'relay:Testchar') ns.feed.verifyNow() end")(nsrb_g, rb_g.table_from(wl_win_golden))
+    check(rb_g.eval("function(ns) local w = ns.feed.get('wishlists') return w ~= nil and type(w.window) == 'table' and w.window['until'] ~= nil end")(nsrb_g) is True,
+          label, "BLO-71 golden wishlists.window.v1.json verifies via relay")
 
     # X4 / C4: wname strips -Realm and NFC-normalizes before signing.
     lua6, ns6 = loot_runtime(label, ml=True)

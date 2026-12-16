@@ -7,6 +7,7 @@ so a PR that changes the addon adds a new dated section at the top. CI fails it 
 ## 0.3.7 (Dec 14, 2026)
 
 - Fix: a boss kill no longer raises "attempt to index local ... (a secret string value)" when the target's name or GUID is a secret value on the WoW Forever client (the error stopped the kill from being counted and could stop the loot list from starting). Unit names, GUIDs, loot sources and chat text are now checked before use, and secret values are never saved (not verified in game).
+- Wishlists relay & raid lock window: removes the `viewers` relay gate so the guild `wishlists` feed section is relayed to and accepted by every guild member (ignoring the deprecated `viewers` field while keeping signature and scope checks), and accepts the optional `window` field during pre-deadline raid lock windows (showing "Lists frozen until <local time>" in the master-loot popup when present; not verified in game).
 
 ## 0.3.6 (Dec 14, 2026)
 

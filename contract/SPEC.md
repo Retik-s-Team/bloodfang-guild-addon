@@ -566,7 +566,7 @@ seconds, ids are site ids, GUIDs are `Player-...`.
 | `receipts` | guild | `{ receipts: [{ id, type, ok, error?, reason?, applied?, entries?, at }] }` every `signup` and `loot` envelope that verified in the last 7 days, accepted or refused (3.4), newest first; `at` = when the site read it |
 | `me` | chars | `{ user: { display }, chars: [{ guid, name, class, level, main }], signups: [{ group, guid, spec, role, at }], links: [{ guid, at }] }`; `signups` in active raids with `at` = the member's last sign-up change (3.5.3); `links` = links of the last 7 days. Left out when the caller has no linked character with a GUID |
 | `officer` | chars | only for callers with `ASSIGN` or `LOOT_IMPORT`: `{ notes: [{ group, guid, note }], lootNotes: [{ event, boss, item, winner, note }] }` |
-| `wishlists` | guild | the active locked phase's wishlists, council items, item bindings and allowed relay `viewers` for the master looter's addon: 3.8.5. Built on both the addon and the site (C2, C7). |
+| `wishlists` | guild | the active phase's wishlists (during a raid lock window or after the phase deadline), council items, item bindings, optional `window`, and optional deprecated `viewers`: 3.8.5. Relayed to every guild member. |
 
 The addon's Characters list shows this WoW account's characters, then the `me.chars` it doesn't hold a link for (by GUID):
 characters of the same site account on another WoW account that shares the addon folder and `Feed.lua`. Those show as
@@ -778,12 +778,13 @@ by the addon, 3.8.7).
 7. List `no_priority` entries in the receipt's `entries` like the other per-entry errors (3.7.2): the addon then shows
    that row as Refused on This raid, and the uploader counts it with the other refused entries of the list.
 
-#### 3.8.5 Feed section `wishlists` (guild scope, relay-gated by `viewers`)
+#### 3.8.5 Feed section `wishlists` (guild scope)
 
-Signed and read like every section (3.7.3). Body:
+Signed and read like every section (3.7.3). Served to every guild member during any active raid lock window (3 hours before a scheduled raid starts until 3 hours after its scheduled end) and after the phase deadline, and relayed to every guild member. Body:
 
 ```json
 { "phase": { "id": "phase1", "name": "Phase 1", "raids": [2], "lockAt": 1764460800 },
+  "window": { "from": "2026-12-15T16:00:00Z", "until": "2026-12-16T01:00:00Z" },
   "council": [17182],
   "items": [ { "id": 17107, "unique": false, "boe": false } ],
   "viewers": [ "Player-1234-0ABCDEF1", "Player-1234-0ABCDEF2" ],
@@ -791,23 +792,27 @@ Signed and read like every section (3.7.3). Body:
                "priority": true, "entries": [ [17107, 1, 1, 0] ] } ] }
 ```
 
-- `phase`: the active locked phase: id, name, the raid groups it covers, `lockAt` (Unix s).
+- `phase`: the active phase: id, name, the raid groups it covers, `lockAt` (Unix s).
+- `window` (optional, owner decision Dec 15 2026): `{ "from": "<ISO-8601 UTC>", "until": "<ISO-8601 UTC>" }`, present only
+  while a raid lock window is active before the phase deadline (informational: the current lock window, from 3 hours before
+  a scheduled raid starts until 3 hours after its scheduled end). Absent after the deadline; addons accept it when present
+  and do not break when absent.
 - `council`: item ids reserved for the loot council (never on a list).
 - `items`: per listed or council item, `unique` (unique-equipped) and `boe` (binds when equipped). An item not here takes its
   binding from the client's item info; unknown means Bank stays off.
-- `viewers` (optional, owner decision Dec 14 2026, X1 / C2): array of character GUIDs — every linked character with a GUID of
-  every account whose access to others' lists is `"locked"` under the site rule (`phaseAccess(...).others === "locked"`,
-  including late joiners as soon as their list is locked and excluding accounts with an unlocked GM override). The section is
-  still signed with `scope: "guild"`. `Relay.lua` sends `wishlists` only to a requester whose character GUID is in `viewers`,
-  and `Sync.lua` accepts a relayed `wishlists` section only if the receiving player's GUID is in `viewers`. A feed without
-  `viewers` (old site) is treated as empty (never relayed).
-- `lists`: one per character with a locked list this phase: `groups` = the raid groups the character belongs to,
+- `viewers` (optional, **deprecated**, owner decision Dec 15 2026): array of character GUIDs kept by the site for backwards
+  compatibility with older addons that gated relay on `viewers`. Current addons ignore `viewers`: `Relay.lua` sends
+  `wishlists` to any guild member who requests it, and `Sync.lua` accepts a relayed `wishlists` section for any guild member
+  (signature and `chars:` scope checks stay unchanged).
+- `lists`: one per character with a list this phase: `groups` = the raid groups the character belongs to,
   `lockedAt`, `priority` (`false` = this character has no wishlist priority this phase, rules section 6; a
   missing `priority` means `true`), `entries` = `[itemId, rank, copyNumber, state]`, state 0 wanted, 1 struck through by
   the player, 2 received. Ranks are fixed with gaps. The addon uses only state-0 entries for the rank line.
-- Only locked lists are sent (rules section 5: lists are hidden until the deadline or until a late list is locked).
-- A feed without this section means no wishlist data (3.8.1). Golden: `contract/golden/feed/wishlists.v1.json` (a section
-  signed with the test key, and its exact signed message; made by this repo, 3.8.7).
+- During a pre-deadline raid lock window, every list is included as it stands and `priority` is `true` for every list
+  (priority is still decided at the deadline). After the deadline, locked lists are served.
+- A feed without this section means no wishlist data (3.8.1). Goldens: `contract/golden/feed/wishlists.v1.json` (post-deadline)
+  and `contract/golden/feed/wishlists.window.v1.json` (during a raid lock window), each signed with the test key with its exact
+  signed message (made by this repo, 3.8.7).
 
 #### 3.8.6 Master-loot addon messages (RAID, this repo only)
 
@@ -835,9 +840,9 @@ The master looter's own client handles a prompt that names the master looter lik
 
 `contract/golden/README.md` says the site makes the addon sync strings. The site has no generator for `loot` v2 or the
 `wishlists` section yet, so this repo makes them, add-only, with `python tests/run.py --write-golden`
-(`tests/golden.py` `LOOT_V2_P`, `WISHLISTS_BODY`): `strings/loot.v2.txt/.json` (signed with the test secret as
+(`tests/golden.py` `LOOT_V2_P`, `WISHLISTS_BODY`, `WISHLISTS_WINDOW_BODY`): `strings/loot.v2.txt/.json` (signed with the test secret as
 `Player-4395-0ABCDEF1`; `tests/ml_test.py` R13 proves `Loot.lua` makes exactly this payload from the rows in
-`tests/golden.py` `LOOT_V2_ROWS`) and `feed/wishlists.v1.json`. When the site builds its own generator it adds its files
+`tests/golden.py` `LOOT_V2_ROWS`), `feed/wishlists.v1.json`, and `feed/wishlists.window.v1.json`. When the site builds its own generator it adds its files
 next to these (new names), and `MANIFEST.json` lists both.
 
 ---
@@ -979,7 +984,9 @@ The uploader remembers handled strings by SHA-256 of the full string (`uploader/
 22. ~~**The master looter's Bank / DE buttons only set the method.**~~ Fixed by the master-loot task (2026-12-02): Settings >
     Loot has a Banker and an Enchanter picked from guild members (mockup settings-loot, 3.8.2).
 23. ~~**Master loot is proposed, not built on the site** (3.8).~~ Built on the site (C7 / X6, 2026-12-14): `loot` v2, the
-    `wishlists` feed section (with `viewers`), the `no_priority` entry error and public override reasons are live on both repos.
+    `wishlists` feed section, the `no_priority` entry error and public override reasons are live on both repos. As of 2026-12-15,
+    `wishlists` is served and relayed to every guild member (`viewers` is optional and deprecated/ignored by current addons, kept
+    by the site for older addons) and carries optional `window` during pre-deadline raid lock windows.
 
 ---
 
@@ -1014,8 +1021,9 @@ Negative strings (`contract/golden/strings/bad/`):
 Feed (`contract/golden/feed/`): `feed.v1.json` (a whole officer's feed made by the site, every section signed with the test
 key whose seed is the bytes 00..1f), `feed.v1.pub.hex` (its raw public key), `feed.v1.msg.txt` (the `raids` section's exact
 signed bytes), `feed.v1.bad-sig.json` (the `raids` signature changed), `SITE-README.md` (the site's notes), and
-`feed.v1.lua` (the Feed.lua the uploader writes for `feed.v1.json`, 3.7.5), and `wishlists.v1.json` (one signed `wishlists`
-section and its signed message, made by this repo, 3.8.5 and 3.8.7).
+`feed.v1.lua` (the Feed.lua the uploader writes for `feed.v1.json`, 3.7.5), `wishlists.v1.json` (one signed `wishlists`
+section and its signed message, made by this repo, 3.8.5 and 3.8.7), and `wishlists.window.v1.json` (signed `wishlists` section
+with optional `window` during a pre-deadline raid lock window, 3.8.5).
 
 HTTP pairs (`contract/golden/http/<endpoint>/<case>.request.json` and `.response.json`):
 
