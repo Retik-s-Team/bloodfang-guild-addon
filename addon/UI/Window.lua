@@ -208,7 +208,7 @@ function UI.syncNow()
     text = "Sync now reloads your UI. The uploader then sends what is waiting, and new site data loads.",
     button1 = "Reload",
     button2 = CANCEL or "Cancel",
-    onAccept = function() if not (InCombatLockdown and InCombatLockdown()) then ReloadUI() end end,
+    secureReload = true,
   })
 end
 UI.SYNC_POPUP = POPUP

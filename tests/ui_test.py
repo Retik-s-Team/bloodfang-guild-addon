@@ -213,42 +213,167 @@ def t_chrome(label):
 def t_sync_now(label):
     lua, ns = F.build(label, "a")
     g = lua.globals()
+    # Addon code must never call ReloadUI directly (protected on Forever).
+    lua.execute("E2E_RELOAD_CALLS = 0 ReloadUI = function() E2E_RELOAD_CALLS = E2E_RELOAD_CALLS + 1 error('ReloadUI called by addon code') end")
     click(foot(ns, "sync"))
     check(ns.ui.confirmShown(ns.ui.SYNC_POPUP), label, "Sync now asks first", ns.ui.confirmId())
     check(g.E2E_POPUP is None and g.StaticPopupDialogs[ns.ui.SYNC_POPUP] is None, label, "Sync now does not use StaticPopup")
-    check(not g.E2E_RELOADED, label, "no reload before the confirm")
+    check(g.E2E_RELOAD_CALLS == 0, label, "no ReloadUI call before confirm")
     cw = ns.ui.confirm.c.w
+    sb = ns.ui.confirmReload
+    check(sb is not None and shown(sb) and not shown(cw["btn1"]), label, "Sync now shows secure Reload button instead of normal btn1")
     check(text(cw["body"]) == "Sync now reloads your UI. The uploader then sends what is waiting, and new site data loads.", label, "Sync now text", text(cw["body"]))
-    check(text(cw["btn1"].label) == "Reload" and text(cw["btn2"].label) == "Cancel", label, "Sync now buttons")
+    check(text(sb.label) == "Reload" and text(cw["btn2"].label) == "Cancel", label, "Sync now buttons")
     # Cancel and Esc close without reloading (and Esc leaves the window open).
     click(cw["btn2"])
-    check(not ns.ui.confirmShown() and not g.E2E_RELOADED, label, "Cancel does not reload")
+    check(not ns.ui.confirmShown() and not shown(sb) and g.E2E_RELOAD_CALLS == 0, label, "Cancel closes dialog and hides secure Reload")
     click(foot(ns, "sync"))
     g.CloseSpecialWindows()
-    check(not ns.ui.confirmShown() and ns.ui.win.IsShown(ns.ui.win) and not g.E2E_RELOADED, label, "Esc closes dialog only without reloading")
-    # Confirm reloads.
+    check(not ns.ui.confirmShown() and not shown(sb) and ns.ui.win.IsShown(ns.ui.win) and g.E2E_RELOAD_CALLS == 0, label, "Esc closes dialog only and hides secure Reload")
+    # Confirm click runs via SecureActionButtonTemplate macro /reload (not addon ReloadUI), and PostClick closes dialog.
     click(foot(ns, "sync"))
-    click(ns.ui.confirm.c.w["btn1"])
-    check(not ns.ui.confirmShown() and g.E2E_RELOADED == 1, label, "confirm reloads")
+    click(sb)
+    check(not ns.ui.confirmShown() and not shown(sb) and g.E2E_RELOAD_CALLS == 0, label, "confirm closes via PostClick without calling ReloadUI")
     # Combat: button disabled, syncNow returns false, no dialog, prints chat line.
     lua.execute("E2E_POPUP = nil E2E_COMBAT = true printed = {}")
     g.E2E_FIRE("PLAYER_REGEN_DISABLED")
     check(not foot(ns, "sync").IsEnabled(foot(ns, "sync")), label, "Sync now disabled in combat")
-    check(ev(lua, "function(ns) return ns.ui.syncNow() end", ns) is False and not ns.ui.confirmShown(), label, "never in combat")
+    check(ev(lua, "function(ns) return ns.ui.syncNow() end", ns) is False and not ns.ui.confirmShown() and not shown(sb), label, "never in combat")
     check(any("Sync now reloads the UI, which can't happen in combat. Try again after the fight." in str(m) for m in g.printed.values()), label, "combat chat line")
-    # Combat starts while dialog is open: clicking Reload does not reload.
+    # Combat starts while dialog is open: closing in combat does not error; secure Reload hides on PLAYER_REGEN_ENABLED.
     lua.execute("E2E_COMBAT = false")
     g.E2E_FIRE("PLAYER_REGEN_ENABLED")
     click(foot(ns, "sync"))
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "reopened out of combat")
     lua.execute("E2E_COMBAT = true")
-    click(ns.ui.confirm.c.w["btn1"])
-    check(g.E2E_RELOADED == 1, label, "no reload if combat starts while dialog is open")
-    # After combat: works again.
+    click(cw["btn2"])
+    check(not ns.ui.confirmShown() and g.E2E_RELOAD_CALLS == 0, label, "Cancel closes dialog safely in combat")
     lua.execute("E2E_COMBAT = false")
     g.E2E_FIRE("PLAYER_REGEN_ENABLED")
+    check(not shown(sb), label, "secure Reload hidden after combat ends")
+    # After combat: works again.
     click(foot(ns, "sync"))
-    click(ns.ui.confirm.c.w["btn1"])
-    check(g.E2E_RELOADED == 2, label, "reload after combat")
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "reopens cleanly after combat")
+    click(sb)
+    check(not ns.ui.confirmShown() and not shown(sb) and g.E2E_RELOAD_CALLS == 0, label, "PostClick closes after combat without calling ReloadUI")
+
+
+def t_sync_now_secure_reload(label):
+    """Sync now Reload uses SecureActionButtonTemplate macro /reload, never calls ReloadUI, and handles combat safely."""
+    # 1. No ReloadUI calls anywhere in addon/ (excluding vendored Libs/).
+    addon_dir = os.path.join(HERE, "..", "addon")
+    found_reload = []
+    for root, dirs, files in os.walk(addon_dir):
+        dirs[:] = [d for d in dirs if d != "Libs"]
+        for fn in files:
+            if fn.endswith(".lua"):
+                p = os.path.join(root, fn)
+                if "ReloadUI" in open(p, encoding="utf-8").read():
+                    found_reload.append(os.path.relpath(p, addon_dir))
+    check(found_reload == [], label, "addon/ must contain no ReloadUI calls", found_reload)
+
+    # 2. Created out of combat at PLAYER_LOGIN with required template, attributes, clicks, and intact OnClick.
+    lua, ns = harness.new(label)
+    lua.execute("ReloadUI = function() error('ReloadUI must not be called by addon code') end")
+    harness.login(lua)
+    sb = ns.ui.confirmReload
+    check(sb is not None, label, "secure Reload button created at PLAYER_LOGIN")
+    check(sb._template == "SecureActionButtonTemplate" and sb.IsProtected(sb), label, "uses SecureActionButtonTemplate", sb._template)
+    check(sb.GetAttribute(sb, "type") == "macro", label, "attribute type is macro", sb.GetAttribute(sb, "type"))
+    check(sb.GetAttribute(sb, "macrotext") == "/reload", label, "attribute macrotext is /reload", sb.GetAttribute(sb, "macrotext"))
+    clicks = list(sb._clicks.values()) if sb._clicks else []
+    check("AnyUp" in clicks and "AnyDown" in clicks, label, "registered for AnyUp and AnyDown", clicks)
+    check(sb.GetScript(sb, "OnClick") is None, label, "OnClick not overwritten on secure action button")
+    check(not shown(sb), label, "secure Reload button starts hidden")
+
+    # 3. If PLAYER_LOGIN happens in combat (e.g. /reload mid-fight), does not create in combat; creates once combat ends.
+    lua_c, ns_c = harness.new(label)
+    lua_c.execute("E2E_COMBAT = true")
+    harness.login(lua_c)
+    check(ns_c.ui.confirmReload is None, label, "not created during in-combat login")
+    check(ev(lua_c, "function(ns) return ns.ui.syncNow() end", ns_c) is False, label, "syncNow refuses in combat")
+    lua_c.execute("E2E_COMBAT = false")
+    lua_c.globals().E2E_FIRE("PLAYER_REGEN_ENABLED")
+    check(ns_c.ui.confirmReload is not None and not shown(ns_c.ui.confirmReload), label, "created cleanly when combat ends")
+
+    # 4. Shown for Sync now only, never for repair warning or loot delete confirmation.
+    lua, ns = F.build(label, "a")
+    g = lua.globals()
+    lua.execute("ReloadUI = function() error('ReloadUI must not be called by addon code') end")
+    sb = ns.ui.confirmReload
+    # Repair warning: normal btn1, secure button hidden.
+    ev(lua, "function(ns) ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns)
+    check(shown(ns.ui.confirm.c.w["btn1"]) and not shown(sb), label, "repair warning uses normal btn1, not secure Reload")
+    # Loot delete confirm: normal btn1, secure button hidden.
+    ns.ui.confirmDeleteLoot("s1", "Molten Core, Nov 4")
+    check(shown(ns.ui.confirm.c.w["btn1"]) and not shown(sb), label, "loot delete uses normal btn1, not secure Reload")
+    # Sync now: secure Reload shown in exact btn1 slot with pri style & 13 px label; normal btn1 hidden.
+    ns.ui.syncNow()
+    cw = ns.ui.confirm.c.w
+    check(shown(sb) and not shown(cw["btn1"]) and shown(cw["btn2"]), label, "Sync now shows secure Reload and Cancel, hides btn1")
+    check(sb.variant == "pri" and round(sb.label.GetFont(sb.label)[1], 1) == 13, label, "secure Reload has pri style and 13 px label")
+    st_sb = btn_style(lua, sb)
+    check(st_sb["bg_shown"] and st_sb["bg"] == kcol(lua, ns, "pri") and st_sb["text"] == kcol(lua, ns, "white"), label, "secure Reload crimson pri colours", st_sb)
+    sbr, b1r = rect(lua, sb), rect(lua, cw["btn1"])
+    check(all(abs(a - b) < 1 for a, b in zip(sbr, b1r)), label, "secure Reload matches btn1 slot rect", (sbr, b1r))
+    check(sb.GetFrameLevel(sb) > ns.ui.confirm.GetFrameLevel(ns.ui.confirm), label, "secure Reload draws above confirm frame")
+    # Scale change keeps secure Reload aligned to btn1 slot.
+    lua.execute("E2E_SET_UISCALE(0.8)")
+    sbr2, b1r2 = rect(lua, sb), rect(lua, cw["btn1"])
+    check(all(abs(a - b) < 1 for a, b in zip(sbr2, b1r2)), label, "secure Reload stays aligned after UI scale change", (sbr2, b1r2))
+    lua.execute("E2E_SET_UISCALE(1)")
+    # Replacing Sync now with repair warning hides secure Reload.
+    ev(lua, "function(ns) ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns)
+    check(not shown(sb) and shown(cw["btn1"]), label, "replacing Sync now with repair warning hides secure Reload")
+    g.CloseSpecialWindows()
+
+    # 5. PostClick respects ActionButtonUseKeyDown: mouse-down does not dismiss prematurely when UseKeyDown is off.
+    lua.execute("GetCVarBool = function(k) return k == 'ActionButtonUseKeyDown' and false or false end")
+    ns.ui.syncNow()
+    g.E2E_CLICK(sb, "LeftButton", True)
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "mouse-down leaves dialog open when ActionButtonUseKeyDown is off")
+    g.E2E_CLICK(sb, "LeftButton", False)
+    check(not ns.ui.confirmShown() and not shown(sb), label, "mouse-up closes dialog when ActionButtonUseKeyDown is off")
+    lua.execute("GetCVarBool = function(k) return k == 'ActionButtonUseKeyDown' and true or false end")
+    ns.ui.syncNow()
+    g.E2E_CLICK(sb, "LeftButton", True)
+    check(not ns.ui.confirmShown() and not shown(sb), label, "mouse-down closes dialog when ActionButtonUseKeyDown is on")
+    lua.execute("GetCVarBool = nil")
+
+    # 6. Closing Sync now while in combat lockdown never errors across Cancel, Esc, window hide, and another dialog;
+    # secure Reload is hidden once PLAYER_REGEN_ENABLED fires.
+    for mode in ("cancel", "esc", "win_hide", "other_dialog", "click"):
+        ns.ui.show("home")
+        ns.ui.syncNow()
+        check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "combat close setup", mode)
+        lua.execute("E2E_COMBAT = true")
+        if mode == "cancel":
+            click(ns.ui.confirm.c.w["btn2"])
+            check(not ns.ui.confirmShown(), label, "in-combat Cancel closes dialog", mode)
+        elif mode == "esc":
+            g.CloseSpecialWindows()
+            check(not ns.ui.confirmShown() and ns.ui.win.IsShown(ns.ui.win), label, "in-combat Esc closes dialog only", mode)
+        elif mode == "win_hide":
+            ns.ui.hide()
+            check(not ns.ui.confirmShown() and not ns.ui.win.IsShown(ns.ui.win), label, "in-combat window hide closes dialog", mode)
+        elif mode == "other_dialog":
+            ev(lua, "function(ns) ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns)
+            check(ns.ui.confirmShown(ns.repairWarn.POPUP), label, "in-combat replacement dialog opens without error", mode)
+        elif mode == "click":
+            click(sb)
+            check(not ns.ui.confirmShown(), label, "in-combat click closes dialog without error", mode)
+        lua.execute("E2E_COMBAT = false")
+        g.E2E_FIRE("PLAYER_REGEN_ENABLED")
+        check(not shown(sb), label, "secure Reload hidden on PLAYER_REGEN_ENABLED", mode)
+        if mode == "other_dialog":
+            ns.ui.hideConfirm(False)
+    # 7. Normal combat entry (PLAYER_REGEN_DISABLED before InCombatLockdown engages) closes Sync now and hides secure Reload.
+    ns.ui.show("home")
+    ns.ui.syncNow()
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "Sync now open before PLAYER_REGEN_DISABLED")
+    g.E2E_FIRE("PLAYER_REGEN_DISABLED")
+    check(not ns.ui.confirmShown() and not shown(sb), label, "PLAYER_REGEN_DISABLED before lockdown closes Sync now and hides secure Reload")
+    check(not errors(ns), label, "secure Reload no UI errors", errors(ns))
 
 
 # R3 (owner round 3, item 1): the window scales by its bottom-right resize grip, not a Settings slider.
@@ -3929,8 +4054,8 @@ def t_own_dialogs(label):
     w = f.c.w
     _, _, _, sync_h = rect(lua, f)
     check(sync_h > fh, label, "Sync now taller than 1-line repair warning", (sync_h, fh))
-    b1, b2 = w["btn1"], w["btn2"]
-    check(shown(b1) and shown(b2), label, "two buttons shown")
+    b1, b2 = ns.ui.confirmReload, w["btn2"]
+    check(b1 is not None and shown(b1) and not shown(w["btn1"]) and shown(b2), label, "Sync now shows secure Reload and Cancel, hides normal btn1")
     b1r, b2r = rect(lua, b1), rect(lua, b2)
     check(abs(b2r[0] - (b1r[0] + b1r[2]) - 10) < 1, label, "10 px gap between buttons", (b1r, b2r))
     fx2, _, fw2, _ = rect(lua, f)
@@ -3983,7 +4108,7 @@ def t_own_dialogs(label):
     check(not errors(ns), label, "own dialogs no UI errors", errors(ns))
 
 
-TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
+TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,

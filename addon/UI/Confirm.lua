@@ -12,20 +12,81 @@ local Y_OFFSET = -135
 local EDGE_OUTER, EDGE_INNER = "7a6132", "3b2f1a"
 
 local frame, active
+local secBtn, pendingSecHide
+local closeInternal
+
+local function inCombat()
+  return InCombatLockdown and InCombatLockdown() and true or false
+end
 
 local function applyScale()
-  if not frame then return end
   local base = UI.baseScale and UI.baseScale() or 1
   local user = UI.userScale and UI.userScale() or 1
-  frame:SetScale(base * user)
+  local s = base * user
+  if frame then frame:SetScale(s) end
+  if secBtn and not inCombat() then secBtn:SetScale(s) end
 end
 UI.scaleConfirm = applyScale
+
+-- Standalone secure Reload button parented and anchored to UIParent (never a child of `frame` or anchored to it),
+-- so hiding or re-laying out `frame` in combat is never blocked. Created out of combat at PLAYER_LOGIN (or lazily).
+local function ensureSecureReload()
+  if secBtn then return secBtn end
+  if inCombat() or not (CreateFrame and UIParent) then return nil end
+  local b = CreateFrame("Button", ADDON .. "ConfirmReload", UIParent, "SecureActionButtonTemplate")
+  b:SetFrameStrata("FULLSCREEN_DIALOG")
+  b:SetToplevel(true)
+  b:SetClampedToScreen(true)
+  b.bg = K.tex(b, "BACKGROUND")
+  b.bg:SetAllPoints(b)
+  b.edges = K.frameEdges(b, "BORDER")
+  b.hl = K.tex(b, "HIGHLIGHT")
+  b.hl:SetAllPoints(b)
+  K.color(b.hl, "white", .06)
+  b.label = K.fs(b, 13, false, "gold")
+  b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+  b:RegisterForClicks("AnyUp", "AnyDown")
+  b:SetAttribute("type", "macro")
+  b:SetAttribute("macrotext", "/reload")
+  -- PostClick runs insecurely after SecureActionButton_OnClick; match its key-down/key-up check
+  -- so mouse-down does not hide the button before mouse-up fires when ActionButtonUseKeyDown is off.
+  local onPost = function(self, _, down)
+    local useDown = self:GetAttribute("useOnKeyDown")
+    if useDown == nil then
+      useDown = GetCVarBool and GetCVarBool("ActionButtonUseKeyDown") and true or false
+    else
+      useDown = useDown and true or false
+    end
+    if (down and true or false) ~= useDown then return end
+    if active and active.secureReload then
+      closeInternal(false, true)
+    end
+  end
+  if b.HookScript then b:HookScript("PostClick", onPost) else b:SetScript("PostClick", onPost) end
+  K.styleButton(b, "Reload", { variant = "pri", h = BTN_H, minW = BTN_MIN_W, size = 13 })
+  b:Hide()
+  secBtn = b
+  UI.confirmReload = b
+  return b
+end
+
+local function hideSecureReload()
+  if not (secBtn and secBtn:IsShown()) then
+    pendingSecHide = false
+    return
+  end
+  if inCombat() then
+    pendingSecHide = true
+    return
+  end
+  secBtn:Hide()
+  pendingSecHide = false
+end
 
 local function build()
   if frame then return frame end
   frame = CreateFrame("Frame", ADDON .. "Confirm", UIParent)
   frame:SetFrameStrata("FULLSCREEN_DIALOG")
-  frame:SetToplevel(true)
   frame:EnableMouse(true)
   frame:SetClampedToScreen(true)
   frame:SetWidth(W)
@@ -36,10 +97,11 @@ local function build()
   return frame
 end
 
-local function closeInternal(runCancel, releaseEsc)
+closeInternal = function(runCancel, releaseEsc)
   local prev = active
   active = nil
   if frame and frame:IsShown() then frame:Hide() end
+  hideSecureReload()
   if releaseEsc and UI.releaseDialog then UI.releaseDialog("confirm") end
   if runCancel and prev and prev.onCancel then prev.onCancel() end
 end
@@ -61,8 +123,16 @@ end
 function UI.showConfirm(o)
   if type(o) ~= "table" then return false end
   if not (CreateFrame and UIParent) then return false end
+  local useSecure = o.secureReload and true or false
+  if useSecure and inCombat() then return false end
   -- Cancel any previously open confirm dialog before replacing it.
   if active then closeInternal(true, false) end
+
+  local sb
+  if useSecure then
+    sb = ensureSecureReload()
+    if not sb then return false end
+  end
 
   local f = build()
   applyScale()
@@ -74,6 +144,7 @@ function UI.showConfirm(o)
     button2 = o.button2,
     onAccept = o.onAccept,
     onCancel = o.onCancel,
+    secureReload = useSecure,
   }
   active = spec
 
@@ -130,6 +201,39 @@ function UI.showConfirm(o)
   end
   f:Show()
   if f.Raise then f:Raise() end
+
+  if useSecure then
+    b1:Hide()
+    K.styleButton(sb, spec.button1, { variant = "pri", h = BTN_H, minW = BTN_MIN_W, size = 13, w = w1 })
+    sb:SetScale(f:GetScale())
+    sb:SetFrameLevel(f:GetFrameLevel() + 10)
+    sb:ClearAllPoints()
+    sb:SetPoint("TOPLEFT", UIParent, "TOP", -W / 2 + bx, Y_OFFSET - btnY)
+    sb:SetSize(w1, BTN_H)
+    pendingSecHide = false
+    sb:Show()
+    if sb.Raise then sb:Raise() end
+  else
+    hideSecureReload()
+  end
+
   if UI.onConfirmShown then UI.onConfirmShown(spec.id, f) end
   return true
+end
+
+if ns.on then
+  ns.on("PLAYER_LOGIN", ensureSecureReload)
+  ns.on("PLAYER_REGEN_DISABLED", function()
+    if active and active.secureReload and not inCombat() then
+      closeInternal(true, true)
+    end
+  end)
+  ns.on("PLAYER_REGEN_ENABLED", function()
+    ensureSecureReload()
+    if pendingSecHide or (secBtn and secBtn:IsShown() and not (frame and frame:IsShown() and active and active.secureReload)) then
+      hideSecureReload()
+    elseif secBtn and secBtn:IsShown() then
+      applyScale()
+    end
+  end)
 end

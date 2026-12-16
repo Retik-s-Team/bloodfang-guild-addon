@@ -32,6 +32,18 @@ local function nextId() seq = seq + 1 return seq end
 W.all = {} -- every object, in creation order
 
 local function err(msg) error(msg, 3) end
+local function inCombat() return InCombatLockdown and InCombatLockdown() == true end
+local function hasShownProtectedChild(f)
+  for _, c in ipairs(f._children or {}) do
+    if c._shown and (c._protected or hasShownProtectedChild(c)) then return true end
+  end
+  return false
+end
+local function guardProtected(self, op)
+  if self._protected and inCombat() then
+    error(op .. ": protected frame blocked in combat", 3)
+  end
+end
 
 -- ---------------------------------------------------------------- classes
 local function class(parent)
@@ -131,6 +143,7 @@ local function resolveRel(self, rel)
   return rel
 end
 function Region:SetPoint(point, a, b, c, d)
+  guardProtected(self, "SetPoint")
   if not POINTS[point] then err("SetPoint: bad point " .. tostring(point)) end
   local rel, rp, x, y
   if type(a) == "number" then rel, rp, x, y = nil, point, a, b
@@ -148,8 +161,9 @@ function Region:SetPoint(point, a, b, c, d)
   end
   table.insert(self._points, { point, rel, rp, x or 0, y or 0 })
 end
-function Region:ClearAllPoints() self._points = {} end
+function Region:ClearAllPoints() guardProtected(self, "ClearAllPoints") self._points = {} end
 function Region:SetAllPoints(rel)
+  guardProtected(self, "SetAllPoints")
   rel = resolveRel(self, rel)
   self._points = { { "TOPLEFT", rel, "TOPLEFT", 0, 0 }, { "BOTTOMRIGHT", rel, "BOTTOMRIGHT", 0, 0 } }
 end
@@ -158,9 +172,9 @@ function Region:GetPoint(i)
   local p = self._points[i or 1]
   if p then return p[1], p[2], p[3], p[4], p[5] end
 end
-function Region:SetSize(w, h) self._w, self._h = w, h end
-function Region:SetWidth(w) self._w = w end
-function Region:SetHeight(h) self._h = h end
+function Region:SetSize(w, h) guardProtected(self, "SetSize") self._w, self._h = w, h end
+function Region:SetWidth(w) guardProtected(self, "SetWidth") self._w = w end
+function Region:SetHeight(h) guardProtected(self, "SetHeight") self._h = h end
 
 -- Effective scale and alpha.
 function W.scaleOf(o)
@@ -252,11 +266,16 @@ function Region:GetScale() return self._scale or 1 end
 
 -- Visibility
 function Region:Show()
+  guardProtected(self, "Show")
   if self._shown then return end
   self._shown = true
   if self._scripts.OnShow and self:IsVisible() then self._scripts.OnShow(self) end
 end
 function Region:Hide()
+  guardProtected(self, "Hide")
+  if self._shown and inCombat() and hasShownProtectedChild(self) then
+    error("Hide: frame has shown protected child in combat", 2)
+  end
   if not self._shown then return end
   local was = self:IsVisible()
   self._shown = false
@@ -274,6 +293,7 @@ function Region:SetAlpha(a) self._alpha = a end
 function Region:GetAlpha() return self._alpha end
 function Region:GetEffectiveAlpha() return W.alphaOf(self) end
 function Region:SetParent(p)
+  guardProtected(self, "SetParent")
   if type(p) == "string" then p = _G[p] end
   local old = self._parent
   if old then
@@ -487,6 +507,7 @@ function Frame:GetNumChildren() return #self._children end
 function Frame:GetRegions() return unpack(self._regions) end
 function Frame:GetNumRegions() return #self._regions end
 function Frame:SetScale(s)
+  guardProtected(self, "SetScale")
   if type(s) ~= "number" or s <= 0 then error("SetScale: positive number expected", 2) end
   self._scale = s
 end
@@ -530,9 +551,9 @@ end
 function Frame:StopMovingOrSizing() self._moving = false end
 function Frame:SetID(i) self._idn = i end
 function Frame:GetID() return self._idn or 0 end
-function Frame:SetAttribute(k, v) self._attr = self._attr or {} self._attr[k] = v end
+function Frame:SetAttribute(k, v) guardProtected(self, "SetAttribute") self._attr = self._attr or {} self._attr[k] = v end
 function Frame:GetAttribute(k) return self._attr and self._attr[k] end
-function Frame:IsProtected() return false end
+function Frame:IsProtected() return self._protected == true end
 function Frame:SetFixedFrameStrata() end
 function Frame:SetFixedFrameLevel() end
 function Frame:RegisterEvent(e)
@@ -608,12 +629,13 @@ function Button:LockHighlight() end
 function Button:UnlockHighlight() end
 function Button:SetButtonState() end
 function Button:SetMotionScriptsWhileDisabled() end
-function Button:Click(btn)
+function Button:Click(btn, down)
   if not self._enabled then return end
+  local d = down and true or false
   if getmetatable(self) == CheckButton then self._checked = not self._checked end
-  fire(self, "PreClick", btn or "LeftButton", false)
-  fire(self, "OnClick", btn or "LeftButton", false)
-  fire(self, "PostClick", btn or "LeftButton", false)
+  fire(self, "PreClick", btn or "LeftButton", d)
+  fire(self, "OnClick", btn or "LeftButton", d)
+  fire(self, "PostClick", btn or "LeftButton", d)
 end
 function CheckButton:SetChecked(v) self._checked = v and true or false end
 function CheckButton:GetChecked() return self._checked == true end
@@ -801,13 +823,17 @@ local TEMPLATES = { BackdropTemplate = true, UIPanelButtonTemplate = true, UIPan
 function CreateFrame(kind, name, parent, template)
   local cls = KINDS[kind]
   if not cls then error("CreateFrame: unknown frame type " .. tostring(kind), 2) end
+  local isProtected = false
   if template then
     for t in tostring(template):gmatch("[^,%s]+") do
       if not TEMPLATES[t] then error("CreateFrame: unknown template " .. t, 2) end
+      if t == "SecureActionButtonTemplate" then isProtected = true end
     end
   end
+  if isProtected and inCombat() then error("CreateFrame: cannot create protected frame in combat", 2) end
   local f = newFrame(cls, kind, name, parent)
   f._template = template
+  if isProtected then f._protected = true end
   if template and template:find("UIPanelButtonTemplate") then f._normalFont = "GameFontNormal" end
   if template and template:find("InputBoxTemplate") then f:SetFontObject("ChatFontNormal") end
   if template and template:find("OptionsSliderTemplate") and name then
@@ -920,7 +946,7 @@ function E2E_REGISTERED(e)
 end
 
 -- ---------------------------------------------------------------- test input helpers
-function E2E_CLICK(b, btn) b:Click(btn) end
+function E2E_CLICK(b, btn, down) b:Click(btn, down) end
 function E2E_ENTER(f) fire(f, "OnEnter", true) end
 function E2E_LEAVE(f) fire(f, "OnLeave", true) end
 function E2E_WHEEL(f, d) fire(f, "OnMouseWheel", d) end
