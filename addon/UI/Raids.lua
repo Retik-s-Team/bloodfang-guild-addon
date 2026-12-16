@@ -55,8 +55,8 @@ function page.right(c, x, y, st)
     local bx = x - w - (w > 0 and 8 or 0)
     local _, bw2 = c:button("rBack", bx, y, "Back to raids", { variant = "ghost", sm = true, right = true, mid = 26,
       onClick = function() st.view, st.tab, st.group = nil, "raids", nil UI.redraw() end })
-    -- Invite all: officers who can invite (UI.canInviteAll); hidden for everyone else. While it runs for this raid the
-    -- button shows the progress and stops the run.
+    -- Invite all: raid leaders and assistants, or solo/party-leader officers (UI.canInviteAll); hidden for everyone else.
+    -- While it runs for this raid the button shows the progress and stops the run.
     if UI.canInviteAll() then
       local g = st.group
       local run = UI.inviteState(g)
@@ -91,12 +91,14 @@ end
 local function num(f, ...)
   if type(f) ~= "function" then return 0 end
   local ok, n = pcall(f, ...)
-  return ok and tonumber(n) or 0
+  if not ok or ns.unusable(n) then return 0 end
+  return tonumber(n) or 0
 end
 local function yes(f, ...)
   if type(f) ~= "function" then return nil end
   local ok, v = pcall(f, ...)
-  return ok and v and true or false
+  if not ok or ns.unusable(v) then return nil end
+  return v and true or false
 end
 local function inRaid()
   if ns.group and ns.group.isInRaid then return ns.group.isInRaid() end
@@ -120,19 +122,7 @@ local function members()
   return p > 0 and p + 1 or 0
 end
 local function groupSize() return math.max(1, members()) end
-local function isLeader() return yes(UnitIsGroupLeader, "player") or false end
-local function isAssist() return yes(UnitIsGroupAssistant, "player") or false end
 local function inCombat() return yes(InCombatLockdown) or false end
-
--- Shown only to guild officers (the site's officer section, feed.isOfficer) who can invite: not in a group, the party or
--- raid leader, or a raid assistant. Everyone else doesn't see the button.
-function UI.canInviteAll()
-  if not api("feed", "isOfficer") then return false end
-  if not inGroup() then return true end
-  if isLeader() then return true end
-  if inRaid() and isAssist() then return true end
-  return false
-end
 
 local PARTY_MAX, RAID_MAX = 5, 40
 local INVITE_WAIT = 120 -- seconds a solo player's first invites have to be accepted before the rest are dropped
@@ -150,6 +140,40 @@ local function unitName(unit)
   if type(UnitName) ~= "function" then return nil end
   local ok, n = pcall(UnitName, unit)
   if ok and n and not ns.unusable(n) and n ~= "" and n ~= UNKNOWNOBJECT then return n end
+end
+-- Raid roster rank for the player (2 = leader, 1 = assistant, 0 = member) as a fallback when UnitIsGroupLeader or
+-- UnitIsGroupAssistant is unavailable, errors, or returns a secret value on the Forever client.
+local function myRaidRank()
+  if not inRaid() or type(GetRaidRosterInfo) ~= "function" then return nil end
+  local me = short(unitName("player"))
+  if not me then return nil end
+  for i = 1, RAID_MAX do
+    local ok, name, rank = pcall(GetRaidRosterInfo, i)
+    if ok and name ~= nil and short(name) == me then
+      if not ns.unusable(rank) and type(rank) == "number" then return rank end
+      return nil
+    end
+  end
+  return nil
+end
+local function isLeader()
+  local v = yes(UnitIsGroupLeader, "player")
+  if v ~= nil then return v end
+  return myRaidRank() == 2
+end
+local function isAssist()
+  local v = yes(UnitIsGroupAssistant, "player")
+  if v ~= nil then return v end
+  return myRaidRank() == 1
+end
+
+-- In a raid: visible to anyone who is the raid leader or a raid assistant (regardless of the site officer section).
+-- Outside a raid: visible only to guild officers (feed.isOfficer) who are solo or the party leader.
+function UI.canInviteAll()
+  if inRaid() then return isLeader() or isAssist() end
+  if not api("feed", "isOfficer") then return false end
+  if not inGroup() then return true end
+  return isLeader()
 end
 -- Short, lower-case names of everyone in the player's party or raid (the player included): player, party1..4 and
 -- raid1..40, plus the raid roster where the client has it.
