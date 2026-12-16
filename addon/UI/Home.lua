@@ -40,7 +40,7 @@ local function sessionInfo()
   if not s then return nil end
   local n, waiting = 0, 0
   for _, r in ipairs(s.rows or {}) do
-    if not r.gone then
+    if not r.gone and not api("loot", "rowBelowThreshold", r) then
       n = n + 1
       local st = api("loot", "status", r, s) or r.status
       if st == "pending" or st == "edited" then waiting = waiting + 1 end

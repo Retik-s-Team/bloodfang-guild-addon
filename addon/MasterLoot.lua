@@ -186,7 +186,7 @@ local function sessionWins(item)
       or (not r.decision and r.winner and r.method ~= "BANK" and r.method ~= "DE")
     -- Skip rows whose upload already preceded a newer wishlists section from the site.
     local alreadyInFeed = r.sentAt and wT > r.sentAt
-    if r.item == item and not r.gone and strikes and not alreadyInFeed then
+    if r.item == item and not r.gone and not (loot.rowBelowThreshold and loot.rowBelowThreshold(r)) and strikes and not alreadyInFeed then
       if r.winner then byGuid[r.winner] = (byGuid[r.winner] or 0) + 1 end
       local n = lower(short(r.wname))
       if n then byName[n] = (byName[n] or 0) + 1 end
@@ -253,7 +253,7 @@ end
 -- Everything the popup and the tracker show for a row.
 function ml.state(k)
   local r = loot.row(k)
-  if not r then return nil end
+  if not r or (loot.rowBelowThreshold and loot.rowBelowThreshold(r)) then return nil end
   local it = itemOf(k)
   local st = { k = k, item = r.item, name = r.name, quality = r.quality, icon = r.icon, row = r, data = ml.wishlists() ~= nil,
     council = ml.isCouncil(r.item), boe = ml.isBoe(r.item), group = ml.group(), passed = it.passed, decision = r.decision,
@@ -277,7 +277,7 @@ function ml.undecided(s)
   local out = {}
   s = s or loot.current()
   for _, r in ipairs((s and s.rows) or {}) do
-    if not r.gone and not r.decision and not r.winner then out[#out + 1] = r end
+    if not r.gone and not (loot.rowBelowThreshold and loot.rowBelowThreshold(r)) and not r.decision and not r.winner then out[#out + 1] = r end
   end
   return out
 end

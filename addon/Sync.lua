@@ -349,7 +349,7 @@ function feed.upcoming(n, at)
   while n and #out > n do table.remove(out) end
   return out
 end
--- The raid night a loot list belongs to (SPEC 3.6.3: [start - 1 h, end + 4 h]): raid, event id.
+-- The raid night a loot list belongs to (SPEC 3.6.3: [start - 1 h, end + 4 h]): raid, event id, occurrence.
 -- When multiple raids overlap, prefer one matching the current instance and the player's roster membership.
 -- opts (all optional) make the match strict, for "is this group a scheduled guild raid?":
 --   instance: only a raid whose instance is instanceName (the name must be given);
@@ -357,7 +357,7 @@ end
 function feed.raidAt(at, instanceName, playerGuid, opts)
   opts = opts or {}
   local inst = type(instanceName) == "string" and instanceName:gsub("\226\128\153", "'"):lower() or nil
-  local bestRaid, bestEv, bestScore, bestDist
+  local bestRaid, bestEv, bestOcc, bestScore, bestDist
   for _, r in ipairs(feed.raids()) do
     for _, e in ipairs(r.next or {}) do
       if not e.cancelled and at >= (e.start or 0) - 3600 and at <= (e["end"] or 0) + 4 * 3600 then
@@ -374,13 +374,13 @@ function feed.raidAt(at, instanceName, playerGuid, opts)
         if (not opts.instance or sameInstance) and (not opts.member or member) then
           local dist = math.abs(at - (e.start or 0))
           if not bestRaid or score > bestScore or (score == bestScore and dist < bestDist) then
-            bestRaid, bestEv, bestScore, bestDist = r, e.event, score, dist
+            bestRaid, bestEv, bestOcc, bestScore, bestDist = r, e.event, e, score, dist
           end
         end
       end
     end
   end
-  return bestRaid, bestEv
+  return bestRaid, bestEv, bestOcc
 end
 
 ns.on("PLAYER_LOGIN", function() feed.load() end)
