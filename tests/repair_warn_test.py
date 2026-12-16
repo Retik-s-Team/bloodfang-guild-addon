@@ -1,8 +1,7 @@
 """Guild-raid repair warning requirement tests. Both runtimes (LuaJIT and Lua 5.1).
 
-R1  Trigger & dismissible warning: joining a guild raid with damaged equipped gear shows a StaticPopup (one OK button,
-    whileDead, hideOnEscape) and prints one chat line with the expected wording; if StaticPopup is unavailable, no error
-    and the chat line still prints.
+R1  Trigger & dismissible warning: joining a guild raid with damaged equipped gear shows the addon's own dialog
+    (one OK button, dismissible with OK or Esc) with no chat line; if the UI is unavailable, no error.
 R2  Needs-repair rule: single named threshold (1.0 = below 100%, current < max) over equipment slots 1..19; damaged
     items (e.g. 99/100) and broken items (0/100) warn; full durability (current == max) does not; items with no
     durability (nil) are skipped; missing API or secret values never error.
@@ -53,9 +52,16 @@ def guild_feed(signed_up=True, on_roster=False, start=None, end=None, cancelled=
     ]), fetched=now)
 
 
+def attach_confirm_tracker(lua, ns):
+    lua.execute("E2E_POPUPS = {} E2E_POPUP = nil")
+    lua.eval("function(ns) if ns.ui then ns.ui.onConfirmShown = function(id) E2E_POPUP = id E2E_POPUPS[#E2E_POPUPS + 1] = id end end end")(ns)
+
+
 def new_rt(label, db=None, t0=T9, **feed_kw):
     """A runtime whose site feed has a raid night on now that the player is signed up for (feed_kw changes that)."""
-    return harness.new(label, t0=t0, feed_lua=guild_feed(**feed_kw), db=db)
+    lua, ns = harness.new(label, t0=t0, feed_lua=guild_feed(**feed_kw), db=db)
+    attach_confirm_tracker(lua, ns)
+    return lua, ns
 
 
 def login(lua):
@@ -67,7 +73,7 @@ def login(lua):
 def setup_env(lua, gear=None, raid=None, guild_map=None, guild_roster=None, in_guild=True, in_party=False):
     """Configure durability, raid, guild info, and guild roster stubs on a loaded runtime."""
     lua.execute("E2E_POPUPS = {}")
-    lua.execute("StaticPopup_Show = function(which, ...) E2E_POPUP = which E2E_POPUPS[#E2E_POPUPS + 1] = which return {} end")
+    lua.execute("StaticPopup_Show = function() error('StaticPopup_Show must not be called') end")
     lua.execute("E2E_IN_GUILD = %s" % ("true" if in_guild else "false"))
 
     # Durability table: slot -> { cur, max }
@@ -196,8 +202,8 @@ GUILD_MAP_4_HALF = {
 
 
 def t_r1_trigger_and_popup(label):
-    """R1: warns once on joining a guild raid with low gear; a StaticPopup with the exact text and no chat line; safe when
-    StaticPopup is missing."""
+    """R1: warns once on joining a guild raid with low gear; addon-owned dialog with the exact text and no chat line; safe when
+    UI is missing."""
     lua, ns = new_rt(label)
     setup_env(lua, gear={1: (100, 100), 5: (99, 100), 4: None})
     login(lua)
@@ -210,26 +216,32 @@ def t_r1_trigger_and_popup(label):
     ps = popups(lua)
     check(len(ps) == 1, label, "one popup shown on join", ps)
     which = ps[0]
-    dlg = lua.globals().StaticPopupDialogs[which]
-    check(dlg is not None, label, "popup registered in StaticPopupDialogs", which)
-    check(dlg.text == EXPECTED_TEXT, label, "popup text", dlg.text)
-    check(dlg.button1 is not None and dlg.button2 is None, label, "single OK button", dlg.button1, dlg.button2)
-    check(dlg.whileDead is True and dlg.hideOnEscape is True, label, "whileDead and hideOnEscape")
-    check(dlg.timeout == 0, label, "timeout 0", dlg.timeout)
-    check(dlg.button1 == "OK" or dlg.button1 == lua.globals().OKAY, label, "OK button", dlg.button1)
-    check(warn_lines(lua) == [], label, "no chat line at all (the popup only)", warn_lines(lua))
+    check(ns.ui.confirmShown(which), label, "own confirm dialog shown", which)
+    check(lua.globals().StaticPopupDialogs[which] is None, label, "nothing registered in StaticPopupDialogs", which)
+    w = ns.ui.confirm.c.w
+    check(w["body"].GetText(w["body"]) == EXPECTED_TEXT, label, "dialog text", w["body"].GetText(w["body"]))
+    b1 = w["btn1"]
+    b2 = w["btn2"]
+    check(b1 is not None and b1.IsShown(b1), label, "OK button shown")
+    check(b2 is None or not b2.IsShown(b2), label, "single OK button only")
+    b1_text = b1.label.GetText(b1.label)
+    check(b1_text == "OK" or b1_text == lua.globals().OKAY, label, "OK button", b1_text)
+    check(warn_lines(lua) == [], label, "no chat line at all (the dialog only)", warn_lines(lua))
     check(not any(OLD_CHAT_TEXT in m for m in chat_lines(lua)), label, "the old chat wording is gone", chat_lines(lua))
+    # Esc closes the repair warning even though the addon window was never built, and does not open the window.
+    lua.globals().CloseSpecialWindows()
+    check(not ns.ui.confirmShown(), label, "Esc closes repair warning")
+    check(ns.ui.win is None, label, "Esc did not build or open the addon window")
 
-    # StaticPopup unavailable: no error, chat line still prints
+    # UI unavailable: no error, no chat line
     lua2, ns2 = new_rt(label)
     setup_env(lua2, gear={5: (50, 100)})
     login(lua2)
     clear_output(lua2)
-    lua2.execute("StaticPopupDialogs = nil StaticPopup_Show = nil")
+    ns2.ui = None
     setup_env(lua2, gear={5: (50, 100)}, raid=RAID_GUILD_4, guild_map=GUILD_MAP_4_HALF)
-    lua2.execute("StaticPopupDialogs = nil StaticPopup_Show = nil")
     lua2.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
-    check(warn_lines(lua2) == [], label, "no chat line without StaticPopup either", chat_lines(lua2))
+    check(warn_lines(lua2) == [], label, "no chat line when ns.ui is missing", chat_lines(lua2))
 
 
 def t_r2_durability_rule(label):
@@ -446,7 +458,11 @@ def t_r5_setting_and_ui(label):
 
 def joined_popups(label, guild_map=GUILD_MAP_4_HALF, feed=True, **feed_kw):
     """Popups shown on joining a (mostly guild) raid group with damaged gear, for a given site feed."""
-    lua, ns = new_rt(label, **feed_kw) if feed else harness.new(label)
+    if feed:
+        lua, ns = new_rt(label, **feed_kw)
+    else:
+        lua, ns = harness.new(label)
+        attach_confirm_tracker(lua, ns)
     setup_env(lua, gear={5: (50, 100)})
     login(lua)
     clear_output(lua)
@@ -483,9 +499,10 @@ def t_r7_popup_only_exact_text(label):
     lua.globals().E2E_FIRE("GROUP_ROSTER_UPDATE")
     ps = popups(lua)
     check(len(ps) == 1, label, "one popup", ps)
-    dlg = lua.globals().StaticPopupDialogs[ps[0]]
-    check(dlg.text == "Your gear is not fully repaired", label, "exact popup text", dlg.text)
-    check(dlg.button1 is not None and dlg.button2 is None, label, "one OK button")
+    check(ns.ui.confirmShown(ps[0]), label, "own dialog shown", ps[0])
+    w = ns.ui.confirm.c.w
+    check(w["body"].GetText(w["body"]) == "Your gear is not fully repaired", label, "exact dialog text", w["body"].GetText(w["body"]))
+    check(w["btn1"] is not None and w["btn1"].IsShown(w["btn1"]) and (w["btn2"] is None or not w["btn2"].IsShown(w["btn2"])), label, "one OK button")
     check(chat_lines(lua) == [] or all("repaired" not in m for m in chat_lines(lua)), label, "no chat message", chat_lines(lua))
 
 
@@ -627,6 +644,7 @@ def t_r9_join_before_feed_and_edge_cases(label):
         }),
     ]), fetched=T9)
     lua4, ns4 = harness.new(label, t0=T9, feed_lua=ov_feed)
+    attach_confirm_tracker(lua4, ns4)
     setup_env(lua4, gear={5: (100, 100)})
     login(lua4)
     clear_output(lua4)

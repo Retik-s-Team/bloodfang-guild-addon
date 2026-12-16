@@ -242,18 +242,29 @@ def g5_delete(label):
     check(btn.label.GetText(btn.label) == "Delete", label, "G5 Delete button on each saved list", btn.label.GetText(btn.label))
     lua.execute("E2E_POPUP = nil")
     btn.Click(btn)
-    check(lua.globals().E2E_POPUP == ns.ui.LOOT_DELETE_POPUP, label, "G5 asks first", lua.globals().E2E_POPUP)
+    check(ns.ui.confirmShown(ns.ui.LOOT_DELETE_POPUP), label, "G5 asks first", ns.ui.confirmId())
+    check(lua.globals().E2E_POPUP is None and lua.globals().StaticPopupDialogs[ns.ui.LOOT_DELETE_POPUP] is None, label, "G5 does not use StaticPopup")
     check(tuple(lua.eval("function() return GuildaddonDB.loot.sessions['old1'] ~= nil, GuildaddonDB.outbox['loot:old1'] ~= nil end")()) == (True, True), label, "G5 still there before the confirm")
-    dlg = lua.globals().StaticPopupDialogs[ns.ui.LOOT_DELETE_POPUP]
-    check(dlg.button1 == "Delete" and dlg.button2 is not None, label, "G5 confirm popup buttons")
+    cw = ns.ui.confirm.c.w
+    body_txt = cw["body"].GetText(cw["body"])
+    check(body_txt.startswith("Delete the loot list for Test, ") and body_txt.endswith("? It is removed from this computer and from the upload queue. Loot the site already has stays there."), label, "G5 confirm text", body_txt)
+    check(cw["btn1"].label.GetText(cw["btn1"].label) == "Delete" and cw["btn2"].IsShown(cw["btn2"]), label, "G5 confirm dialog buttons")
     # Cancel keeps it.
-    lua.eval("function(d) d.OnCancel() end")(dlg)
-    lua.eval("function(d) d.OnAccept() end")(dlg)  # nothing pending after a cancel: it deletes nothing
+    cw["btn2"].Click(cw["btn2"])
+    check(not ns.ui.confirmShown(), label, "G5 cancel closes dialog")
     check(lua.eval("function() return GuildaddonDB.loot.sessions['old1'] == nil end")() is False, label, "G5 cancel keeps the list")
+    # Esc also cancels (keeps the list and leaves the addon window open).
+    btn = ns.ui.canvas.body.w["hS2X"]
+    btn.Click(btn)
+    check(ns.ui.confirmShown(ns.ui.LOOT_DELETE_POPUP), label, "G5 reopens for Esc")
+    lua.globals().CloseSpecialWindows()
+    check(not ns.ui.confirmShown() and ns.ui.win.IsShown(ns.ui.win), label, "G5 Esc closes dialog only")
+    check(lua.eval("function() return GuildaddonDB.loot.sessions['old1'] == nil end")() is False, label, "G5 Esc keeps the list")
     # Confirm removes the list and its upload, and leaves the other list and its upload alone.
     btn = ns.ui.canvas.body.w["hS2X"]
     btn.Click(btn)
-    lua.eval("function(d) d.OnAccept() end")(lua.globals().StaticPopupDialogs[ns.ui.LOOT_DELETE_POPUP])
+    ns.ui.confirm.c.w["btn1"].Click(ns.ui.confirm.c.w["btn1"])
+    check(not ns.ui.confirmShown(), label, "G5 confirm closes dialog")
     left = list(lua.eval("function() return GuildaddonDB.loot.sessions['old1'] == nil, GuildaddonDB.outbox['loot:old1'] == nil, GuildaddonDB.loot.sessions[%r] ~= nil, GuildaddonDB.outbox['loot:' .. %r] ~= nil end" % (sid, sid))())
     check(left == [True, True, True, True], label, "G5 deleted the list and its outbox entry only", left)
     errs = list(ns.ui.errors.values())

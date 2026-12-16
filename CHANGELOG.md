@@ -6,6 +6,8 @@ so a PR that changes the addon adds a new dated section at the top. CI fails it 
 
 ## 0.3.7 (Dec 15, 2026)
 
+- Fix: Reload on the Sync now dialog works on clients where reloading the UI is protected (not verified in game).
+- Fix: the repair warning, Sync now and loot list delete confirmation use the addon's own dialog instead of the game's popups (not verified in game).
 - Loot is now recorded only by the master looter, and only in a scheduled guild raid: the loot method is Master loot, you are the looter, you are in the raid instance, and the site has a raid night for that instance on now (from 1 hour before it starts to 4 hours after it ends) that the addon has synced. In any other group (a pug, a raid with another looter, an instance nothing is scheduled for) nothing is recorded or queued for upload, and Home and Loot say why. "X receives loot" chat lines no longer add rows or start a list; they only complete a row the master looter's loot window already made (not verified in game).
 - Fix: greens (and anything below the group's loot threshold) no longer reach the list through chat lines, and a threshold the client can't give as a usable number falls back to Rare. The threshold is read from `C_PartyInfo.GetLootThreshold`, then `GetLootThreshold`.
 - Fix: items below the group's current master loot threshold are now refused on manual "Add an item" too (reading quality from shift-clicked link colours and `GetItemInfo` without assuming Epic for uncached IDs), and any rows already recorded below the current threshold are hidden from Loot, Home, History, review counts, the master-loot popup and uploads so they never block sending (not verified in game).
