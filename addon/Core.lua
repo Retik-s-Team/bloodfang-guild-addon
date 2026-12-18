@@ -293,6 +293,14 @@ function ns.usableStr(v)
   if type(v) ~= "string" or ns.unusable(v) or v == "" then return nil end
   return v
 end
+-- Normalized character-name key for matching across WoW APIs: strips "-Realm" and any WoW Forever space-separated
+-- surname, returning the lowercased given name (or nil if unusable/empty).
+function ns.nameKey(name)
+  local s = ns.usableStr(name)
+  if not s then return nil end
+  local first = s:match("^%s*([^%-%s]+)")
+  return first and first:lower() or nil
+end
 
 -- Client API shims (WoW Forever / Midnight C_* namespaces with Classic Era global fallbacks).
 local function pass(ok, ...) if ok then return ... end end
@@ -412,7 +420,8 @@ function group.masterLooter()
       if ug and pg then
         isMe = (ug == pg)
       elseif n and pn then
-        isMe = (gShort(n):lower() == gShort(pn):lower())
+        local nk, pk = ns.nameKey(n), ns.nameKey(pn)
+        isMe = (nk ~= nil and nk == pk)
       else
         isMe = false
       end
@@ -441,7 +450,7 @@ function group.members()
     local limit = n > 0 and n or 40
     local pg = gUnitGuid("player")
     local pn = gShort(gUnitName("player"))
-    local pnLow = pn and pn:lower() or nil
+    local pnKey = ns.nameKey(pn)
     local hasMe = false
     for i = 1, limit do
       local unit = "raid" .. i
@@ -455,7 +464,7 @@ function group.members()
         if not class then class = gUnitClass(unit) or (isMeUnit and gUnitClass("player") or nil) end
         local sn = gShort(name)
         local ug = gUnitGuid(unit) or (isMeUnit and pg or nil)
-        if isMeUnit or (ug and pg and ug == pg) or (sn and pnLow and sn:lower() == pnLow) then hasMe = true end
+        if isMeUnit or (ug and pg and ug == pg) or (sn and pnKey and ns.nameKey(sn) == pnKey) then hasMe = true end
         local mlFlag = (not ns.unusable(isML)) and isML == true
         out[#out + 1] = { name = sn, guid = ug, class = class, unit = unit,
           isML = mlFlag or (method == "master" and mlRaidIdx == i) }

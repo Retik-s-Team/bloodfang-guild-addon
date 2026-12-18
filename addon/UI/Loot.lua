@@ -267,24 +267,42 @@ local function findRow(k)
   for _, x in ipairs(rows(session())) do if x.k == k then return x end end
 end
 
+local function nkey(name)
+  if ns.nameKey then return ns.nameKey(name) end
+  if type(name) ~= "string" then return nil end
+  local first = name:match("^%s*([^%-%s]+)")
+  return first and first:lower() or nil
+end
+
 function UI.editLoot(k, decision)
   local st = UI.state("loot")
   local r = findRow(k)
   if not r then return end
   local name, class = winnerOf(r)
+  local savedDecision = r.decision or FROM_METHOD[r.method or ""]
+  local hasSaved = (savedDecision ~= nil) or (r.winner ~= nil) or (r.wname ~= nil)
+  local dec = decision or savedDecision
   st.override = nil
-  st.edit = { k = k, winner = r.winner, wname = name, wclass = class, decision = decision or r.decision or FROM_METHOD[r.method or ""], note = r.note or "" }
-  if not r.decision and (decision == "bank" or decision == "disenchant") then
-    st.edit.wname = api("ml", decision == "bank" and "banker" or "enchanter")
-    st.edit.winner, st.edit.wclass = api("loot", "member", st.edit.wname)
+  st.edit = { k = k, winner = r.winner, wname = name, wclass = class, decision = dec, note = r.note or "" }
+  if dec == "bank" or dec == "disenchant" then
+    local who = (r.decision == dec and r.wname) or api("ml", dec == "bank" and "banker" or "enchanter")
+    st.edit.wname = who
+    if who then
+      local g, cl = api("loot", "member", who)
+      st.edit.winner, st.edit.wclass = (r.decision == dec and r.winner) or g, cl
+    else
+      st.edit.winner, st.edit.wclass = nil, nil
+    end
   end
-  -- Nothing decided yet: the best roll heard is the suggestion.
-  local top = not name and (api("loot", "rollsFor", k) or {})[1]
-  if top and top.name and top.kind ~= "Pass" then
-    local g, cl = api("loot", "member", top.name)
-    st.edit.wname, st.edit.winner, st.edit.wclass = top.name, top.guid or g, cl
-    if not decision then
-      if top.kind == "MS" then st.edit.decision = "ms-roll" elseif top.kind == "OS" then st.edit.decision = "os-roll" end
+  -- Nothing decided yet: the best roll heard is the suggestion (never overwrite an existing saved decision/destination).
+  if not hasSaved and (not decision or decision == "ms-roll" or decision == "os-roll") then
+    local top = (api("loot", "rollsFor", k) or {})[1]
+    if top and top.name and top.kind ~= "Pass" then
+      local g, cl = api("loot", "member", top.name)
+      st.edit.wname, st.edit.winner, st.edit.wclass = top.name, top.guid or g, cl
+      if not decision then
+        if top.kind == "MS" then st.edit.decision = "ms-roll" elseif top.kind == "OS" then st.edit.decision = "os-roll" end
+      end
     end
   end
   st.tab = "raid"
@@ -304,7 +322,8 @@ end
 local function candidates(r, decision)
   local out, seen = {}, {}
   local function add(name, class, guid)
-    if name and not seen[name] then seen[name] = true out[#out + 1] = { name = name, class = class, guid = guid } end
+    local key = name and (nkey(name) or name)
+    if name and not seen[key] then seen[key] = true out[#out + 1] = { name = name, class = class, guid = guid } end
   end
   if decision == "rank-roll" and r and r.item then
     local line = api("ml", "line", r.item)
@@ -331,7 +350,7 @@ end
 
 -- The decision panel and the override dialog sit in their own frame right of the window, where the mockup puts them
 -- (16 px from its right edge, level with its top). UI.lootPanel; its canvas is UI.lootPanel.c.
-local PW = 420
+local PW = 460
 local function panelFrame()
   local f = UI.lootPanel
   if not f then
@@ -419,7 +438,7 @@ local function drawEdit(o, st)
       y = y + 20
       for i, x in ipairs(rolls) do
         if i > 4 then break end
-        local sel = e.wname == x.name
+        local sel = e.wname ~= nil and (e.wname == x.name or (nkey(e.wname) ~= nil and nkey(e.wname) == nkey(x.name)))
         local ry = y + (i - 1) * 26
         if sel or i == 1 then o:box("edR" .. i .. "Sel", ix, ry, iw, 25, sel and "bg3" or nil, sel and "edge2" or "line", { sub = -5 }) end
         local _, cl = api("loot", "member", x.name)
@@ -470,9 +489,23 @@ local function drawEdit(o, st)
     o:text("edO" .. i .. "L", opt[2], ix + 24, ry, { size = 12.5, color = on and "gold" or (off and "ink3" or "ink"), mid = 25 })
     o:text("edO" .. i .. "D", why, ix + 112, ry, { size = 11.5, color = "ink3", mid = 25, w = iw - 118 })
     o:hit("edO" .. i .. "H", ix, ry, iw, 25, (not off) and function()
+      local prev = e.decision
       e.decision = id
       if id == "bank" then e.wname = mst and mst.banker elseif id == "disenchant" then e.wname = mst and mst.enchanter end
-      if id == "bank" or id == "disenchant" then local g, cl = api("loot", "member", e.wname) e.winner, e.wclass = g, cl end
+      if id == "bank" or id == "disenchant" then
+        local g, cl = api("loot", "member", e.wname) e.winner, e.wclass = g, cl
+      elseif (id == "ms-roll" or id == "os-roll") and (not e.wname or prev == "bank" or prev == "disenchant") then
+        local want = id == "ms-roll" and "MS" or "OS"
+        local rlist = (r and (api("loot", "rollsFor", r.k) or r.rolls)) or {}
+        local pick
+        for _, x in ipairs(rlist) do if x.kind == want then pick = x break end end
+        if pick and pick.name then
+          local g, cl = api("loot", "member", pick.name)
+          e.wname, e.winner, e.wclass = pick.name, pick.guid or g, cl
+        elseif prev == "bank" or prev == "disenchant" then
+          e.wname, e.winner, e.wclass = nil, nil, nil
+        end
+      end
       e.err = nil
       UI.redraw()
     end or nil)
@@ -543,11 +576,62 @@ local function drawEdit(o, st)
     y = y + math.ceil(fs:GetHeight()) + 6
   end
   local fy = y + 4
-  local bx = ix
   local slot = r and slotOf(r.k)
   local giveTo = e.wname
-  if r and slot and giveTo and api("ml", "inRaid", giveTo) then
-    local _, gw = o:button("edGive", bx, fy, "Give to " .. giveTo, { variant = "pri", disabled = not reasonOk, onClick = function()
+  local showGive = (r and slot and giveTo and api("ml", "inRaid", giveTo)) and true or false
+  local showOver = (r and (r.decision or r.winner)) and true or false
+
+  -- Measure fixed-width footer buttons first so the primary "Give to <Name>" button can be capped & ellipsized
+  -- without ever colliding with Save only, Override… or Remove.
+  local rw = 0
+  if r then
+    local _, w_ = o:button("edRemove", ix + iw, fy, "Remove", { variant = "danger", right = true, onClick = function()
+      api("loot", "remove", r.k) st.edit = nil UI.redraw()
+    end })
+    rw = w_
+  end
+
+  local saveLabel = r and "Save only" or "Add row"
+  local probe = o:get("_edBtnProbe", function(f) return K.fs(f, 12.5) end)
+  probe:Hide()
+  K.styleText(probe, 12.5, false, "white")
+  probe:SetWidth(0)
+  local function btnWidth(lbl)
+    probe:SetText(lbl)
+    return math.ceil(probe:GetStringWidth()) + 26
+  end
+  local function utf8Cut(s, n)
+    if n >= #s then return s end
+    while n > 0 do
+      local b = s:byte(n + 1)
+      if not b or b < 128 or b >= 192 then break end
+      n = n - 1
+    end
+    return s:sub(1, n)
+  end
+  local function fitLabel(lbl, maxW)
+    if btnWidth(lbl) <= maxW then return lbl end
+    local ell = "…"
+    local lo, hi, best = 1, #lbl, ell
+    while lo <= hi do
+      local mid = math.floor((lo + hi) / 2)
+      local cand = utf8Cut(lbl, mid):gsub("%s+$", "") .. ell
+      if btnWidth(cand) <= maxW then best = cand lo = mid + 1 else hi = mid - 1 end
+    end
+    return best
+  end
+
+  local gap = 8
+  local swEst = btnWidth(saveLabel)
+  local owEst = showOver and btnWidth("Override…") or 0
+  local rightReserved = rw > 0 and (rw + gap) or 0
+  local leftFixed = swEst + (showOver and (gap + owEst) or 0)
+  local bx = ix
+
+  if showGive then
+    local maxGiveW = math.max(72, iw - rightReserved - leftFixed - gap)
+    local giveLabel = fitLabel("Give to " .. giveTo, maxGiveW)
+    local _, gw = o:button("edGive", bx, fy, giveLabel, { variant = "pri", disabled = not reasonOk, onClick = function()
       local ok, err = true, nil
       if e.decision then ok, err = api("ml", "record", r.k, decided()) end
       if not ok then e.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") UI.redraw() return end
@@ -555,9 +639,9 @@ local function drawEdit(o, st)
       st.edit = nil
       UI.redraw()
     end })
-    bx = bx + gw + 8
+    bx = bx + gw + gap
   end
-  local _, sw = o:button("edSave", bx, fy, r and "Save only" or "Add row", { variant = (r and slot and giveTo) and "ghost" or "pri", disabled = not reasonOk, onClick = function()
+  local _, sw = o:button("edSave", bx, fy, saveLabel, { variant = showGive and "ghost" or "pri", disabled = not reasonOk, onClick = function()
     if r then
       local ok, err = true, nil
       if e.decision then
@@ -601,15 +685,10 @@ local function drawEdit(o, st)
     end
     UI.redraw()
   end })
-  bx = bx + sw + 8
-  if r and (r.decision or r.winner) then
+  bx = bx + sw + gap
+  if showOver then
     local k = r.k
     o:button("edOverride", bx, fy, "Override…", { variant = "ghost", onClick = function() UI.overrideLoot(k) end })
-  end
-  if r then
-    o:button("edRemove", ix + iw, fy, "Remove", { variant = "danger", right = true, onClick = function()
-      api("loot", "remove", r.k) st.edit = nil UI.redraw()
-    end })
   end
   local h = fy + 26 + 14 - y0
   panelBox(o, x0, y0, w, h)

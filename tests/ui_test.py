@@ -62,6 +62,11 @@ def rect(lua, o):
     return tuple(lua.globals().E2E_RECT(o))
 
 
+def rects_overlap(a, b):
+    return (a[0] < b[0] + b[2] - 0.5 and b[0] < a[0] + a[2] - 0.5
+            and a[1] < b[1] + b[3] - 0.5 and b[1] < a[1] + a[3] - 0.5)
+
+
 def shown(o):
     return o is not None and bool(o.IsVisible(o))
 
@@ -1323,15 +1328,15 @@ def t_ml_popup(label):
     pr, lr = rect(lua, pop), rect(lua, lf)
     check(abs(pr[0] - (lr[0] + lr[2] + 16)) < 1, label, "ml-e docked right of the loot window")
     check(text(popw(ns, "title")) == "Ragnaros · 3 items to decide", label, "ml-e title", text(popw(ns, "title")))
-    check(text(popw(ns, "mlChip").label) == "MASTER LOOTER ONLY", label, "ml-e master looter only")
+    check(popw(ns, "mlChip") is None or not shown(popw(ns, "mlChip")), label, "ml-e master looter chip removed")
     check(popw(ns, "eye") is None or not shown(popw(ns, "eye")), label, "ml-e explainer banner removed")
-    check(popw(ns, "src") is None or not shown(popw(ns, "src")), label, "ml-e wishlist source line removed without window")
-    # Optional raid lock window: shows ONLY "Lists frozen until <local time>" when window.until is present.
+    check(popw(ns, "src") is None or not shown(popw(ns, "src")), label, "ml-e frozen line removed without window")
+    # Even when a raid lock window is present, the frozen-status row is not shown in the popup.
     lua.eval("function(ns) local w = ns.feed.get('wishlists') w.window = { from = '2026-12-15T16:00:00Z', ['until'] = '2026-12-16T01:00:00Z' } ns.ui.drawPopup() end")(ns)
-    check(text(popw(ns, "src")).startswith("Lists frozen until ") and "Wishlists from the site" not in text(popw(ns, "src")),
-          label, "ml-e source with window", text(popw(ns, "src")))
+    check((popw(ns, "src") is None or not shown(popw(ns, "src"))) and (popw(ns, "srcIc") is None or not shown(popw(ns, "srcIc")))
+          and (popw(ns, "srcLine") is None or not shown(popw(ns, "srcLine"))),
+          label, "ml-e frozen line removed even with window")
     lua.eval("function(ns) local w = ns.feed.get('wishlists') w.window = nil ns.ui.drawPopup() end")(ns)
-    check(popw(ns, "src") is None or not shown(popw(ns, "src")), label, "ml-e source hidden again when window cleared")
     check(text(popw(ns, "itN")) == "[Dragon's Blood Cape]" and text(popw(ns, "itBind")) == "Binds when picked up", label, "ml-e item")
     check([text(popw(ns, "rk%dN" % i)) for i in (1, 2, 3)] == ["1", "2", "4"], label, "ml-e ranks with gaps")
     check(text(popw(ns, "rk1C")) == "3 tied" and text(popw(ns, "rk3C")) == "3 raiders", label, "ml-e counts")
@@ -1351,7 +1356,13 @@ def t_ml_popup(label):
     check(popw(ns, "bankSub") is None or not shown(popw(ns, "bankSub")), label, "ml-e bank help paragraph removed")
     check(text(popw(ns, "q1N")) == "[Sulfuras, Hand of Ragnaros]" and text(popw(ns, "q1Tag")) == "Council item", label, "ml-e council item queued")
     check(text(popw(ns, "q2Tag")) == "Not on any list · BoE" and shown(popw(ns, "q2Open")), label, "ml-e BoE item queued")
-    check((popw(ns, "foot") is None or not shown(popw(ns, "foot"))) and text(popw(ns, "tracker").label) == "Open loot tracker", label, "ml-e footer")
+    trk = popw(ns, "tracker")
+    check((popw(ns, "foot") is None or not shown(popw(ns, "foot"))) and text(trk.label) == "Open loot tracker", label, "ml-e tracker link")
+    br, der, trkr, qtr = rect(lua, b), rect(lua, de), rect(lua, trk), rect(lua, popw(ns, "queueTop"))
+    # Open loot tracker sits on the Bank / Disenchant row (above the queue divider) and never overlaps Bank or DE.
+    check(trkr[1] + trkr[3] <= qtr[1] + 1, label, "ml-e tracker above queue divider", trkr, qtr)
+    check(not rects_overlap(br, der) and not rects_overlap(br, trkr) and not rects_overlap(der, trkr), label, "ml-e bank/de/tracker no overlap", br, der, trkr)
+    check(abs((trkr[1] + trkr[3] / 2) - (der[1] + der[3] / 2)) <= 2, label, "ml-e tracker vertically centered with DE", trkr, der)
     check(popw(ns, "close") is not None and shown(popw(ns, "close")), label, "ml-e popup has a close X")
     # the council item: Open shows the council's choice of any raid member
     click(popw(ns, "q1Open"))
@@ -1459,12 +1470,14 @@ def t_ml_prompt(label):
     check([text(promptw(ns, k).label) for k in ("ms", "os", "pass")] == ["MS (/roll 100)", "OS (/roll 99)", "Pass"], label, "d2-raider buttons")
     check("Your roll is read from raid chat." in text(promptw(ns, "help")), label, "d2-raider help")
     click(promptw(ns, "ms"))
-    check(F._py(lua.globals().E2E_ROLLS) == [{"lo": 1, "hi": 100}] and not promptw(ns, "os").IsEnabled(promptw(ns, "os")), label, "d2-raider MS rolls 1-100 once")
+    check(F._py(lua.globals().E2E_ROLLS) == [{"lo": 1, "hi": 100}] and not shown(ns.ui.rollPrompt), label, "d2-raider MS rolls 1-100 and closes prompt")
     lua, ns = F.build(label, "ml-d2-raider-min")
-    check(text(promptw(ns, "mN")) == "[Arcanist Bindings]" and text(promptw(ns, "mS")) == " · MS / OS · you rolled MS 88" and text(promptw(ns, "mL")) == "0:12",
+    check(text(promptw(ns, "mN")) == "[Arcanist Bindings]" and text(promptw(ns, "mS")) == " · MS / OS" and text(promptw(ns, "mL")) == "0:12",
           label, "d2-raider-min", text(promptw(ns, "mS")))
     click(promptw(ns, "restore"))
-    check(shown(promptw(ns, "ms")) and text(promptw(ns, "answered")) == "You rolled MS 88.", label, "d2-raider-min restores")
+    check(shown(promptw(ns, "ms")) and promptw(ns, "ms").IsEnabled(promptw(ns, "ms")), label, "d2-raider-min restores")
+    click(promptw(ns, "pass"))
+    check(not shown(ns.ui.rollPrompt), label, "d2-raider-min Pass closes prompt immediately")
 
 
 def t_ml_tracker(label):
@@ -1599,6 +1612,53 @@ def t_ml_settings(label):
     click(body(ns, "bankerDD"))
     click(ev(lua, "function(ns) return ns.ui.K.menuItem('Nobody') end", ns))
     check(ns.db().settings.banker is None, label, "settings-loot banker cleared")
+    # 6b: large guild roster -> online before offline (alphabetical within each group), searchable, capped height & scrollable
+    lua.execute("""
+      local big = {}
+      for i = 1, 12 do big[#big + 1] = { string.format("Offchar%02d-Testrealm", i), "Member", "MAGE", false } end
+      for i = 1, 12 do big[#big + 1] = { string.format("Onchar%02d-Testrealm", i), "Member", "WARRIOR", true } end
+      big[#big + 1] = { "Alphaon-Testrealm", "Member", "PRIEST", true }
+      big[#big + 1] = { "Alphaoff-Testrealm", "Member", "ROGUE", false }
+      GetNumGuildMembers = function() return #big end
+      GetGuildRosterInfo = function(i) local x = big[i] return x[1], x[2], 1, 60, x[3], "Zone", "", "", x[4], 0, x[3] end
+    """)
+    ns.ui.redraw()
+    click(body(ns, "bankerDD"))
+    menu = ev(lua, "function(ns) return ns.ui.K.menu() end", ns)
+    names = [it.text for it in menu["items"].values() if it.text]
+    check(names[0] == "Nobody" and names[1] == "Alphaon" and names[13] == "Onchar12" and names[14] == "Alphaoff  (offline)",
+          label, "settings-loot picker online-first alphabetical", names[:16])
+    # Capped height (~240px list + 36px search + 5px bottom = 281px) and scrollable with scrollbar
+    mh = rect(lua, menu)[3]
+    check(mh <= 290 and menu.scrollRange > 0 and shown(menu.canvas.w.sbTrack) and shown(menu.canvas.w.sbThumb),
+          label, "settings-loot picker capped height and scrollbar", mh, menu.scrollRange)
+    # Mousewheel scrolls the list
+    ev(lua, "function(ns) E2E_WHEEL(ns.ui.K.menu().scroll, -1) end", ns)
+    check(menu.scrollPos > 0 and menu.scroll.GetVerticalScroll(menu.scroll) == menu.scrollPos,
+          label, "settings-loot picker mousewheel scrolls", menu.scrollPos)
+    # Search box filters live (case-insensitive, plain substring not Lua patterns)
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:SetText('') E2E_TYPE(eb, 'alpha') end", ns)
+    fnames = [it.text for it in menu["items"].values() if it.text]
+    check(fnames == ["Alphaon", "Alphaoff  (offline)"], label, "settings-loot picker live filter", fnames)
+    # Plain find: "." must not act as a wildcard pattern
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:SetText('') E2E_TYPE(eb, '.') end", ns)
+    fnames = [it.text for it in menu["items"].values() if it.text]
+    check(fnames == ["No matches"], label, "settings-loot picker plain substring filter", fnames)
+    # Nobody matches "nob"
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:SetText('') E2E_TYPE(eb, 'NOB') end", ns)
+    fnames = [it.text for it in menu["items"].values() if it.text]
+    check(fnames == ["Nobody"], label, "settings-loot picker Nobody matches filter", fnames)
+    # Escape clears non-empty search text first (stays open), second Escape closes menu
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:GetScript('OnEscapePressed')(eb) end", ns)
+    check(menu.IsShown(menu) and ev(lua, "function(ns) return ns.ui.K.menu().canvas.w.search:GetText() end", ns) == "",
+          label, "settings-loot picker Escape clears search")
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:GetScript('OnEscapePressed')(eb) end", ns)
+    check(not menu.IsShown(menu), label, "settings-loot picker Escape closes when empty")
+    # Pick after filtering saves properly
+    click(body(ns, "bankerDD"))
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:SetText('') E2E_TYPE(eb, 'alphaoff') end", ns)
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Alphaoff  (offline)') end", ns))
+    check(ns.db().settings.banker == "Alphaoff" and not menu.IsShown(menu), label, "settings-loot picker filtered pick saved")
     check(not errors(ns), label, "settings-loot errors", errors(ns))
 
 
@@ -4316,11 +4376,128 @@ def t_ml_fixes_pr51(label):
     check(not errors(ns_o), label, "overlap check no UI errors", errors(ns_o))
 
 
+def t_ml_bind_and_dismiss(label):
+    """UI checks for bindType 0/3/4 labels + Bank button state, and immediate prompt dismissal on Pass."""
+    # 1. Popup and Raider Roll prompt show accurate bind labels and Bank enabled for bindType 0 & 3, disabled for 4.
+    for bind_type, want_label, want_bank in (
+        (0, "Does not bind", True),
+        (3, "Binds when used", True),
+        (4, "Quest item", False),
+    ):
+        lua, ns = F._ml_rt(label, ml=True, data=False)
+        lua.execute("""
+        local gi = GetItemInfo
+        GetItemInfo = function(id)
+          local r = { gi(id) }
+          if tonumber(id) == %d and r[1] then r[14] = %d end
+          return unpack(r, 1, 14)
+        end
+        """ % (F.BINDINGS, bind_type))
+        F.ml_loot(lua, [F.BINDINGS])
+        ev(lua, "function(ns) ns.ui.showPopup() end", ns)
+        check(text(popw(ns, "itBind")) == want_label, label, "popup itBind for bindType %d" % bind_type, text(popw(ns, "itBind")))
+        bank_btn = popw(ns, "bank")
+        check(bool(bank_btn.IsEnabled(bank_btn)) is want_bank, label, "popup bank button for bindType %d" % bind_type)
+        # Also verify the Raider Roll prompt shows the same bind label in MS / OS mode.
+        k = ev(lua, "function(ns) return ns.loot.current().rows[1].k end", ns)
+        ev(lua, "function(ns, k) ns.ml.msosStart(k) ns.ui.drawPrompt() end", ns, k)
+        check(shown(ns.ui.rollPrompt) and text(promptw(ns, "bind")) == want_label,
+              label, "raider prompt bind label for bindType %d" % bind_type, text(promptw(ns, "bind")))
+        # Clicking Pass closes the raider prompt immediately while keeping the ML popup round open.
+        click(promptw(ns, "pass"))
+        check(not shown(ns.ui.rollPrompt), label, "Pass closes rollPrompt immediately (bindType %d)" % bind_type)
+        lua.globals().E2E_ADVANCE(2)
+        ev(lua, "function(ns) ns.ui.drawPrompt() end", ns)
+        check(not shown(ns.ui.rollPrompt), label, "rollPrompt stays closed on tick (bindType %d)" % bind_type)
+        check(shown(ns.ui.popup) and text(popw(ns, "promptChip").label).startswith("Prompt open"),
+              label, "ML popup round stays open after ML passes (bindType %d)" % bind_type)
+
+
+def t_ml_edit_and_rolls(label):
+    """Fixes 7 & 8: Edit dialog preserves saved decisions/destinations (never overwritten by live rolls),
+    rolls deduplicate across surnames via ns.nameKey (keeping meaningful rolls over Pass),
+    and the Edit dialog footer buttons never overlap even with long character names."""
+    lua, ns = F.build(label, "ml-d2")
+    # 7a: Disenchant row with live MS roll on it keeps decision='disenchant' and destination=enchanter
+    k_de = F.row_k(lua, ns, 18815)  # Cauterizing Band (Disenchant)
+    ev(lua, """function(ns, k)
+      local r = ns.loot.row(k)
+      r.rolls = { { name = "Testtotem", roll = 88, min = 1, max = 100, kind = "MS", at = 100 } }
+      ns.ui.editLoot(k)
+    end""", ns, k_de)
+    st_edit = ns.ui.pst.loot.edit
+    check(st_edit.decision == "disenchant" and st_edit.wname == "Testfrost", label,
+          "editLoot preserves Disenchant over live roll", st_edit.decision, st_edit.wname)
+    check(text(panel(ns, "edWinner").label) == "Testfrost", label,
+          "editLoot Disenchant shows enchanter in destination", text(panel(ns, "edWinner").label))
+    # 7a: Bank row with live MS roll keeps decision='bank' and destination=banker
+    k_bank = F.row_k(lua, ns, 16806)  # Felheart Belt (Bank)
+    ev(lua, """function(ns, k)
+      local r = ns.loot.row(k)
+      r.rolls = { { name = "Testtotem", roll = 91, min = 1, max = 100, kind = "MS", at = 100 } }
+      ns.ui.editLoot(k)
+    end""", ns, k_bank)
+    st_edit = ns.ui.pst.loot.edit
+    check(st_edit.decision == "bank" and st_edit.wname == "Testtide", label,
+          "editLoot preserves Bank over live roll", st_edit.decision, st_edit.wname)
+    # 7a: Override row keeps decision='override' and saved destination
+    k_ov = F.row_k(lua, ns, F.CAPE)
+    ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k_ov)
+    st_edit = ns.ui.pst.loot.edit
+    check(st_edit.decision == "override" and st_edit.wname == "Testwin", label,
+          "editLoot preserves Override decision and winner", st_edit.decision, st_edit.wname)
+
+    # 7b: Rolls heard deduplication across WoW Forever surnames (ns.nameKey)
+    k_bind = F.row_k(lua, ns, F.BINDINGS)
+    ev(lua, """function(ns, k)
+      local r = ns.loot.row(k)
+      r.rolls = {
+        { name = "Testchar", kind = "Pass", at = 100 },
+        { name = "Testchar Surname", roll = 42, min = 1, max = 100, kind = "MS", at = 101 },
+        { name = "Otherchar Surname", roll = 65, min = 1, max = 100, kind = "MS", at = 102 },
+        { name = "Otherchar", kind = "Pass", at = 103 },
+      }
+      ns.ui.editLoot(k)
+    end""", ns, k_bind)
+    dedup = ev(lua, """function(ns, k)
+      local out = {}
+      for _, x in ipairs(ns.loot.rollsFor(k)) do out[#out + 1] = { x.name, x.kind, x.roll or 0 } end
+      return out
+    end""", ns, k_bind)
+    got = [(row[1], row[2], row[3]) for row in dedup.values()]
+    check(got == [("Otherchar Surname", "MS", 65), ("Testchar Surname", "MS", 42)], label,
+          "rollsFor deduplicates surnames keeping meaningful roll over Pass", got)
+
+    # 8: Edit dialog footer buttons (Give to <Long Name>, Save only, Override…, Remove) never overlap
+    long_name = "Testlongcharactername Surname"
+    ev(lua, """function(ns, k, lname)
+      local r = ns.loot.row(k)
+      r.decision = "ms-roll"
+      r.wname = lname
+      local origInRaid = ns.ml.inRaid
+      ns.ml.inRaid = function(n) if n == lname then return true end return origInRaid(n) end
+      ns.ui.editLoot(k)
+    end""", ns, k_bind, long_name)
+    btns = [panel(ns, key) for key in ("edGive", "edSave", "edOverride", "edRemove")]
+    check(all(shown(b) for b in btns), label, "edit footer all 4 buttons shown")
+    rs = [rect(lua, b) for b in btns]
+    for i in range(len(rs)):
+        for j in range(i + 1, len(rs)):
+            check(not rects_overlap(rs[i], rs[j]), label, "edit footer buttons %d and %d no overlap" % (i, j), rs[i], rs[j])
+    # Ordered left-to-right with clean gaps and contained inside panel
+    pnl = rect(lua, ns.ui.lootPanel)
+    for i in range(len(rs) - 1):
+        check(rs[i][0] + rs[i][2] <= rs[i + 1][0] - 4, label, "edit footer gap %d->%d" % (i, i + 1), rs[i], rs[i + 1])
+    check(rs[0][0] >= pnl[0] and rs[-1][0] + rs[-1][2] <= pnl[0] + pnl[2], label, "edit footer inside panel", rs[0], rs[-1], pnl)
+    check(text(panel(ns, "edGive").label).endswith("…"), label, "edit footer long Give label ellipsized", text(panel(ns, "edGive").label))
+    check(not errors(ns), label, "edit and rolls errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51,
+         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

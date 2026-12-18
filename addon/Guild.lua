@@ -87,7 +87,12 @@ function ns.guildMembers()
       out[#out + 1] = { name = name:match("^([^%-]+)") or name, rank = rank, online = online and true or false, class = class }
     end
   end
-  table.sort(out, function(a, b) return a.name < b.name end)
+  table.sort(out, function(a, b)
+    if a.online ~= b.online then return a.online end
+    local al, bl = a.name:lower(), b.name:lower()
+    if al ~= bl then return al < bl end
+    return a.name < b.name
+  end)
   return out
 end
 

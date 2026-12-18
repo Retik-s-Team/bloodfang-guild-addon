@@ -747,8 +747,6 @@ def _f_ml_d2_raider(label):
 
 def _f_ml_d2_raider_min(label):
     lua, ns = _f_ml_d2_raider(label)
-    lua.eval("function(ns) ns.ml.answer('b0b0b0', 'ms') end")(ns)
-    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testchar rolls 88 (1-100)")
     lua.eval("function(ns) ns.ml.minimize('b0b0b0', true) end")(ns)
     lua.globals().E2E_ADVANCE(10)                      # 0:12 left
     return lua, ns

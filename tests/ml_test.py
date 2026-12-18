@@ -468,7 +468,7 @@ def r16_settings(label):
       local m = { { "Testtide-Testrealm", "Officer", "SHAMAN", true }, { "Testfrost-Testrealm", "Member", "MAGE", false }, { "Testaxe-Testrealm", "Member", "WARRIOR", true } }
       GetGuildRosterInfo = function(i) local x = m[i] return x[1], x[2], 1, 60, x[3], "Zone", "", "", x[4], 0, x[3] end""")
     gm = [(m["name"], m["online"], m["class"]) for m in L(ev(lua, "function(ns) return ns.guildMembers() end", ns))]
-    check(gm == [("Testaxe", True, "WARRIOR"), ("Testfrost", False, "MAGE"), ("Testtide", True, "SHAMAN")], label, "R16 guild members", gm)
+    check(gm == [("Testaxe", True, "WARRIOR"), ("Testtide", True, "SHAMAN"), ("Testfrost", False, "MAGE")], label, "R16 guild members", gm)
 
 
 # ---------------------------------------------------------------- R17
@@ -803,9 +803,162 @@ def r20_forever_loot_method(label):
     check((r["decision"], r["wname"], r["roll"]) == ("ms-roll", "Testchar", 87), label, "R20 ML own roll recorded", r)
 
 
+def r21_forever_surnames(label):
+    """WoW Forever two-word surname matching across MLV/MLY, MLP, MLA, /roll, raid-chat pass, and Comms self-check."""
+    # 1. Non-ML raider: UnitName("raid1") returns "Testwin", while CHAT_MSG_ADDON sender has a surname "Testwin Surname".
+    lua, ns = F._ml_rt(label, ml=False)
+    lua.execute("""
+    E2E_RAID[1], E2E_RAID[2] = E2E_RAID[2], E2E_RAID[1] -- raid1 = Testwin (ML), raid2 = Testchar (player)
+    E2E_RAID[1][5] = true
+    E2E_RAID[2][5] = false
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    """)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    deliver = lua.globals().E2E_DELIVER
+    sent(lua)
+    deliver(pre, "MLV:1", "RAID", "Testwin Surname")
+    check(sent(lua) == ["RAID|MLY:1"], label, "R21 MLV from ML with surname replies MLY")
+    deliver(pre, "MLP:1:sur001:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testwin Surname")
+    p = L(ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and { id = p.id, kind = p.kind, mine = p.mine } end", ns))
+    check(p == {"id": "sur001", "kind": "B", "mine": True}, label, "R21 MLP from ML with surname received", p)
+    deliver(pre, "MLE:1:sur001", "RAID", "Testwin Surname-Testrealm")
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None, label, "R21 MLE from ML with surname-realm closes prompt")
+    # Named rank prompt where player's entry includes a surname:
+    deliver(pre, "MLP:1:sur002:R:%d:60:4:3:Testchar Surname,Testknife,Testspark" % F.CAPE, "RAID", "Testwin Surname-Testrealm")
+    p = L(ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and { id = p.id, kind = p.kind, rank = p.rank } end", ns))
+    check(p == {"id": "sur002", "kind": "R", "rank": 4}, label, "R21 named MLP matches player with surname", p)
+    sent(lua)
+    ev(lua, "function(ns) ns.ml.answer('sur002', 'pass') end", ns)
+    check(sent(lua) == ["RAID|MLA:1:sur002:P"] and ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None,
+          label, "R21 MLA sent and prompt closed after Pass")
+
+    # 2. Comms.lua self-check ignores messages from the player's own name with a surname (with or without -Realm).
+    lua, ns = F._ml_rt(label, ml=True)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    deliver = lua.globals().E2E_DELIVER
+    deliver(pre, "LOC:Orgrimmar:Valley:500:500", "GUILD", "Testchar Surname")
+    deliver(pre, "LOC:Orgrimmar:Valley:500:500", "GUILD", "Testchar Surname-Testrealm")
+    check(len(L(ev(lua, "function(ns) return ns.roster end", ns))) == 0, label, "R21 Comms ignores own LOC with surname")
+    # Also ensure RAID handler doesn't fire on own message with surname.
+    lua.execute("E2E_SURNAME_GOT = 0")
+    ev(lua, "function(ns) ns.comms.handlers.TESTPING = function() E2E_SURNAME_GOT = E2E_SURNAME_GOT + 1 end end", ns)
+    deliver(pre, "TESTPING:1", "RAID", "Testchar Surname")
+    deliver(pre, "TESTPING:1", "RAID", "Testchar Surname-Testrealm")
+    check(lua.globals().E2E_SURNAME_GOT == 0, label, "R21 Comms ignores own RAID addon msg with surname")
+    deliver(pre, "TESTPING:1", "RAID", "Testwin Surname")
+    check(lua.globals().E2E_SURNAME_GOT == 1, label, "R21 Comms delivers other player RAID addon msg with surname")
+
+    # 3. ML side: MLY, MLA pass, CHAT_MSG_RAID pass, and /roll (CHAT_MSG_SYSTEM) all work with surnames.
+    lua, ns, ks = rt(label)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    deliver = lua.globals().E2E_DELIVER
+    deliver(pre, "MLY:1", "RAID", "Testaxe Surname")
+    check(ev(lua, "function(ns) return ns.ml.hasAddon('Testaxe') and ns.ml.hasAddon('Testaxe Surname-Testrealm') end", ns) is True,
+          label, "R21 MLY with surname marks hasAddon")
+    chat(lua)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    lines = chat(lua)
+    check(len(lines) == 1 and "Testaxe" not in lines[0] and "Testblade and Testwin" in lines[0],
+          label, "R21 raid chat omits raider who sent MLY with surname", lines)
+    pid = prompt(lua, ns)["id"]
+    deliver(pre, "MLA:1:%s:P" % pid, "RAID", "Testblade Surname")
+    lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testwin Surname-Testrealm")
+    check(ev(lua, "function(ns) local p = ns.ml.openPrompt() return p and p.answers.testblade == 'pass' and p.answers.testwin == 'pass' end", ns) is True,
+          label, "R21 MLA and raid-chat pass with surname recorded")
+    sys_roll(lua, "Testaxe Surname", 84)
+    r = row(lua, ns, k)
+    check((r["decision"], r["wname"], r["roll"]) == ("rank-roll", "Testaxe", 84),
+          label, "R21 /roll with surname finishes round and records winner", r)
+
+
+def r22_bind_types(label):
+    """Non-binding (bindType 0) and Bind-on-Use (bindType 3) items are bankable with accurate labels; 1 and 4 refused."""
+    lua, ns, ks = rt(label, data=False)
+    # Stub GetItemInfo bindType (return #14) for test items:
+    # 0 = Does not bind (schematic/recipe), 1 = BoP, 2 = BoE, 3 = BoU, 4 = Quest item, nil = unknown
+    lua.execute("""
+    local BINDS = { [%d] = 0, [%d] = 1, [%d] = 3, [%d] = 4, [16802] = 2 }
+    local gi = GetItemInfo
+    GetItemInfo = function(id)
+      local nid = tonumber(id)
+      local r = { gi(id) }
+      if not r[1] and BINDS[nid] ~= nil then
+        r = { "Test Item " .. nid, "|cff0070dd|Hitem:" .. nid .. "|h[Test Item " .. nid .. "]|h|r", 3, 60, 0, "Recipe", "Engineering", 1, "", 134000, 0, 0, 0, BINDS[nid] }
+      else
+        r[14] = BINDS[nid]
+      end
+      return unpack(r, 1, 14)
+    end
+    """ % (F.BINDINGS, F.CAPE, F.STAFF, F.SULFURAS))
+    for item_id, want_boe, want_lbl in (
+        (F.BINDINGS, True, "Does not bind"),
+        (F.CAPE, False, "Binds when picked up"),
+        (16802, True, "Binds when equipped"),
+        (F.STAFF, True, "Binds when used"),
+        (F.SULFURAS, False, "Quest item"),
+        (99999, None, None),
+    ):
+        got_boe = ev(lua, "function(ns, id) return ns.ml.isBoe(id) end", ns, item_id)
+        got_lbl = ev(lua, "function(ns, id) return ns.ml.bindLabel(id) end", ns, item_id)
+        check(got_boe is want_boe and got_lbl == want_lbl,
+              label, "R22 bindType check item %d" % item_id, (got_boe, got_lbl), (want_boe, want_lbl))
+    check(ev(lua, "function(ns, k) return ns.ml.state(k).bindLabel end", ns, ks[F.BINDINGS]) == "Does not bind", label, "R22 state bindLabel 0")
+    check(ev(lua, "function(ns, k) return ns.ml.state(k).bindLabel end", ns, ks[F.STAFF]) == "Binds when used", label, "R22 state bindLabel 3")
+    check(ev(lua, "function(ns, k) return ns.ml.state(k).bindLabel end", ns, ks[F.SULFURAS]) == "Quest item", label, "R22 state bindLabel 4")
+    check(list(ev(lua, "function(ns, k) return ns.ml.bank(k) end", ns, ks[F.BINDINGS]))[0] is True, label, "R22 bindType 0 bankable")
+    check(list(ev(lua, "function(ns, k) return ns.ml.bank(k) end", ns, ks[F.STAFF]))[0] is True, label, "R22 bindType 3 bankable")
+    check(list(ev(lua, "function(ns, k) return ns.ml.bank(k) end", ns, ks[F.CAPE]))[1] == "boe", label, "R22 bindType 1 refused")
+    check(list(ev(lua, "function(ns, k) return ns.ml.bank(k) end", ns, ks[F.SULFURAS]))[1] == "boe", label, "R22 bindType 4 refused")
+    # Wishlist feed it.boe overrides stay intact:
+    lua2, ns2, ks2 = rt(label, data=True)
+    check(ev(lua2, "function(ns) return ns.ml.isBoe(%d), ns.ml.bindLabel(%d) end" % (F.BINDINGS, F.BINDINGS), ns2) == (True, "Binds when equipped"),
+          label, "R22 feed boe=true")
+    check(ev(lua2, "function(ns) return ns.ml.isBoe(%d), ns.ml.bindLabel(%d) end" % (F.CAPE, F.CAPE), ns2) == (False, "Binds when picked up"),
+          label, "R22 feed boe=false")
+
+
+def r23_dismiss_prompt_on_answer(label):
+    """Answering a roll prompt (button, /roll, or raid-chat pass) dismisses the raider prompt immediately without affecting ML tracking."""
+    lua, ns = F._ml_rt(label, ml=False)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    deliver = lua.globals().E2E_DELIVER
+    # 1. Button answers: pass, ms, os, roll all dismiss immediately and a repeated MLP chunk does not reopen it.
+    for pid, kind, what in (("p1", "B", "pass"), ("p2", "B", "ms"), ("p3", "B", "os"), ("p4", "R", "roll")):
+        names = "*" if kind == "B" else "Testchar,Testknife"
+        deliver(pre, "MLP:1:%s:%s:%d:60:4:2:%s" % (pid, kind, F.CAPE, names), "RAID", "Testwin-Testrealm")
+        check(ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns) == pid, label, "R23 prompt open before " + what)
+        ev(lua, "function(ns, id, w) ns.ml.answer(id, w) end", ns, pid, what)
+        check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None, label, "R23 prompt dismissed immediately on " + what)
+        # Re-delivering a split chunk for the same pid must not reappear.
+        deliver(pre, "MLP:1:%s:%s:%d:60:4:2:%s" % (pid, kind, F.CAPE, names), "RAID", "Testwin-Testrealm")
+        check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None, label, "R23 dismissed prompt does not reappear for " + pid)
+    # 2. Typing /roll in chat dismisses the raider's prompt immediately (including with surname).
+    deliver(pre, "MLP:1:p5:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testwin-Testrealm")
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() ~= nil end", ns) is True, label, "R23 prompt open before /roll")
+    sys_roll(lua, "Testchar Surname", 64)
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None, label, "R23 /roll dismisses prompt immediately")
+    # 3. Typing "pass" in raid chat dismisses the raider's prompt immediately.
+    deliver(pre, "MLP:1:p6:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testwin-Testrealm")
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() ~= nil end", ns) is True, label, "R23 prompt open before raid pass")
+    lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testchar Surname-Testrealm")
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None, label, "R23 raid-chat pass dismisses prompt immediately")
+    # 4. ML's own prompt tracking (prompts[pid]) stays open after ML answers Pass on their own prompt.
+    lua, ns, ks = rt(label)
+    k = ks[F.BINDINGS]
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k)
+    pid = ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns)
+    check(pid is not None, label, "R23 ML has own prompt")
+    ev(lua, "function(ns, id) ns.ml.answer(id, 'pass') end", ns, pid)
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None, label, "R23 ML own raider prompt dismissed")
+    check(ev(lua, "function(ns) local p = ns.ml.openPrompt() return p and p.open and p.answers.testchar == 'pass' end", ns) is True,
+          label, "R23 ML prompts[pid] stays open with live pass recorded")
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
-         r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method]
+         r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
+         r21_forever_surnames, r22_bind_types, r23_dismiss_prompt_on_answer]
 
 
 def main():

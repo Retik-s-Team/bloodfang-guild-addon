@@ -184,20 +184,20 @@ function loot.member(name)
   name = usable(name)
   if not name then return nil end
   local short = cleanWinnerName(name) or name:match("^([^%-]+)") or name
-  local low = short:lower()
+  local low = (ns.nameKey and ns.nameKey(short)) or short:lower()
   local me = usable(call(UnitName, "player"))
-  if me and (me:match("^([^%-]+)") or me):lower() == low then
+  if me and ((ns.nameKey and ns.nameKey(me)) or (me:match("^([^%-]+)") or me):lower()) == low then
     local _, c = call(UnitClass, "player")
     return usable(call(UnitGUID, "player")), usable(c), me:match("^([^%-]+)") or me
   end
   if ns.group and ns.group.members then
     for _, m in ipairs(ns.group.members()) do
-      if type(m.name) == "string" and m.name:lower() == low then
+      if type(m.name) == "string" and ((ns.nameKey and ns.nameKey(m.name)) or m.name:lower()) == low then
         return m.guid, m.class, m.name
       end
     end
   end
-  local c = ns.feed.charByName(short)
+  local c = ns.feed.charByName(short) or (low ~= short:lower() and ns.feed.charByName(low) or nil)
   if c then return c.guid, c.class, c.name end
   return nil, nil, short
 end
@@ -987,6 +987,19 @@ ns.on("CHAT_MSG_LOOT", function(msg)
   local s = session()
   if s then award(s, who, link) else toastOnly(who, link) end
 end)
+local function nkey(name)
+  if ns.nameKey then return ns.nameKey(name) end
+  if type(name) ~= "string" then return nil end
+  local first = name:match("^%s*([^%-%s]+)")
+  return first and first:lower() or nil
+end
+local ROLL_RANK = { MS = 4, OS = 3, Roll = 2, Pass = 1 }
+local function rollBetter(a, b)
+  local ra, rb = ROLL_RANK[a and a.kind or ""] or 2, ROLL_RANK[b and b.kind or ""] or 2
+  if ra ~= rb then return ra > rb end
+  return (a and a.roll or 0) > (b and b.roll or 0)
+end
+
 ns.on("CHAT_MSG_SYSTEM", function(msg)
   if not usable(msg) then return end
   local who, roll, lo, hi = loot.parseRoll(msg)
@@ -994,10 +1007,20 @@ ns.on("CHAT_MSG_SYSTEM", function(msg)
   if ns.ml and ns.ml.onRoll(who, roll, lo, hi) then return end -- a roll for the master looter's open prompt
   local guid = loot.member(who)
   local x = { name = who, guid = guid, roll = roll, min = lo, max = hi, at = now(), kind = rollKind(hi) }
+  local wk = nkey(who)
   local r = activeRow(session())
   if r then
     -- An item waiting for a winner (the master looter's loot window): the roll is for it.
-    for _, y in ipairs(r.rolls) do if y.name == who then return end end -- the first roll counts
+    for i, y in ipairs(r.rolls) do
+      local yk = nkey(y.name)
+      if (wk and yk and wk == yk) or y.name == who then
+        if y.kind == "Pass" and x.kind ~= "Pass" then
+          r.rolls[i] = x
+          changed()
+        end
+        return -- the first meaningful roll counts
+      end
+    end
     r.rolls[#r.rolls + 1] = x
     changed()
     return
@@ -1005,7 +1028,8 @@ ns.on("CHAT_MSG_SYSTEM", function(msg)
   local keep = {}
   for _, y in ipairs(recentRolls) do
     if now() - y.at < ROLL_WINDOW then
-      if y.name == who then return end
+      local yk = nkey(y.name)
+      if (wk and yk and wk == yk) or y.name == who then return end
       keep[#keep + 1] = y
     end
   end
@@ -1013,12 +1037,22 @@ ns.on("CHAT_MSG_SYSTEM", function(msg)
   recentRolls = keep
 end)
 
--- Rolls heard for a row, best first within each kind (MS before OS).
+-- Rolls heard for a row, deduplicated by normalized character name (keeping meaningful roll over Pass / best roll),
+-- best first within each kind (MS before OS).
 function loot.rollsFor(k)
   local r = loot.row(k)
-  local out = {}
-  for _, x in ipairs((r and r.rolls) or {}) do out[#out + 1] = x end
-  local order = { MS = 1, OS = 2 }
+  local out, byKey = {}, {}
+  for _, x in ipairs((r and r.rolls) or {}) do
+    local key = nkey(x.name) or x.name
+    local idx = key and byKey[key]
+    if idx then
+      if rollBetter(x, out[idx]) then out[idx] = x end
+    else
+      out[#out + 1] = x
+      if key then byKey[key] = #out end
+    end
+  end
+  local order = { MS = 1, OS = 2, Roll = 3, Pass = 4 }
   table.sort(out, function(a, b)
     local oa, ob = order[a.kind] or 3, order[b.kind] or 3
     if oa ~= ob then return oa < ob end
@@ -1060,11 +1094,11 @@ function loot.announce(slot)
 end
 function loot.give(slot, name)
   name = usable(name)
-  local want = name and (name:match("^([^%-]+)") or name):lower() or nil
+  local want = name and ((ns.nameKey and ns.nameKey(name)) or (name:match("^([^%-]+)") or name):lower()) or nil
   if not want or want == "" then return false end
   for i = 1, 40 do
     local cand = usable(call(GetMasterLootCandidate, slot, i))
-    if cand and (cand:match("^([^%-]+)") or cand):lower() == want then
+    if cand and ((ns.nameKey and ns.nameKey(cand)) or (cand:match("^([^%-]+)") or cand):lower()) == want then
       call(GiveMasterLoot, slot, i)
       local k = slotRow[slot]
       if k then

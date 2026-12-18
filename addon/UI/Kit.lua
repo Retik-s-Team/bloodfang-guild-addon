@@ -1011,36 +1011,59 @@ function Canvas:slider(key, x, y, w, o)
 end
 
 -- ---------------------------------------------------------------- dropdown menu (flat UIDropDownMenu look)
--- items: { { header = "Healer", role = "HEALER" }, { text, value, on, disabled, right }, { sep = true } }
+-- items: { { header = "Healer", role = "HEALER" }, { text, value, on, disabled, right, searchText }, { sep = true } }
 local menu
 local function menuFrame()
   if menu then return menu end
   menu = CreateFrame("Frame", ADDON .. "Menu", UIParent)
   menu:SetFrameStrata("FULLSCREEN_DIALOG")
   menu:EnableMouse(true)
+  menu:EnableMouseWheel(true)
+  if menu.SetClampedToScreen then menu:SetClampedToScreen(true) end
   menu:Hide()
   menu.canvas = K.canvas(menu)
+  menu.scroll = CreateFrame("ScrollFrame", nil, menu)
+  menu.scroll:EnableMouseWheel(true)
+  menu.scrollChild = CreateFrame("Frame", nil, menu.scroll)
+  menu.scroll:SetScrollChild(menu.scrollChild)
+  menu.listCanvas = K.canvas(menu.scrollChild)
+  menu.scroll:Hide()
   menu.catcher = CreateFrame("Button", nil, UIParent)
   menu.catcher:SetFrameStrata("FULLSCREEN")
   menu.catcher:SetAllPoints(UIParent)
   menu.catcher:Hide()
   menu.catcher:SetScript("OnClick", function() K.closeMenu() end)
-  menu:SetScript("OnHide", function() menu.catcher:Hide() end)
+  menu:SetScript("OnHide", function()
+    menu.catcher:Hide()
+    local sb = menu.canvas and menu.canvas.w and menu.canvas.w.search
+    if sb and sb.ClearFocus then sb:ClearFocus() end
+  end)
   return menu
 end
 function K.closeMenu() if menu then menu:Hide() menu.owner = nil end end
 function K.menuOpen() return menu ~= nil and menu:IsShown() end
 function K.menu() return menu end
-function K.openMenu(owner, items, onPick, o)
-  o = o or {}
-  local m = menuFrame()
-  local c = m.canvas
-  local scale = owner:GetEffectiveScale() / UIParent:GetEffectiveScale()
-  m:SetScale(scale)
-  local w = o.w or owner:GetWidth()
-  c:begin()
-  local y = 5
-  for i, it in ipairs(items) do
+
+-- Case-insensitive plain substring filter (no Lua pattern interpretation).
+function K.filterMenuItems(items, query)
+  local q = type(query) == "string" and (query:gsub("^%s+", ""):gsub("%s+$", "")):lower() or ""
+  if q == "" then return items end
+  local out = {}
+  for _, it in ipairs(items or {}) do
+    local hay = it.searchText or it.text
+    if type(hay) == "string" and hay:lower():find(q, 1, true) then
+      out[#out + 1] = it
+    end
+  end
+  if #out == 0 then
+    out[1] = { text = "No matches", disabled = true }
+  end
+  return out
+end
+
+local function drawMenuRows(c, list, w, y0, onPick)
+  local y = y0
+  for i, it in ipairs(list) do
     if it.sep then
       c:hline("s" .. i, 0, y + 4, w)
       y = y + 9
@@ -1057,22 +1080,185 @@ function K.openMenu(owner, items, onPick, o)
       y = y + 24
     end
   end
-  y = y + 5
-  c:box("frame", 0, 0, w, y, "menu", "edge")
-  c:finish()
-  m:SetSize(w, y)
+  return y
+end
+
+local function positionMenu(m, owner, totalH, scale, o)
+  local ox, oy = o.x or 0, o.y or 4
+  local flipUp = false
+  local os = (owner.GetEffectiveScale and owner:GetEffectiveScale()) or 1
+  local us = (UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+  local ob = owner.GetBottom and owner:GetBottom()
+  local ot = owner.GetTop and owner:GetTop()
+  local uiT = UIParent.GetTop and UIParent:GetTop()
+  local uiB = UIParent.GetBottom and UIParent:GetBottom()
+  if ob and uiB and ot and uiT then
+    local spaceBelow = ob * os - uiB * us
+    local spaceAbove = uiT * us - ot * os
+    local menuPx = (totalH + oy) * (scale * us)
+    if spaceBelow < menuPx and spaceAbove > spaceBelow then
+      flipUp = true
+    end
+  end
   m:ClearAllPoints()
-  m:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", (o.x or 0), -(o.y or 4))
+  if flipUp then
+    m:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", ox, oy)
+  else
+    m:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", ox, -oy)
+  end
+end
+
+function K.openMenu(owner, items, onPick, o)
+  o = o or {}
+  local m = menuFrame()
+  local c = m.canvas
+  local scale = owner:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  m:SetScale(scale)
+  local w = o.w or owner:GetWidth()
+  local searchable = o.searchable and true or false
+  local maxH = o.maxH or (searchable and 240 or nil)
   m.owner = owner
-  m.items = items
+  m.allItems = items
+  m.searchable = searchable
+  m.maxH = maxH
+  m.scrollPos = 0
+
+  if not searchable and not maxH then
+    m.scrollable = false
+    m.scroll:Hide()
+    m:SetScript("OnMouseWheel", nil)
+    m.scroll:SetScript("OnMouseWheel", nil)
+    c:begin()
+    local y = drawMenuRows(c, items, w, 5, onPick) + 5
+    c:box("frame", 0, 0, w, y, "menu", "edge")
+    c:finish()
+    m:SetSize(w, y)
+    positionMenu(m, owner, y, scale, o)
+    m.items = items
+    m:Show()
+    m.catcher:Show()
+    return m
+  end
+
+  m.scrollable = true
+  m.query = ""
+  local listTop = searchable and 36 or 5
+
+  local function updateScrollbar(viewH, contentH, range)
+    local sbTrack = c.w.sbTrack
+    local sbThumb = c.w.sbThumb
+    if range > 0 then
+      if sbTrack then sbTrack:Show() end
+      if sbThumb then
+        local th = math.max(18, math.floor(viewH * viewH / contentH))
+        local ty = listTop + math.floor((viewH - th) * (m.scrollPos / range))
+        sbThumb:ClearAllPoints()
+        sbThumb:SetPoint("TOPLEFT", m, "TOPLEFT", w - 6, -ty)
+        sbThumb:SetSize(3, th)
+        sbThumb:Show()
+      end
+    else
+      if sbTrack then sbTrack:Hide() end
+      if sbThumb then sbThumb:Hide() end
+    end
+  end
+
+  local function renderList()
+    local list = searchable and K.filterMenuItems(m.allItems, m.query) or m.allItems
+    m.items = list
+    local lc = m.listCanvas
+    -- First compute total content height to know whether a scrollbar is needed.
+    local estH = 0
+    for _, it in ipairs(list) do estH = estH + (it.sep and 9 or 24) end
+    local needScroll = maxH ~= nil and estH > maxH
+    local itemW = needScroll and (w - 10) or w
+
+    lc:begin()
+    local contentH = drawMenuRows(lc, list, itemW, 0, onPick)
+    lc:finish()
+
+    local viewH = maxH and math.min(math.max(contentH, 24), maxH) or math.max(contentH, 24)
+    local range = math.max(0, contentH - viewH)
+    m.scrollRange = range
+    m.viewH = viewH
+    m.contentH = contentH
+    if m.scrollPos > range then m.scrollPos = range end
+    if m.scrollPos < 0 then m.scrollPos = 0 end
+
+    local totalH = listTop + viewH + 5
+    c:begin()
+    if searchable then
+      local eb = c:edit("search", 6, 6, w - 12, 24, {
+        size = 12,
+        placeholder = o.searchPlaceholder or "Filter by name...",
+        onChange = function(t, user)
+          if user then
+            m.query = t or ""
+            m.scrollPos = 0
+            renderList()
+          end
+        end,
+      })
+      if eb:GetText() ~= m.query then eb:SetText(m.query) end
+      eb:SetScript("OnEscapePressed", function(self)
+        if (self:GetText() or "") ~= "" then
+          self:SetText("")
+          m.query = ""
+          m.scrollPos = 0
+          renderList()
+        else
+          self:ClearFocus()
+          K.closeMenu()
+        end
+      end)
+      c:hline("searchLine", 0, 35, w)
+    end
+    if range > 0 then
+      c:rect("sbTrack", w - 6, listTop, 3, viewH, "line", 1, "BORDER", 1)
+      local th = math.max(18, math.floor(viewH * viewH / contentH))
+      local ty = listTop + math.floor((viewH - th) * (m.scrollPos / range))
+      c:rect("sbThumb", w - 6, ty, 3, th, "gold2", 1, "ARTWORK", 1)
+    end
+    c:box("frame", 0, 0, w, totalH, "menu", "edge")
+    c:finish()
+
+    m.scroll:ClearAllPoints()
+    m.scroll:SetPoint("TOPLEFT", m, "TOPLEFT", 0, -listTop)
+    m.scroll:SetSize(itemW, viewH)
+    m.scrollChild:SetSize(itemW, math.max(contentH, viewH))
+    m.scroll:SetVerticalScroll(m.scrollPos)
+    m.scroll:Show()
+
+    m:SetSize(w, totalH)
+    positionMenu(m, owner, totalH, scale, o)
+  end
+
+  local function onWheel(_, d)
+    local range = m.scrollRange or 0
+    if range <= 0 then return end
+    local nextPos = m.scrollPos - d * 48
+    if nextPos < 0 then nextPos = 0 elseif nextPos > range then nextPos = range end
+    if nextPos == m.scrollPos then return end
+    m.scrollPos = nextPos
+    m.scroll:SetVerticalScroll(m.scrollPos)
+    updateScrollbar(m.viewH or 0, m.contentH or 0, range)
+  end
+  m:SetScript("OnMouseWheel", onWheel)
+  m.scroll:SetScript("OnMouseWheel", onWheel)
+
+  renderList()
   m:Show()
   m.catcher:Show()
+  if searchable and c.w.search and c.w.search.SetFocus then
+    c.w.search:SetFocus()
+  end
   return m
 end
 -- The menu's item buttons by text (tests).
 function K.menuItem(text)
   if not menu or not menu:IsShown() then return nil end
-  for i, it in ipairs(menu.items or {}) do if it.text == text then return menu.canvas.w["i" .. i] end end
+  local cv = menu.scrollable and menu.listCanvas or menu.canvas
+  for i, it in ipairs(menu.items or {}) do if it.text == text then return cv.w["i" .. i] end end
 end
 
 -- ---------------------------------------------------------------- column layout

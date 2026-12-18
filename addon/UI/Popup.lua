@@ -20,23 +20,13 @@ local function scale(f) f:SetScale(UI.baseScale() * UI.userScale()) end
 local function clock() return GetTime and GetTime() or 0 end
 local function left(endsAt) return math.max(0, math.ceil((endsAt or 0) - clock())) end
 local function mmss(sec) sec = math.max(0, math.ceil(sec or 0)) return ("%d:%02d"):format(math.floor(sec / 60), sec % 60) end
-UI.mmss = mmss
-
--- Parse an ISO-8601 UTC timestamp ("YYYY-MM-DDTHH:MM:SSZ") to Unix seconds, or nil.
-local function parseIsoUtc(s)
-  if type(s) ~= "string" then return nil end
-  local y, mo, d, h, mi, sc = s:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt](%d%d):(%d%d):(%d%d)%.?%d*[Zz]$")
-  if not y then return nil end
-  y, mo, d, h, mi, sc = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(sc)
-  if mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or sc > 60 then return nil end
-  if mo <= 2 then y = y - 1 mo = mo + 12 end
-  local era = math.floor(y / 400)
-  local yoe = y - era * 400
-  local doy = math.floor((153 * (mo - 3) + 2) / 5) + d - 1
-  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
-  local days = era * 146097 + doe - 719468
-  return days * 86400 + h * 3600 + mi * 60 + sc
+local function nkey(n)
+  if ns.nameKey then return ns.nameKey(n) end
+  if type(n) ~= "string" then return nil end
+  local first = n:match("^%s*([^%-%s]+)")
+  return first and first:lower() or nil
 end
+UI.mmss = mmss
 
 -- popupState() gives the items still in the loot window (slot, k, item, name, quality, icon, candidates, rolls).
 local function items(ps)
@@ -116,6 +106,7 @@ local function skippedText(line)
 end
 
 local function bindText(st)
+  if st.bindLabel then return st.bindLabel end
   if st.boe == true then return "Binds when equipped" elseif st.boe == false then return "Binds when picked up" end
   return "Binding unknown"
 end
@@ -153,7 +144,7 @@ end
 local function drawRound(c, st, p, y, iw)
   local x = 12
   local passed, total = 0, #p.names
-  for _, n in ipairs(p.names) do local a = p.answers[n:lower()] if a == "pass" or a == "timeout" then passed = passed + 1 end end
+  for _, n in ipairs(p.names) do local a = p.answers[nkey(n) or ""] if a == "pass" or a == "timeout" then passed = passed + 1 end end
   local head
   if p.kind == "R" then head = ("Listed raiders here now · rank %d"):format(p.rank or 0) .. ((p.round or 1) > 1 and " · roll again" or "")
   elseif p.kind == "B" then head = "MS / OS roll · every raider"
@@ -166,9 +157,9 @@ local function drawRound(c, st, p, y, iw)
   if p.kind == "R" or p.kind == "M" or p.kind == "O" then
     for _, n in ipairs(p.names) do rows[#rows + 1] = n end
   else
-    for _, n in ipairs(p.names) do if p.answers[n:lower()] == "roll" or p.answers[n:lower()] == "pass" then rows[#rows + 1] = n end end
+    for _, n in ipairs(p.names) do local a = p.answers[nkey(n) or ""] if a == "roll" or a == "pass" then rows[#rows + 1] = n end end
     table.sort(rows, function(a, b)
-      local ra, rb = p.rolls[a:lower()], p.rolls[b:lower()]
+      local ra, rb = p.rolls[nkey(a) or ""], p.rolls[nkey(b) or ""]
       local ka, kb = ra and (ra.kind == "MS" and 2 or 1) or 0, rb and (rb.kind == "MS" and 2 or 1) or 0
       if ka ~= kb then return ka > kb end
       return (ra and ra.roll or 0) > (rb and rb.roll or 0)
@@ -178,8 +169,9 @@ local function drawRound(c, st, p, y, iw)
     if i > 6 then break end
     local ry = y + (i - 1) * 32
     names(c, "pr" .. i, x, ry, { n }, 31)
-    local a = p.answers[n:lower()]
-    local rl = p.rolls[n:lower()]
+    local nk = nkey(n) or ""
+    local a = p.answers[nk]
+    local rl = p.rolls[nk]
     if rl then
       c:chip("pr" .. i .. "S", W - 20, ry, "gold", (rl.kind == "Roll" and "Rolled " or (rl.kind .. " ")) .. rl.roll, { right = true, mid = 31 })
     elseif PASS[a] then
@@ -259,7 +251,7 @@ local function drawMsOs(c, st, y, iw)
   if running then label = "Running · every raider gets MS / OS / Pass"
   elseif st.prompt and st.prompt.kind == "R" then
     local waiting = {}
-    for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[n:lower()] then waiting[#waiting + 1] = n end end
+    for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[nkey(n) or ""] then waiting[#waiting + 1] = n end end
     label = "Locked until " .. (#waiting > 0 and joinNames(waiting) or "the round ends") .. (#waiting == 1 and " passes" or (#waiting > 1 and " pass" or ""))
   elseif st.msosLocked then label = "Locked: MS / OS opens only after every raider listed here has passed"
   elseif st.allPassed then label = "Everyone listed passed · every raider gets MS / OS / Pass"
@@ -320,9 +312,18 @@ local function drawBankDE(c, st, y, iw)
   local w1 = btn("bank", x, K.TEX.coin, "Bank", banker, bankOn, function() toChar("bank") end)
   local deFn = function() toChar("disenchant") end
   local w2 = btn("de", x + w1 + 10, K.TEX.disenchant, "Disenchant", ench, true, deFn)
-  if w1 + 10 + w2 > iw then -- both don't fit on one line: Disenchant goes below Bank
+  local trkFn = function() UI.show("loot") end
+  local _, tw = c:button("tracker", x + iw, y, "Open loot tracker", { variant = "link", right = true, mid = 28, size = 12.5, onClick = trkFn })
+  if w1 + 10 + w2 + 10 + tw > iw then -- doesn't fit on one line: stack Disenchant below Bank
     y = y + 34
     btn("de", x, K.TEX.disenchant, "Disenchant", ench, true, deFn)
+    if w2 + 10 + tw <= iw then
+      c:button("tracker", x + iw, y, "Open loot tracker", { variant = "link", right = true, mid = 28, size = 12.5, onClick = trkFn })
+    else
+      y = y + 34
+      c:button("tracker", x + iw, y, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = trkFn })
+      return y + 26
+    end
   end
   return y + 38
 end
@@ -362,7 +363,7 @@ local function drawOverride(st, y0, h)
   y = y + 52
   local waiting = {}
   if st.prompt and st.prompt.kind == "R" then
-    for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[n:lower()] then waiting[#waiting + 1] = n end end
+    for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[nkey(n) or ""] then waiting[#waiting + 1] = n end end
   else
     for _, n in ipairs(st.left or {}) do waiting[#waiting + 1] = n end
   end
@@ -419,21 +420,8 @@ function UI.drawPopup()
   c:icon("logo", 12, 11, 18, K.brandIcon(), { noBorder = true })
   c:text("title", boss .. " · " .. (#undecided > 0 and (K.plural(#undecided, "item") .. " to decide") or "every item decided"), 38, 10, { size = 14, color = "gold", mid = 20 })
   c:button("close", W - 12, 9, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() pop:Hide() end })
-  c:chip("mlChip", W - 12 - 22 - 10, 10, "gold", "MASTER LOOTER ONLY", { right = true, mid = 20 })
   c:hline("titleLine", 0, 40, W)
   local y = 41
-  -- raid lock window notice (shown only when a freeze window is active)
-  local w = api("ml", "wishlists")
-  if w and type(w.window) == "table" and type(w.window["until"]) == "string" then
-    local untilTs = parseIsoUtc(w.window["until"])
-    local srcText = untilTs and ("Lists frozen until " .. K.time(untilTs)) or "Lists frozen"
-    local srcH = K.textHeight(srcText, 12, true, iw - 24)
-    c:icon("srcIc", 12, y + 7, 14, K.TEX.clock, { noBorder = true, vertex = "gold" })
-    c:text("src", srcText, 34, y + 7, { size = 12, color = "ink3", w = iw - 24, wrap = true })
-    y = y + srcH + 14
-    c:hline("srcLine", 0, y, W)
-    y = y + 1
-  end
   local st = cur and api("ml", "state", cur.k)
   if st then
     y = drawItem(c, st, cur, y)
@@ -457,11 +445,16 @@ function UI.drawPopup()
     end
   else
     local _, h = c:banner("allDone", 12, y + 10, iw, "ok", "Every item here has a decision.", "Give them below, or save and send the list later from the loot tracker.")
-    y = y + h + 20
+    y = y + h + 16
+    c:button("tracker", W - 12, y, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = function() UI.show("loot") end })
+    y = y + 26
   end
   -- the other items: still to decide, then decided and not given yet
-  c:rect("queueTop", 0, y, W, 2, "edge2", 1, "BACKGROUND", 2)
-  y = y + 2
+  local hasQueue = (#undecided > (cur and 1 or 0)) or (#decided > 0)
+  if hasQueue then
+    c:rect("queueTop", 0, y, W, 2, "edge2", 1, "BACKGROUND", 2)
+    y = y + 2
+  end
   local qi = 0
   for _, it in ipairs(undecided) do
     if it ~= cur then
@@ -489,8 +482,6 @@ function UI.drawPopup()
     c:hline(key .. "Line", 0, y + 37, W)
     y = y + 38
   end
-  c:button("tracker", W - 12, y + 8, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = function() UI.show("loot") end })
-  y = y + 34
   UI.dialogOpen = false
   local ovEnd
   if st then
@@ -581,16 +572,17 @@ local function drawPrompt(c, p)
   c:icon("ic", 12, y, 34, itemIcon(p))
   c:text("item", "[" .. itemName(p) .. "]", 56, y, { size = 14, color = K.qualityHex(itemQuality(p)), mid = 34, w = iw - 44 })
   y = y + 42
-  local bind = p.kind ~= "R" and api("ml", "isBoe", p.item)
+  local bind = p.kind ~= "R" and api("ml", "bindLabel", p.item)
   if p.kind ~= "R" and bind ~= nil then
-    c:text("bind", bind and "Binds when equipped" or "Binds when picked up", 12, y - 4, { size = 12, color = "ink3" })
+    c:text("bind", bind, 12, y - 4, { size = 12, color = "ink3" })
     y = y + 16
   end
   local me = (ns.usableStr and UnitName and ns.usableStr(UnitName("player"))) or (UnitName and UnitName("player")) or "You"
   local body
   if p.kind == "R" then
     local others = {}
-    for _, n in ipairs(p.names) do if n:lower() ~= (me or ""):lower() then others[#others + 1] = n end end
+    local meKey = nkey(me)
+    for _, n in ipairs(p.names) do if nkey(n) ~= meKey then others[#others + 1] = n end end
     body = ("%s, this is %s on your wishlist."):format(me, K.paint("gold", "rank " .. tostring(p.rank)))
     if #others > 0 then body = body .. (" You're tied with %s."):format(joinNames(others)) end
   elseif p.kind == "B" then body = "The master looter asks for MS / OS rolls."
@@ -600,7 +592,10 @@ local function drawPrompt(c, p)
   local done = p.answered ~= nil
   local bx = 12
   local function b(key, text, variant, what)
-    local _, w = c:button(key, bx, y, text, { variant = variant, disabled = done, h = 30, onClick = function() api("ml", "answer", p.id, what) end })
+    local _, w = c:button(key, bx, y, text, { variant = variant, disabled = done, h = 30, onClick = function()
+      api("ml", "answer", p.id, what)
+      UI.drawPrompt()
+    end })
     bx = bx + w + 8
   end
   if p.kind == "R" then b("roll", "Roll (/roll)", "pri", "roll")
