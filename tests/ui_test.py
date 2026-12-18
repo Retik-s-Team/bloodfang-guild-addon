@@ -2555,11 +2555,11 @@ def t_signup_dps_type(label):
 
 
 def t_roster_roles_dps(label):
-    """An old four-way role on the roster (MELEE, RANGED) shows the DPS icon on the board and the Signups tab; the Signups
-    tab never says Melee or Ranged."""
+    """Roster rows (board, pool and Signups tab) show Tank, Healer, Melee and Ranged icons; the Signups tab never
+    prints the words Melee or Ranged."""
     lua, ns = F.build(label, "c3")
     icon = lambda r: ev(lua, "function(ns, r) return ns.ui.K.ROLE_ICON[r] end", ns, r)
-    allowed = {icon("TANK"), icon("HEALER"), icon("DPS")}
+    allowed = {icon("TANK"), icon("HEALER"), icon("MELEE"), icon("RANGED")}
     def role_textures(pattern):
         import re
         out = []
@@ -2568,12 +2568,76 @@ def t_roster_roles_dps(label):
                 out.append(w.img.GetTexture(w.img))
         return out
     board = role_textures(r"(g\d+m\d+|p\d+)R")
-    check(board and set(board) <= allowed and icon("DPS") in board, label, "board role icons are Tank, Healer or DPS", set(board))
+    check(board and set(board) <= allowed and icon("MELEE") in board and icon("RANGED") in board,
+          label, "board role icons are Tank, Healer, Melee or Ranged", set(board))
     click(head(ns, "tab2Hit"))
     tab = role_textures(r"s\d+R")
-    check(tab and set(tab) <= allowed and icon("DPS") in tab, label, "Signups tab role icons are Tank, Healer or DPS", set(tab))
+    check(tab and set(tab) <= allowed and icon("MELEE") in tab and icon("RANGED") in tab,
+          label, "Signups tab role icons are Tank, Healer, Melee or Ranged", set(tab))
     words = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
     check("Melee" not in words and "Ranged" not in words and "MELEE" not in words and "RANGED" not in words, label, "Signups tab: no Melee or Ranged", words[:200])
+
+
+def t_roster_role_icons(label):
+    """Priest and other ranged/melee/healer/tank role icons render accurately in both group slots and the SIGNUPS pool
+    (and on the Signups tab), matching K.raidCounts."""
+    members = [
+        # Group 1: Priest Healer, Priest generic DPS (Shadow), Priest generic DPS (no spec), Warrior generic DPS, Rogue generic DPS
+        {"guid": F.guid(0x90), "name": "TestpriestH", "class": "PRIEST", "role": "HEALER", "spec": "Holy", "party": 1, "slot": 1, "signed": True},
+        {"guid": F.guid(0x91), "name": "TestpriestS", "class": "PRIEST", "role": "DPS", "spec": "Shadow", "party": 1, "slot": 2, "signed": True},
+        {"guid": F.guid(0x92), "name": "TestpriestN", "class": "PRIEST", "role": "DPS", "spec": None, "party": 1, "slot": 3, "signed": True},
+        {"guid": F.guid(0x93), "name": "TestwarD", "class": "WARRIOR", "role": "DPS", "spec": None, "party": 1, "slot": 4, "signed": True},
+        {"guid": F.guid(0x94), "name": "TestrogD", "class": "ROGUE", "role": "DPS", "spec": "Combat", "party": 1, "slot": 5, "signed": True},
+        # Group 2: Mage/Warlock/Hunter generic DPS, Warrior Tank, Druid ranged DPS (dpsType)
+        {"guid": F.guid(0x95), "name": "TestmageD", "class": "MAGE", "role": "DPS", "spec": None, "party": 2, "slot": 1, "signed": True},
+        {"guid": F.guid(0x96), "name": "TestlockD", "class": "WARLOCK", "role": "DPS", "spec": None, "party": 2, "slot": 2, "signed": True},
+        {"guid": F.guid(0x97), "name": "TesthuntD", "class": "HUNTER", "role": "DPS", "spec": None, "party": 2, "slot": 3, "signed": True},
+        {"guid": F.guid(0x98), "name": "TestwarT", "class": "WARRIOR", "role": "TANK", "spec": "Protection", "party": 2, "slot": 4, "signed": True},
+        {"guid": F.guid(0x99), "name": "TestdruR", "class": "DRUID", "role": "DPS", "dpsType": "ranged", "spec": None, "party": 2, "slot": 5, "signed": True},
+        # SIGNUPS pool: own Priest (generic DPS), Priest (spec-only Holy -> healer), Priest (HEALER), Paladin (generic DPS), Shaman (melee dpsType), role-less
+        {"guid": F.ME, "name": "Testchar", "class": "PRIEST", "role": "DPS", "spec": "Shadow", "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9a), "name": "TestpoolH1", "class": "PRIEST", "role": None, "spec": "Holy", "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9b), "name": "TestpoolH2", "class": "PRIEST", "role": "HEALER", "spec": "Discipline", "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9c), "name": "TestpalD", "class": "PALADIN", "role": "DPS", "spec": None, "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9d), "name": "TestshaM", "class": "SHAMAN", "role": "DPS", "dpsType": "melee", "spec": None, "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9e), "name": "Testnone", "class": "PRIEST", "role": None, "spec": None, "party": None, "slot": None, "signed": True},
+    ]
+    ros = {"rosters": [{"group": 1, "members": members}]}
+    lua, ns = invite_rt(label, rosters=ros)
+    icon = lambda r: ev(lua, "function(ns, r) return ns.ui.K.ROLE_ICON[r] end", ns, r)
+    def row_tex(prefix):
+        w = body(ns, prefix + "R")
+        return w.img.GetTexture(w.img) if (w is not None and w.img is not None and shown(w.img)) else None
+
+    # Group slots
+    check(row_tex("g1m1") == icon("HEALER"), label, "group Priest HEALER -> healer icon", row_tex("g1m1"))
+    check(row_tex("g1m2") == icon("RANGED"), label, "group Priest Shadow DPS -> ranged icon", row_tex("g1m2"))
+    check(row_tex("g1m3") == icon("RANGED"), label, "group Priest generic DPS (no spec) -> ranged icon", row_tex("g1m3"))
+    check(row_tex("g1m4") == icon("MELEE"), label, "group Warrior generic DPS -> melee icon", row_tex("g1m4"))
+    check(row_tex("g1m5") == icon("MELEE"), label, "group Rogue generic DPS -> melee icon", row_tex("g1m5"))
+    check(row_tex("g2m1") == icon("RANGED"), label, "group Mage generic DPS -> ranged icon", row_tex("g2m1"))
+    check(row_tex("g2m2") == icon("RANGED"), label, "group Warlock generic DPS -> ranged icon", row_tex("g2m2"))
+    check(row_tex("g2m3") == icon("RANGED"), label, "group Hunter generic DPS -> ranged icon", row_tex("g2m3"))
+    check(row_tex("g2m4") == icon("TANK"), label, "group Warrior TANK -> tank icon", row_tex("g2m4"))
+    check(row_tex("g2m5") == icon("RANGED"), label, "group Druid dpsType=ranged -> ranged icon", row_tex("g2m5"))
+
+    # SIGNUPS pool
+    pool_by_name = {text(body(ns, "p%dN" % i)): "p%d" % i for i in range(1, 20) if shown(body(ns, "p%dN" % i))}
+    check(row_tex(pool_by_name["Testchar"]) == icon("RANGED"), label, "pool own Priest DPS -> ranged icon", row_tex(pool_by_name["Testchar"]))
+    check(row_tex(pool_by_name["TestpoolH1"]) == icon("HEALER"), label, "pool Priest spec=Holy (no role) -> healer icon", row_tex(pool_by_name["TestpoolH1"]))
+    check(row_tex(pool_by_name["TestpoolH2"]) == icon("HEALER"), label, "pool Priest HEALER -> healer icon", row_tex(pool_by_name["TestpoolH2"]))
+    check(row_tex(pool_by_name["TestpalD"]) == icon("MELEE"), label, "pool Paladin generic DPS -> melee icon", row_tex(pool_by_name["TestpalD"]))
+    check(row_tex(pool_by_name["TestshaM"]) == icon("MELEE"), label, "pool Shaman dpsType=melee -> melee icon", row_tex(pool_by_name["TestshaM"]))
+    check(row_tex(pool_by_name["Testnone"]) is None and text(body(ns, pool_by_name["Testnone"] + "R-")) == "-",
+          label, "pool role-less Priest -> dash, no icon")
+
+    # Signups tab
+    click(head(ns, "tab2Hit"))
+    tab_by_name = {text(body(ns, "s%dN" % i)): "s%d" % i for i in range(1, 30) if shown(body(ns, "s%dN" % i))}
+    check(row_tex(tab_by_name["Testchar"]) == icon("RANGED"), label, "signups tab Priest DPS -> ranged icon", row_tex(tab_by_name["Testchar"]))
+    check(row_tex(tab_by_name["TestpoolH1"]) == icon("HEALER"), label, "signups tab Priest spec=Holy -> healer icon", row_tex(tab_by_name["TestpoolH1"]))
+    check(row_tex(tab_by_name["TestwarD"]) == icon("MELEE"), label, "signups tab Warrior generic DPS -> melee icon", row_tex(tab_by_name["TestwarD"]))
+    check(not errors(ns), label, "roster role icons: no errors", errors(ns))
 
 
 def t_characters_last_upload(label):
@@ -4678,7 +4742,7 @@ def t_ml_frame_backdrop(label):
 
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,

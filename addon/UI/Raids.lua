@@ -845,7 +845,7 @@ local function memberRow(c, key, x, y, w, h, m, o)
   end
   c:classIcon(key .. "I", x + 8, y, 14, m.class, { mid = h })
   c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 })
-  c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, ns.raidRole(m.role), { mid = h })
+  c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, K.memberRoleIcon(m), { mid = h })
 end
 
 local function drawRoster(c, st, bw, bh)
@@ -882,7 +882,7 @@ local function drawRoster(c, st, bw, bh)
       c:classIcon("s" .. i .. "I", xs[1], ry, 14, m.class, { mid = 28 })
       c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = K.classHex(m.class), mid = 28 })
       c:text("s" .. i .. "S", m.spec or "-", xs[2], ry, { size = 12, color = "ink2", mid = 28 })
-      c:roleIcon("s" .. i .. "R", xs[3], ry, 13, ns.raidRole(m.role), { mid = 28 })
+      c:roleIcon("s" .. i .. "R", xs[3], ry, 13, K.memberRoleIcon(m), { mid = 28 })
       c:text("s" .. i .. "G", m.party and ("Group " .. m.party) or "not placed", xs[4], ry, { size = 12, color = "ink3", mid = 28 })
       c:hline("s" .. i .. "L", 0, ry + 28, bw)
     end

@@ -100,20 +100,38 @@ end
 -- too. No members to read (the roster section isn't loaded) but a DPS count: one DPS cell. Returns { { role, n }, ... }.
 K.COUNT_CELLS = { "TANK", "HEALER", "MELEE", "RANGED" }
 local MELEE_CLASS = { WARRIOR = true, ROGUE = true, PALADIN = true }
+local function memberClass(m)
+  return K.classToken(m.class) or (type(m.class) == "string" and m.class:upper() or nil)
+end
 local function memberRaidRole(m)
-  return ns.raidRole(m.role) or ns.raidRole(ns.specRole and ns.specRole(m.class, m.spec))
+  if type(m) ~= "table" then return nil end
+  local cls = memberClass(m)
+  return ns.raidRole(m.role) or ns.raidRole(ns.specRole and ns.specRole(cls, m.spec))
 end
 function K.memberDpsType(m)
-  if m.class == "HUNTER" then return "ranged" end
+  if type(m) ~= "table" then return nil end
+  local cls = memberClass(m) or ""
+  if cls == "HUNTER" then return "ranged" end
   local v = ns.dpsTypeValue and ns.dpsTypeValue(m.dpsType)
   if v then return v end
-  local r = type(m.role) == "string" and m.role:upper() or ""
+  local r = type(m.role) == "string" and (m.role:gsub("^%s+", ""):gsub("%s+$", "")):upper() or ""
   if r == "MELEE" then return "melee" elseif r == "RANGED" then return "ranged" end
-  local t = ns.dpsType and ns.dpsType(m.class, m.spec)
+  local t = ns.dpsType and ns.dpsType(cls, m.spec)
   if t then return t end
-  if MELEE_CLASS[m.class or ""] then return "melee" end
-  if m.class == "DRUID" or m.class == "SHAMAN" then return nil end
+  if MELEE_CLASS[cls] then return "melee" end
+  if cls == "DRUID" or cls == "SHAMAN" then return nil end
   return "ranged"
+end
+-- The role icon key for a roster member: TANK, HEALER, MELEE, RANGED, DPS, or nil (no role and no spec).
+-- Matches K.raidCounts so a member's row icon agrees with the roster counts and ranged DPS never show the melee sword.
+function K.memberRoleIcon(m)
+  local role = memberRaidRole(m)
+  if not role then return nil end
+  if role ~= "DPS" then return role end
+  local ty = K.memberDpsType(m)
+  if ty == "ranged" then return "RANGED" end
+  if ty == "melee" then return "MELEE" end
+  return "DPS"
 end
 function K.raidCounts(raid)
   local counts = raid and raid.counts
