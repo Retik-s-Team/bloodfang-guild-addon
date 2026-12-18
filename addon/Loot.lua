@@ -34,7 +34,12 @@ local BOSS_NPC = {
 
 local function db() return ns.db() end
 local function now() return GetServerTime() end
-local function changed() for _, fn in ipairs(loot.onChange) do pcall(fn) end end
+local function changed()
+  for _, fn in ipairs(loot.onChange) do
+    local ok, err = pcall(fn)
+    if not ok and ns.ui and ns.ui.errors then ns.ui.errors[#ns.ui.errors + 1] = "loot.onChange: " .. tostring(err) end
+  end
+end
 loot.changed = changed
 local function pass(ok, ...) if ok then return ... end end
 local function call(fn, ...) if type(fn) ~= "function" then return nil end return pass(pcall(fn, ...)) end
@@ -75,8 +80,10 @@ function loot.isML()
   end
   local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return false end
-  if party == 0 then return true end
-  return raid ~= nil and call(UnitIsUnit, "raid" .. raid, "player") == true
+  if type(raid) == "number" and not ns.unusable(raid) and raid > 0 then
+    return call(UnitIsUnit, "raid" .. raid, "player") == true
+  end
+  return type(party) == "number" and not ns.unusable(party) and party == 0
 end
 function loot.isLeader() return call(UnitIsGroupLeader, "player") == true end
 

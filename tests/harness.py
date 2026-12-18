@@ -177,7 +177,12 @@ UnitName = function(u) if u == "player" then return E2E_NAME or "Testchar", nil 
 local unitClass = UnitClass
 UnitClass = function(u) if u == nil or u == "player" then return unitClass(u) end local m = raidMember(u) or partyMember(u) if m then return m[2], m[2] end end
 date = os.date
-UnitIsUnit = function(a, b) return a == b end
+UnitIsUnit = function(a, b)
+  if a == b then return true end
+  local ga, gb = UnitGUID(a), UnitGUID(b)
+  if issecretvalue and (issecretvalue(ga) or issecretvalue(gb)) then return false end
+  return ga ~= nil and ga == gb
+end
 GetLootMethod = function() return E2E_LOOT_METHOD or "group", E2E_ML_PARTY, E2E_ML_RAID end
 GetNumLootItems = function() return E2E_LOOT and #E2E_LOOT or 0 end
 -- E2E_LOOT = { { item = id, name = "...", quality = 4, icon = fileId }, ... }

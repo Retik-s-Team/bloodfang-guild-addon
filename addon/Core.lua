@@ -300,7 +300,7 @@ function ns.getLootMethod()
   local fn = (C_PartyInfo and C_PartyInfo.GetLootMethod) or GetLootMethod
   if type(fn) ~= "function" then return nil end
   local ok, method, party, raid = pcall(fn)
-  if not ok then return nil end
+  if not ok or ns.unusable(method) then return nil end
   if method == "master" or (Enum and Enum.LootMethod and method == Enum.LootMethod.Masterlooter) or method == 2 then
     return "master", party, raid
   end
@@ -388,25 +388,43 @@ function group.chatChannel()
   return nil
 end
 -- Current master looter when loot method is "master": shortName, unit, isMe.
+-- In a raid (or whenever raid > 0), resolve the raid index before party == 0: on WoW Forever,
+-- C_PartyInfo.GetLootMethod() returns (2, 0, <raidIndex>) even on non-master-looter raid members.
 function group.masterLooter()
   local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return nil end
-  if party == 0 then
-    return gShort(gUnitName("player")), "player", true
-  end
-  if raid ~= nil then
-    local unit = "raid" .. raid
-    local isMe = gYes(UnitIsUnit, unit, "player") == true
+  local raidIdx = (type(raid) == "number" and not ns.unusable(raid) and raid > 0) and raid or nil
+  local partyIdx = (type(party) == "number" and not ns.unusable(party)) and party or nil
+  if raidIdx ~= nil then
+    local unit = "raid" .. raidIdx
+    local isMeVal = gYes(UnitIsUnit, unit, "player")
     local n = gUnitName(unit)
     if not n and type(GetRaidRosterInfo) == "function" then
-      local rn = gCall(GetRaidRosterInfo, raid)
+      local rn = gCall(GetRaidRosterInfo, raidIdx)
       if type(rn) == "string" and not ns.unusable(rn) and rn ~= "" then n = rn end
+    end
+    local isMe
+    if isMeVal ~= nil then
+      isMe = isMeVal
+    else
+      local ug, pg = gUnitGuid(unit), gUnitGuid("player")
+      local pn = gUnitName("player")
+      if ug and pg then
+        isMe = (ug == pg)
+      elseif n and pn then
+        isMe = (gShort(n):lower() == gShort(pn):lower())
+      else
+        isMe = false
+      end
     end
     if not n and isMe then n = gUnitName("player") end
     return gShort(n), unit, isMe
   end
-  if party ~= nil then
-    local unit = "party" .. party
+  if partyIdx == 0 then
+    return gShort(gUnitName("player")), "player", true
+  end
+  if partyIdx ~= nil and partyIdx > 0 then
+    local unit = "party" .. partyIdx
     return gShort(gUnitName(unit)), unit, false
   end
   return nil
@@ -416,33 +434,49 @@ end
 function group.members()
   local out = {}
   local method, mlParty, mlRaid = ns.getLootMethod()
+  local mlRaidIdx = (type(mlRaid) == "number" and not ns.unusable(mlRaid) and mlRaid > 0) and mlRaid or nil
+  local mlPartyIdx = (type(mlParty) == "number" and not ns.unusable(mlParty)) and mlParty or nil
   if group.isInRaid() then
     local n = group.size()
     local limit = n > 0 and n or 40
+    local pg = gUnitGuid("player")
+    local pn = gShort(gUnitName("player"))
+    local pnLow = pn and pn:lower() or nil
+    local hasMe = false
     for i = 1, limit do
       local unit = "raid" .. i
       local rname, _, _, _, _, rclass, _, _, _, _, isML = gCall(GetRaidRosterInfo, i)
       local name = (type(rname) == "string" and not ns.unusable(rname) and rname ~= "") and rname or nil
       local class = (type(rclass) == "string" and not ns.unusable(rclass) and rclass ~= "") and rclass or nil
+      local isMeUnit = gYes(UnitIsUnit, unit, "player") == true
       if not name then name = gUnitName(unit) end
+      if not name and isMeUnit then name = gUnitName("player") end
       if name then
-        if not class then class = gUnitClass(unit) end
-        out[#out + 1] = { name = gShort(name), guid = gUnitGuid(unit), class = class, unit = unit,
-          isML = (isML == true) or (method == "master" and mlRaid == i) }
+        if not class then class = gUnitClass(unit) or (isMeUnit and gUnitClass("player") or nil) end
+        local sn = gShort(name)
+        local ug = gUnitGuid(unit) or (isMeUnit and pg or nil)
+        if isMeUnit or (ug and pg and ug == pg) or (sn and pnLow and sn:lower() == pnLow) then hasMe = true end
+        local mlFlag = (not ns.unusable(isML)) and isML == true
+        out[#out + 1] = { name = sn, guid = ug, class = class, unit = unit,
+          isML = mlFlag or (method == "master" and mlRaidIdx == i) }
       elseif i > n then
         break
       end
     end
+    if not hasMe and pn then
+      local _, _, meML = group.masterLooter()
+      out[#out + 1] = { name = pn, guid = pg, class = gUnitClass("player"), unit = "player", isML = meML == true }
+    end
   else
     local pn = gUnitName("player")
     out[1] = { name = gShort(pn), guid = gUnitGuid("player"), class = gUnitClass("player"), unit = "player",
-      isML = (method == "master" and mlParty == 0) }
+      isML = (method == "master" and mlPartyIdx == 0) }
     for i = 1, 4 do
       local unit = "party" .. i
       local n = gUnitName(unit)
       if n then
         out[#out + 1] = { name = gShort(n), guid = gUnitGuid(unit), class = gUnitClass(unit), unit = unit,
-          isML = (method == "master" and mlParty == i) }
+          isML = (method == "master" and mlPartyIdx == i) }
       end
     end
   end

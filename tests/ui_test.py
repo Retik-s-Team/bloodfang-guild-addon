@@ -1324,12 +1324,14 @@ def t_ml_popup(label):
     check(abs(pr[0] - (lr[0] + lr[2] + 16)) < 1, label, "ml-e docked right of the loot window")
     check(text(popw(ns, "title")) == "Ragnaros · 3 items to decide", label, "ml-e title", text(popw(ns, "title")))
     check(text(popw(ns, "mlChip").label) == "MASTER LOOTER ONLY", label, "ml-e master looter only")
-    check(text(popw(ns, "eye")).startswith("Only you see this window: you are the master looter and the loot method is Master loot."), label, "ml-e who sees it")
-    check(text(popw(ns, "src")).startswith("Wishlists from the site · Phase 1 · locked lists of raid members · signed data, synced "), label, "ml-e source", text(popw(ns, "src")))
-    # Optional raid lock window: shows "Lists frozen until <local time>" when window.until is present.
+    check(popw(ns, "eye") is None or not shown(popw(ns, "eye")), label, "ml-e explainer banner removed")
+    check(popw(ns, "src") is None or not shown(popw(ns, "src")), label, "ml-e wishlist source line removed without window")
+    # Optional raid lock window: shows ONLY "Lists frozen until <local time>" when window.until is present.
     lua.eval("function(ns) local w = ns.feed.get('wishlists') w.window = { from = '2026-12-15T16:00:00Z', ['until'] = '2026-12-16T01:00:00Z' } ns.ui.drawPopup() end")(ns)
-    check("Lists frozen until " in text(popw(ns, "src")), label, "ml-e source with window", text(popw(ns, "src")))
+    check(text(popw(ns, "src")).startswith("Lists frozen until ") and "Wishlists from the site" not in text(popw(ns, "src")),
+          label, "ml-e source with window", text(popw(ns, "src")))
     lua.eval("function(ns) local w = ns.feed.get('wishlists') w.window = nil ns.ui.drawPopup() end")(ns)
+    check(popw(ns, "src") is None or not shown(popw(ns, "src")), label, "ml-e source hidden again when window cleared")
     check(text(popw(ns, "itN")) == "[Dragon's Blood Cape]" and text(popw(ns, "itBind")) == "Binds when picked up", label, "ml-e item")
     check([text(popw(ns, "rk%dN" % i)) for i in (1, 2, 3)] == ["1", "2", "4"], label, "ml-e ranks with gaps")
     check(text(popw(ns, "rk1C")) == "3 tied" and text(popw(ns, "rk3C")) == "3 raiders", label, "ml-e counts")
@@ -1344,11 +1346,12 @@ def t_ml_popup(label):
     ms = popw(ns, "msos")
     check(not ms.IsEnabled(ms) and text(popw(ns, "msosSub")).startswith("Locked: MS / OS opens only after every raider listed here has passed"), label, "ml-e MS / OS locked")
     b = popw(ns, "bank")
-    check(not b.IsEnabled(b) and text(popw(ns, "bankW")) == "Testtide" and text(popw(ns, "deW")) == "Testfrost", label, "ml-e Bank off, banker and enchanter")
-    check(text(popw(ns, "bankSub")).startswith("Bank is off: only bind-on-equip items go to the bank. This one binds when picked up."), label, "ml-e bank rule")
+    de = popw(ns, "de")
+    check(not b.IsEnabled(b) and text(b.c.w.w) == "Testtide" and text(de.c.w.w) == "Testfrost", label, "ml-e Bank off, banker and enchanter")
+    check(popw(ns, "bankSub") is None or not shown(popw(ns, "bankSub")), label, "ml-e bank help paragraph removed")
     check(text(popw(ns, "q1N")) == "[Sulfuras, Hand of Ragnaros]" and text(popw(ns, "q1Tag")) == "Council item", label, "ml-e council item queued")
     check(text(popw(ns, "q2Tag")) == "Not on any list · BoE" and shown(popw(ns, "q2Open")), label, "ml-e BoE item queued")
-    check(text(popw(ns, "foot")) == "Only items that still need a decision are listed." and text(popw(ns, "tracker").label) == "Open loot tracker", label, "ml-e footer")
+    check((popw(ns, "foot") is None or not shown(popw(ns, "foot"))) and text(popw(ns, "tracker").label) == "Open loot tracker", label, "ml-e footer")
     check(popw(ns, "close") is not None and shown(popw(ns, "close")), label, "ml-e popup has a close X")
     # the council item: Open shows the council's choice of any raid member
     click(popw(ns, "q1Open"))
@@ -1366,8 +1369,8 @@ def t_ml_popup(label):
     check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide" and text(popw(ns, "itBind")) == "Binds when equipped", label, "ml-e2 item")
     check(text(popw(ns, "noLine").label).startswith(ns.ui.K.paint("ink", "No raid member here has this on a locked list.")), label, "ml-e2 nobody listed")
     ms, b = popw(ns, "msos"), popw(ns, "bank")
-    check(ms.IsEnabled(ms) and b.IsEnabled(b) and text(popw(ns, "bankSub")).startswith("Bank is on: this item binds when equipped."), label, "ml-e2 MS / OS and Bank on")
-    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 60 s" and text(popw(ns, "msosHelp")) == "MS is /roll 100, OS is /roll 99. Any MS roll beats every OS roll.",
+    check(ms.IsEnabled(ms) and b.IsEnabled(b) and (popw(ns, "bankSub") is None or not shown(popw(ns, "bankSub"))), label, "ml-e2 MS / OS and Bank on")
+    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 60 s" and (popw(ns, "msosHelp") is None or not shown(popw(ns, "msosHelp"))),
           label, "ml-e2 MS / OS copy")
     click(b)
     r = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.decision, r.wname end end end" % F.BINDINGS, ns)
@@ -4207,11 +4210,117 @@ def t_own_dialogs(label):
     check(not errors(ns), label, "own dialogs no UI errors", errors(ns))
 
 
+def t_ml_fixes_pr51(label):
+    """Owner-reported PR 51 fixes: ML and non-ML both see the MS / OS roll prompt under Forever GetLootMethod (2, 0, 1),
+    Bank and Disenchant labels/icons render above their buttons, and bind text never overlaps the Prompt open badge."""
+    # 1. Bug 2 + Bug 1: Start MS / OS roll shows "Roll for loot" for both the ML and a non-ML raid member.
+    lua_ml, ns_ml = F._ml_rt(label, ml=True)
+    lua_ml.execute("C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }")
+    F.loot_frame(lua_ml)
+    F.ml_loot(lua_ml, [F.BINDINGS])
+    lua_ml.execute("E2E_SENT = {}")
+    click(popw(ns_ml, "msos"))
+    rp_ml = ns_ml.ui.rollPrompt
+    check(shown(rp_ml) and text(promptw(ns_ml, "title")) == "Roll for loot", label, "ML sees Roll for loot prompt after msosStart")
+    check([text(promptw(ns_ml, k).label) for k in ("ms", "os", "pass")] == ["MS (/roll 100)", "OS (/roll 99)", "Pass"],
+          label, "ML roll prompt buttons")
+    check(not errors(ns_ml), label, "ML roll prompt no UI errors", errors(ns_ml))
+    sent_mlps = [m["msg"] for m in F._py(lua_ml.globals().E2E_SENT) if m["msg"].startswith("MLP:")]
+    check(len(sent_mlps) == 1, label, "ML broadcast one MLP", sent_mlps)
+
+    # Non-ML raid member (raid2) receiving the MLP with Forever GetLootMethod returning (2, 0, 1) (raid1 = Testwin = ML).
+    lua_r, ns_r = F._ml_rt(label, ml=False)
+    lua_r.execute("""
+    E2E_RAID[1], E2E_RAID[2] = E2E_RAID[2], E2E_RAID[1]
+    E2E_RAID[1][5] = true
+    E2E_RAID[2][5] = false
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    """)
+    F.deliver(lua_r, ns_r, sent_mlps[0], "Testwin")
+    rp_r = ns_r.ui.rollPrompt
+    check(shown(rp_r) and text(promptw(ns_r, "title")) == "Roll for loot", label, "non-ML raid member sees Roll for loot prompt")
+    check([text(promptw(ns_r, k).label) for k in ("ms", "os", "pass")] == ["MS (/roll 100)", "OS (/roll 99)", "Pass"],
+          label, "non-ML roll prompt buttons")
+    check(not errors(ns_r), label, "non-ML roll prompt no UI errors", errors(ns_r))
+
+    # ML still sees Roll for loot prompt even when raid unit names are secret on Forever.
+    lua_sec, ns_sec = F._ml_rt(label, ml=True)
+    lua_sec.execute("""
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    """)
+    F.loot_frame(lua_sec)
+    F.ml_loot(lua_sec, [F.BINDINGS])
+    lua_sec.execute("""
+    local SECRET = setmetatable({}, { __index = function() error("secret") end })
+    issecretvalue = function(v) return rawequal(v, SECRET) end
+    canaccessvalue = function(v) return not rawequal(v, SECRET) end
+    local origUN = UnitName
+    UnitName = function(u) if u == "player" then return origUN(u) end return SECRET end
+    GetRaidRosterInfo = function(i) if E2E_RAID and E2E_RAID[i] then return SECRET, 0, 1, 60, "Priest", "PRIEST", "Zone", true, false, nil, i == 1 end end
+    """)
+    k_sec = F.row_k(lua_sec, ns_sec, F.BINDINGS)
+    ev(lua_sec, "function(ns, k) ns.ml.msosStart(k) ns.ui.drawPrompt() end", ns_sec, k_sec)
+    check(shown(ns_sec.ui.rollPrompt) and text(promptw(ns_sec, "title")) == "Roll for loot",
+          label, "ML sees Roll for loot prompt with secret raid unit names")
+
+    # 2. Bug 3: Bank and Disenchant labels, icons, class icons and target names render ABOVE the button background.
+    for frame_name, bank_enabled in (("ml-e", False), ("ml-e2", True)):
+        lua_b, ns_b = F.build(label, frame_name)
+        d = F.dump_json(lua_b)
+        by_id = {n["id"]: n for n in d["nodes"]}
+        for key, label_prefix, who in (("bank", "Bank · give to", "Testtide"), ("de", "Disenchant · give to", "Testfrost")):
+            btn = popw(ns_b, key)
+            parented = ev(lua_b, "function(b) return b.c.w.l:GetParent() == b and b.c.w.w:GetParent() == b "
+                                 "and b.c.w.ic.img:GetParent() == b and b.c.w.ci.img:GetParent() == b end", btn)
+            check(parented is True, label, frame_name, key, "button contents parented to button")
+            check(text(btn.c.w.l) == label_prefix and text(btn.c.w.w) == who,
+                  label, frame_name, key, "button text set", text(btn.c.w.l), text(btn.c.w.w))
+            bg_id = "GuildaddonLootPopup.%s.bg" % key
+            l_id = "GuildaddonLootPopup.%s.l" % key
+            w_id = "GuildaddonLootPopup.%s.w" % key
+            ic_id = "GuildaddonLootPopup.%s.ic.img" % key
+            ci_id = "GuildaddonLootPopup.%s.ci.img" % key
+            for nid in (bg_id, l_id, w_id, ic_id, ci_id):
+                check(nid in by_id, label, frame_name, key, "visible in dump", nid)
+            bg_ord = by_id[bg_id]["order"]
+            for nid in (l_id, w_id, ic_id, ci_id):
+                check(by_id[nid]["order"] > bg_ord, label, frame_name, key, "draws above button bg", nid, by_id[nid]["order"], bg_ord)
+        check(bool(popw(ns_b, "bank").IsEnabled(popw(ns_b, "bank"))) == bank_enabled, label, frame_name, "bank enabled state")
+    # Unset banker/enchanter ("· not set") renders above button background too.
+    lua_u, ns_u = F._ml_rt(label, ml=True, banker=None, enchanter=None)
+    F.loot_frame(lua_u)
+    F.ml_loot(lua_u, [F.BINDINGS])
+    du = F.dump_json(lua_u)
+    by_idu = {n["id"]: n for n in du["nodes"]}
+    for key, want in (("bank", "Bank · not set"), ("de", "Disenchant · not set")):
+        check(text(popw(ns_u, key).c.w.l) == want, label, "unset button text", key, text(popw(ns_u, key).c.w.l))
+        check(by_idu["GuildaddonLootPopup.%s.l" % key]["order"] > by_idu["GuildaddonLootPopup.%s.bg" % key]["order"],
+              label, "unset button text draws above bg", key)
+
+    # 3. Bug 4: item header bind text never overlaps "Prompt open · 3:03" badge, and MS/OS round omits prHelp.
+    lua_o, ns_o = F._ml_rt(label, ml=True)
+    lua_o.globals().E2E_FIRE("START_LOOT_ROLL", 1, 185000)  # 3:05 roll window
+    F.loot_frame(lua_o)
+    F.ml_loot(lua_o, [F.BINDINGS])
+    click(popw(ns_o, "msos"))
+    lua_o.globals().E2E_ADVANCE(2)  # Prompt open · 3:03
+    ns_o.ui.drawPopup()
+    check(text(popw(ns_o, "promptChip").label) == "Prompt open · 3:03", label, "3:03 badge", text(popw(ns_o, "promptChip").label))
+    check(popw(ns_o, "prHelp") is None or not shown(popw(ns_o, "prHelp")), label, "MS/OS round omits prHelp")
+    rn = rect(lua_o, popw(ns_o, "itN"))
+    rb = rect(lua_o, popw(ns_o, "itBind"))
+    rc = rect(lua_o, popw(ns_o, "promptChip").bg)
+    check(rn[0] + rn[2] <= rc[0] + 0.5, label, "item name does not overlap Prompt open badge", rn, rc)
+    check(rb[0] + rb[2] <= rc[0] + 0.5, label, "bind text does not overlap Prompt open badge", rb, rc)
+    check(rn[1] + rn[3] <= rb[1] + 0.5, label, "item name and bind text do not overlap vertically", rn, rb)
+    check(not errors(ns_o), label, "overlap check no UI errors", errors(ns_o))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
+         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

@@ -41,7 +41,11 @@ local function short(n) if type(n) ~= "string" or n == "" then return nil end re
 local function lower(n) return n and n:lower() or nil end
 local function changed() if loot.changed then loot.changed() end end
 local function utf8len(s) local _, n = s:gsub("[^\128-\191]", "") return n end
-local function me() return short(call(UnitName, "player")) end
+local function me()
+  local n = call(UnitName, "player")
+  if type(n) ~= "string" or (ns.unusable and ns.unusable(n)) then return nil end
+  return short(n)
+end
 local function store() local d = db() d.loot = d.loot or { sessions = {} } return d.loot end
 
 -- ---------- reasons and roll time ----------
@@ -75,9 +79,13 @@ function ml.mlName()
   if ns.group and ns.group.masterLooter then return (ns.group.masterLooter()) end
   local method, party, raid = ns.getLootMethod()
   if method ~= "master" then return nil end
-  if party == 0 then return me() end
-  if raid then return short(call(UnitName, "raid" .. raid)) end
-  if party then return short(call(UnitName, "party" .. party)) end
+  if type(raid) == "number" and not (ns.unusable and ns.unusable(raid)) and raid > 0 then
+    return short(call(UnitName, "raid" .. raid))
+  end
+  if type(party) == "number" and not (ns.unusable and ns.unusable(party)) then
+    if party == 0 then return me() end
+    if party > 0 then return short(call(UnitName, "party" .. party)) end
+  end
 end
 function ml.isMasterLoot() return ns.getLootMethod() == "master" end
 local function fromML(sender) local m = ml.mlName() return m ~= nil and lower(short(sender)) == lower(m) end
@@ -553,7 +561,7 @@ end
 -- ---------- prompt rounds (master looter side) ----------
 local function slotLink(k)
   for slot = 1, call(GetNumLootItems) or 0 do
-    if loot.slotRow and loot.slotRow(slot) == k then return call(GetLootSlotLink, slot) end
+    if loot.slotRow and loot.slotRow(slot) == k then return usableStr(call(GetLootSlotLink, slot)) end
   end
 end
 local function receive(p) -- the master looter's own copy of a prompt (rules 8: the same prompt as everyone else)
@@ -573,7 +581,7 @@ local function sendPrompt(p)
     end
     flush()
   end
-  if p.set[lower(me())] then receive(p) end
+  if p.all or p.set[lower(me())] then receive(p) end
   -- Raiders without the addon: one raid-chat line for this round, naming them and what to type.
   local noAddon = {}
   for _, n in ipairs(p.names) do if not ml.hasAddon(n) then noAddon[#noAddon + 1] = n end end
@@ -604,6 +612,13 @@ local function open(k, kind, names, f)
   local p = { id = ns.randomHex(3), k = k, item = r.item, iname = r.name, kind = kind, names = names, set = {}, answers = {}, rolls = {},
     secs = ml.rollTime(), rank = f.rank, tied = f.tied, round = f.round or 1, all = f.all, open = true, link = slotLink(k) }
   for _, n in ipairs(names) do p.set[lower(n)] = n end
+  if f.all then
+    local my = me()
+    if my and not p.set[lower(my)] then
+      p.names[#p.names + 1] = my
+      p.set[lower(my)] = my
+    end
+  end
   p.endsAt = clock() + p.secs
   prompts[p.id] = p
   it.prompt = p.id
@@ -873,7 +888,8 @@ function ml.answer(pid, what)
   local code = ({ pass = "P", roll = "R", ms = "M", os = "O" })[what]
   if not code then return nil end
   if what == "pass" then
-    if ml.mlName() == me() then ml.onPass(me()) end
+    local m = ml.mlName()
+    if m and lower(m) == lower(me()) then ml.onPass(me()) end
   else
     local hi = (what == "os") and 99 or 100
     p.rolled = hi

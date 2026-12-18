@@ -6,6 +6,10 @@ so a PR that changes the addon adds a new dated section at the top. CI fails it 
 
 ## 0.3.7 (Dec 15, 2026)
 
+- Fix: master looter detection in a raid now checks the raid looter index before the party index, so non-looter raid members on the WoW Forever client recognize the real master looter and receive roll prompts instead of dropping them (not verified in game).
+- Fix: clicking Start MS / OS roll now always opens the roll prompt for the master looter too, even when raid roster unit names are unavailable or secret, and errors in one loot-change handler no longer hide the prompt (not verified in game).
+- Fix: the Bank and Disenchant buttons on the master-loot popup now draw their icons, labels and target names on top of the button instead of behind it (not verified in game).
+- Change: simplified the master-loot popup (removed the "Only you see this window", wishlist sync source, MS / OS rule, Bank / Disenchant help and footer explainer lines, keeping "Lists frozen until <local time>" only during a raid lock window) and placed the item binding text under the item name so it never overlaps the "Prompt open" badge (not verified in game).
 - Master loot: any guild member in the raid with a wishlist is now eligible for wishlist priority, even if they are not on tonight's raid group roster (raiders outside the guild are skipped with "is not in the guild"; not verified in game).
 
 - Fix: Reload on the Sync now dialog works on clients where reloading the UI is protected (not verified in game).

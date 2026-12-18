@@ -137,15 +137,16 @@ end
 local function drawItem(c, st, it, y)
   local r = st.row
   c:icon("itIc", 12, y + 8, 34, it.icon or r.icon or K.TEX.question)
-  local nm = c:text("itN", "[" .. (it.name or r.name or "?") .. "]", 56, y + 8, { size = 14, color = K.qualityHex(it.quality or r.quality), mid = 34, w = W - 56 - 150 })
-  local nx = 56 + math.min(math.ceil(nm:GetStringWidth()), W - 56 - 150) + 10
-  c:text("itBind", bindText(st), nx, y + 8, { size = 12.5, color = "ink3", mid = 34 })
   local p = st.prompt
+  local chipW = 0
   if p then
-    c:chip("promptChip", W - 12, y + 8, "warn", "Prompt open · " .. mmss(left(p.endsAt)), { right = true, mid = 34 })
+    _, chipW = c:chip("promptChip", W - 12, y + 8, "warn", "Prompt open · " .. mmss(left(p.endsAt)), { right = true, mid = 34 })
   elseif st.last and not st.last.open then
-    c:chip("promptChip", W - 12, y + 8, "warn", "Prompt closed", { right = true, mid = 34 })
+    _, chipW = c:chip("promptChip", W - 12, y + 8, "warn", "Prompt closed", { right = true, mid = 34 })
   end
+  local availW = W - 12 - 56 - (chipW > 0 and (chipW + 10) or 0)
+  c:text("itN", "[" .. (it.name or r.name or "?") .. "]", 56, y + 8, { size = 14, color = K.qualityHex(it.quality or r.quality), w = availW })
+  c:text("itBind", bindText(st), 56, y + 27, { size = 12, color = "ink3", w = availW })
   return y + 50
 end
 
@@ -191,12 +192,12 @@ local function drawRound(c, st, p, y, iw)
   y = y + math.min(#rows, 6) * 32 + 8
   if #rows == 0 then c:text("prNone", "No answers yet.", x, y - 4, { size = 12, color = "ink3" }) y = y + 16 end
   y = y + timeline(c, "tl", x, y, iw, p.open and p.endsAt or 0, p.secs) + 6
-  local help
-  if p.kind == "R" then help = "Each of them got Roll / Pass. If nobody answers in time, that counts as Pass."
-  else help = "Raiders answer MS (/roll 100), OS (/roll 99) or Pass. Any MS roll beats every OS roll. No answer counts as Pass." end
-  local sk = p.kind == "R" and skippedText(st.line)
-  if sk then help = help .. " " .. sk end
-  y = y + wrapText(c, "prHelp", help, x, y, iw) + 4
+  if p.kind == "R" then
+    local help = "Each of them got Roll / Pass. If nobody answers in time, that counts as Pass."
+    local sk = skippedText(st.line)
+    if sk then help = help .. " " .. sk end
+    y = y + wrapText(c, "prHelp", help, x, y, iw) + 4
+  end
   return y
 end
 
@@ -231,6 +232,7 @@ local function drawLine(c, st, y, iw)
     c:button("rollBtn", x, y, ("Roll for the %d at rank %d"):format(n, top.rank), { variant = "pri", disabled = busy, onClick = function()
       api("ml", "rankStart", k)
       UI.drawPopup()
+      UI.drawPrompt()
     end })
     c:text("rollSub", ("Prompts the %d (Roll or Pass) · %d s"):format(n, st.rollTime), x + c.w.rollBtn:GetWidth() + 14, y,
       { size = 12.5, color = "ink3", mid = 26 })
@@ -251,6 +253,7 @@ local function drawMsOs(c, st, y, iw)
   local _, bw = c:button("msos", x, y, "Start MS / OS roll", { variant = locked and "ghost" or "pri", disabled = locked or running, onClick = function()
     api("ml", "msosStart", k)
     UI.drawPopup()
+    UI.drawPrompt()
   end })
   local label
   if running then label = "Running · every raider gets MS / OS / Pass"
@@ -278,9 +281,6 @@ local function drawMsOs(c, st, y, iw)
     if not fits then th = th + 22 end
   end
   y = y + th + 6
-  if not st.top or st.allPassed then
-    y = y + wrapText(c, "msosHelp", "MS is /roll 100, OS is /roll 99. Any MS roll beats every OS roll.", x, y, iw) + 6
-  end
   return y
 end
 
@@ -291,18 +291,24 @@ local function drawBankDE(c, st, y, iw)
   local bankOn = st.boe == true
   local function btn(key, bx, icon, text, who, on, fn)
     local _, cl = api("loot", "member", who)
-    local lb = c:text(key .. "L", text .. (who and " · give to" or " · not set"), bx + 32, y, { size = 12.5, color = on and "ink" or "ink3", mid = 28 })
+    local b = c:button(key, bx, y, "", { variant = "ghost", w = 40, h = 28, disabled = not on, onClick = fn })
+    b.c = b.c or K.canvas(b)
+    local bc = b.c
+    bc:begin()
+    local ic = bc:icon("ic", 10, 6, 16, icon)
+    for _, part in ipairs(ic._parts or {}) do part:SetAlpha(on and 1 or .65) end
+    local lb = bc:text("l", text .. (who and " · give to" or " · not set"), 32, 0, { size = 12.5, color = on and "ink" or "ink3", mid = 28 })
     local w = 32 + math.ceil(lb:GetStringWidth()) + 12
     if who then
-      local lx = bx + w - 4
-      local ci = c:classIcon(key .. "CI", lx, y + 6, 16, cl)
-      for _, part in ipairs(ci._parts or {}) do part:SetAlpha(on and 1 or .45) end
-      local wn = c:text(key .. "W", who, lx + 20, y, { size = 13, color = on and K.classHex(cl) or "ink3", mid = 28 })
-      w = lx + 20 + math.ceil(wn:GetStringWidth()) + 12 - bx
+      local lx = w - 4
+      local ci = bc:classIcon("ci", lx, 6, 16, cl)
+      for _, part in ipairs(ci._parts or {}) do part:SetAlpha(on and 1 or .65) end
+      local wn = bc:text("w", who, lx + 20, 0, { size = 13, color = on and K.classHex(cl) or "ink3", mid = 28 })
+      w = lx + 20 + math.ceil(wn:GetStringWidth()) + 12
     end
-    c:button(key, bx, y, "", { variant = "ghost", w = w, h = 28, disabled = not on, onClick = fn })
-    local ic = c:icon(key .. "Ic", bx + 10, y + 6, 16, icon)
-    for _, part in ipairs(ic._parts or {}) do part:SetAlpha(on and 1 or .45) end
+    bc:finish()
+    b:SetWidth(w)
+    if b.styleOpts then b.styleOpts.w = w end
     return w
   end
   -- Before every raider listed here passed, Bank and Disenchant are an override: the tracker's panel asks for the reason.
@@ -318,19 +324,7 @@ local function drawBankDE(c, st, y, iw)
     y = y + 34
     btn("de", x, K.TEX.disenchant, "Disenchant", ench, true, deFn)
   end
-  y = y + 36
-  local t
-  if bankOn then t = "Bank is on: this item binds when equipped."
-  elseif st.boe == false then t = "Bank is off: only bind-on-equip items go to the bank. This one binds when picked up."
-  else t = "Bank is off: the addon can't tell whether this item binds when equipped." end
-  t = t .. " Banker and enchanter are set in Settings > Loot."
-  local away = {}
-  if banker and not st.bankerHere and bankOn then away[#away + 1] = banker end
-  if ench and not st.enchanterHere then away[#away + 1] = ench end
-  if #away > 0 then t = t .. " " .. joinNames(away) .. (#away == 1 and " isn't" or " aren't") .. " in the raid: the button records the decision and you give the item by hand." end
-  if not banker or not ench then t = t .. " An empty field records the decision only; you give the item by hand." end
-  y = y + wrapText(c, "bankSub", t, x, y, iw) + 8
-  return y
+  return y + 38
 end
 
 local function drawCouncil(c, st, y, iw)
@@ -390,6 +384,7 @@ local function drawOverride(st, y0, h)
     local ok = api("ml", "msosStart", k, ovr.reason)
     if ok then ovr = nil end
     UI.drawPopup()
+    UI.drawPrompt()
   end })
   local _, w2 = d:button("ovCancel", ix + w1 + 8, y, "Cancel", { variant = "ghost", onClick = function() ovr = nil UI.drawPopup() end })
   d:text("ovSub", "Start is off until a reason is typed", ix + w1 + w2 + 22, y, { size = 11.5, color = "ink3", mid = 26,
@@ -399,6 +394,7 @@ local function drawOverride(st, y0, h)
   d:hit("ovSwallow", x0, y0, w, y - y0, function() end)
   d.w.ovSwallow:SetFrameLevel(pop.dlg:GetFrameLevel())
   d:finish()
+  return y
 end
 
 function UI.drawPopup()
@@ -426,35 +422,18 @@ function UI.drawPopup()
   c:chip("mlChip", W - 12 - 22 - 10, 10, "gold", "MASTER LOOTER ONLY", { right = true, mid = 20 })
   c:hline("titleLine", 0, 40, W)
   local y = 41
-  -- who sees it
-  local eyeH = K.textHeight("Only you see this window: you are the master looter and the loot method is Master loot. Other raiders get a roll prompt or a one-line note.", 12.5, true, iw - 24)
-  c:rect("eyeBg", 0, y, W, eyeH + 16, "gold", .03, "BACKGROUND", -6)
-  c:icon("eyeIc", 12, y + 8, 14, K.TEX.info, { noBorder = true, vertex = "gold" })
-  c:text("eye", "Only you see this window: you are the master looter and the loot method is Master loot. Other raiders get a roll prompt or a one-line note.",
-    34, y + 8, { size = 12.5, color = "ink2", w = iw - 24, wrap = true })
-  y = y + eyeH + 16
-  c:hline("eyeLine", 0, y, W)
-  -- where the lists come from
+  -- raid lock window notice (shown only when a freeze window is active)
   local w = api("ml", "wishlists")
-  local srcText
-  if w then
-    local sec = api("feed", "section", "wishlists")
-    local state = "locked lists of raid members"
-    if type(w.window) == "table" and type(w.window["until"]) == "string" then
-      local untilTs = parseIsoUtc(w.window["until"])
-      state = untilTs and ("Lists frozen until " .. K.time(untilTs)) or "Lists frozen"
-    end
-    srcText = ("Wishlists from the site · %s · %s · signed data, synced %s"):format(
-      (type(w.phase) == "table" and w.phase.name) or "this phase", state, sec and K.time(sec.t) or "?")
-  else
-    srcText = "No wishlist data from the site: no rank rolls or council items. MS / OS, Bank and Disenchant still work."
+  if w and type(w.window) == "table" and type(w.window["until"]) == "string" then
+    local untilTs = parseIsoUtc(w.window["until"])
+    local srcText = untilTs and ("Lists frozen until " .. K.time(untilTs)) or "Lists frozen"
+    local srcH = K.textHeight(srcText, 12, true, iw - 24)
+    c:icon("srcIc", 12, y + 7, 14, K.TEX.clock, { noBorder = true, vertex = "gold" })
+    c:text("src", srcText, 34, y + 7, { size = 12, color = "ink3", w = iw - 24, wrap = true })
+    y = y + srcH + 14
+    c:hline("srcLine", 0, y, W)
+    y = y + 1
   end
-  local srcH = K.textHeight(srcText, 12, true, iw - 24)
-  c:icon("srcIc", 12, y + 7, 14, w and K.TEX.check or K.TEX.alert, { noBorder = true, vertex = w and "ok" or "warn" })
-  c:text("src", srcText, 34, y + 7, { size = 12, color = w and "ink3" or "warn", w = iw - 24, wrap = true })
-  y = y + srcH + 14
-  c:hline("srcLine", 0, y, W)
-  y = y + 1
   local st = cur and api("ml", "state", cur.k)
   if st then
     y = drawItem(c, st, cur, y)
@@ -510,14 +489,23 @@ function UI.drawPopup()
     c:hline(key .. "Line", 0, y + 37, W)
     y = y + 38
   end
-  c:text("foot", "Only items that still need a decision are listed.", 12, y + 9, { size = 12, color = "ink3" })
   c:button("tracker", W - 12, y + 8, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = function() UI.show("loot") end })
-  y = y + 36
+  y = y + 34
+  UI.dialogOpen = false
+  local ovEnd
+  if st then
+    ovEnd = drawOverride(st, math.max(46, math.min(90, y - 280)), y)
+  else
+    pop.dc:begin()
+    pop.dc:finish()
+  end
+  if ovEnd and ovEnd + 12 > y then
+    y = ovEnd + 12
+    if pop.dc.w.veil then pop.dc.w.veil:SetHeight(y) end
+  end
   c:rect("bg", 0, 0, W, y, "bg", 1, "BACKGROUND", -8)
   c:finish()
   pop:SetHeight(y)
-  UI.dialogOpen = false
-  if st then drawOverride(st, 160, y) else pop.dc:begin() pop.dc:finish() end
   local e = pop.ec
   e:begin()
   e:box("frame", 0, 0, W, y, nil, "edge", { layer = "OVERLAY" })
@@ -598,7 +586,7 @@ local function drawPrompt(c, p)
     c:text("bind", bind and "Binds when equipped" or "Binds when picked up", 12, y - 4, { size = 12, color = "ink3" })
     y = y + 16
   end
-  local me = UnitName and UnitName("player") or "You"
+  local me = (ns.usableStr and UnitName and ns.usableStr(UnitName("player"))) or (UnitName and UnitName("player")) or "You"
   local body
   if p.kind == "R" then
     local others = {}
@@ -769,8 +757,12 @@ local function hook()
   if type(ns.loot.onToast) == "table" then table.insert(ns.loot.onToast, function(text, r) UI.showToast(text, r) end) end
   if type(ns.loot.onChange) == "table" then
     table.insert(ns.loot.onChange, function()
-      if pop and pop:IsShown() then UI.drawPopup() end
-      UI.drawPrompt()
+      if pop and pop:IsShown() then
+        local ok, err = pcall(UI.drawPopup)
+        if not ok and ns.ui and ns.ui.errors then ns.ui.errors[#ns.ui.errors + 1] = "drawPopup: " .. tostring(err) end
+      end
+      local ok, err = pcall(UI.drawPrompt)
+      if not ok and ns.ui and ns.ui.errors then ns.ui.errors[#ns.ui.errors + 1] = "drawPrompt: " .. tostring(err) end
     end)
   end
 end

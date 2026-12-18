@@ -721,9 +721,91 @@ def r19_guild_eligibility(label):
           label, "R19 secret value from IsInGuild handled without error", (in_line2, skipped2))
 
 
+def r20_forever_loot_method(label):
+    """R20: WoW Forever C_PartyInfo.GetLootMethod() returns (2, 0, <raidIndex>) for every raid member.
+    Raid index resolves before party == 0, non-ML raid members accept MLP prompts from the real ML, party ML
+    (party == 0, raid == nil/0) still works, and the ML gets their own MS / OS prompt even when raid unit names are secret."""
+    # 1. Non-ML raid member: Testwin is raid1 (real ML), Testchar is raid2; GetLootMethod returns (2, 0, 1).
+    lua, ns = F._ml_rt(label, ml=False)
+    lua.execute("""
+    E2E_RAID[1], E2E_RAID[2] = E2E_RAID[2], E2E_RAID[1] -- raid1 = Testwin (ML), raid2 = Testchar (player, non-ML)
+    E2E_RAID[1][5] = true
+    E2E_RAID[2][5] = false
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    """)
+    ml_info = list(ev(lua, "function(ns) return ns.group.masterLooter() end", ns))
+    check(ml_info == ["Testwin", "raid1", False], label, "R20 non-ML raid member resolves raid1 before party==0", ml_info)
+    check(ev(lua, "function(ns) return ns.loot.isML() end", ns) is False, label, "R20 non-ML loot.isML is false")
+    check(ev(lua, "function(ns) return ns.ml.mlName() end", ns) == "Testwin", label, "R20 non-ML mlName is Testwin")
+    ml_flags = L(ev(lua, "function(ns) local t = {} for _, m in ipairs(ns.group.members()) do if m.isML then t[#t+1] = m.name end end return t end", ns))
+    check(ml_flags == ["Testwin"], label, "R20 group.members marks only raid1 as ML", ml_flags)
+    # Non-ML accepts MLP from real ML (Testwin) and ignores MLP from non-ML (Testaxe).
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    deliver = lua.globals().E2E_DELIVER
+    deliver(pre, "MLP:1:bad001:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testaxe-Testrealm")
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None, label, "R20 non-ML ignores MLP from non-ML")
+    deliver(pre, "MLP:1:ok0001:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testwin-Testrealm")
+    p = L(ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and { id = p.id, kind = p.kind, mine = p.mine } end", ns))
+    check(p == {"id": "ok0001", "kind": "B", "mine": True}, label, "R20 non-ML accepts MLP from real ML", p)
+
+    # 2. ML raid member: Testchar is raid2 (own index = 2); GetLootMethod returns (2, 0, 2).
+    lua, ns = F._ml_rt(label, ml=True)
+    lua.execute("""
+    E2E_RAID[1], E2E_RAID[2] = E2E_RAID[2], E2E_RAID[1] -- raid1 = Testwin, raid2 = Testchar (player, ML)
+    E2E_RAID[1][5] = false
+    E2E_RAID[2][5] = true
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, 2 end, GetLootThreshold = function() return 3 end }
+    """)
+    ml_info = list(ev(lua, "function(ns) return ns.group.masterLooter() end", ns))
+    check(ml_info == ["Testchar", "raid2", True], label, "R20 ML raid member resolves own raid index", ml_info)
+    check(ev(lua, "function(ns) return ns.loot.isML() end", ns) is True, label, "R20 ML loot.isML is true")
+    # Secret UnitIsUnit on Forever: falls back to GUID/name and still identifies ML as isMe = true.
+    lua.execute("""
+    local SECRET = {}
+    issecretvalue = function(v) return rawequal(v, SECRET) end
+    canaccessvalue = function(v) return not rawequal(v, SECRET) end
+    UnitIsUnit = function() return SECRET end
+    """)
+    ml_info2 = list(ev(lua, "function(ns) return ns.group.masterLooter() end", ns))
+    check(ml_info2 == ["Testchar", "raid2", True], label, "R20 ML resolves isMe with secret UnitIsUnit", ml_info2)
+
+    # 3. 5-man party behaviour preserved: party == 0 with raid == nil or 0 means player is ML; party == 1 means party1.
+    lua, ns = F._ml_rt(label, ml=True)
+    lua.execute("""
+    E2E_RAID = nil
+    E2E_PARTY = { { 'Testwin', 'WARRIOR', 'Player-4395-00000012' } }
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, nil end, GetLootThreshold = function() return 3 end }
+    """)
+    check(list(ev(lua, "function(ns) return ns.group.masterLooter() end", ns)) == ["Testchar", "player", True], label, "R20 party ML (2, 0, nil)")
+    lua.execute("C_PartyInfo.GetLootMethod = function() return 2, 0, 0 end")
+    check(list(ev(lua, "function(ns) return ns.group.masterLooter() end", ns)) == ["Testchar", "player", True], label, "R20 party ML (2, 0, 0)")
+    lua.execute("C_PartyInfo.GetLootMethod = function() return 2, 1, nil end")
+    check(list(ev(lua, "function(ns) return ns.group.masterLooter() end", ns)) == ["Testwin", "party1", False], label, "R20 party1 ML (2, 1, nil)")
+
+    # 4. ML's own MS / OS prompt appears and accepts ML's roll even if raid roster names are secret on Forever.
+    lua, ns, ks = rt(label)
+    lua.execute("""
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    local SECRET = setmetatable({}, { __index = function() error("secret") end })
+    issecretvalue = function(v) return rawequal(v, SECRET) end
+    canaccessvalue = function(v) return not rawequal(v, SECRET) end
+    local origUN = UnitName
+    UnitName = function(u) if u == "player" then return origUN(u) end return SECRET end
+    GetRaidRosterInfo = function(i) if E2E_RAID and E2E_RAID[i] then return SECRET, 0, 1, 60, "Priest", "PRIEST", "Zone", true, false, nil, i == 1 end end
+    """)
+    k = ks[F.BINDINGS]
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k) is True, label, "R20 msosStart with secret raid names")
+    p = L(ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and { kind = p.kind, mine = p.mine } end", ns))
+    check(p == {"kind": "B", "mine": True}, label, "R20 ML receives own MS/OS prompt even with secret raid names", p)
+    sys_roll(lua, "Testchar", 87)
+    lua.globals().E2E_ADVANCE(61)
+    r = row(lua, ns, k)
+    check((r["decision"], r["wname"], r["roll"]) == ("ms-roll", "Testchar", 87), label, "R20 ML own roll recorded", r)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
-         r17_skip_order, r18_loot_review_ml, r19_guild_eligibility]
+         r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method]
 
 
 def main():

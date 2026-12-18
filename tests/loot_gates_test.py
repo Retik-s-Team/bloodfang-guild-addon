@@ -43,8 +43,8 @@ def setup(label, ml=True, method="master", threshold=3, instance="Upper Blackroc
     harness.login(lua)
     lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
     lua.execute("E2E_RAID = %s" % RAID)
-    # E2E_ML_PARTY = 0: the player is the looter; otherwise raid member 2 is.
-    lua.execute("E2E_LOOT_METHOD = '%s' E2E_ML_PARTY = %s E2E_ML_RAID = 2" % (method, "0" if ml else "nil"))
+    # E2E_ML_RAID = 1: the player (raid1) is the looter; otherwise raid member 2 (DruidDuo) is.
+    lua.execute("E2E_LOOT_METHOD = '%s' E2E_ML_PARTY = %s E2E_ML_RAID = %d" % (method, "0" if ml else "nil", 1 if ml else 2))
     lua.execute("GetLootThreshold = function() return %s end" % threshold)
     lua.execute("E2E_INSTANCE = { name = '%s', typ = 'raid', mapId = %d, max = 10 }" % (instance, map_id))
     return lua, ns
