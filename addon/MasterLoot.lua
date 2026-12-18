@@ -28,7 +28,6 @@ ml.METHOD = METHOD
 local items = {}   -- row k -> { passed = { name = true }, prompt = pid, allPassed, nobody, early = reason }
 local prompts = {} -- pid -> a prompt round (master looter side)
 local inbox = {}   -- pid -> a prompt this client received (raider side, the master looter's own included)
-local notes = {}   -- one-line drop notes for raiders who are not prompted
 local hasAddon = {} -- short name -> true: answered the presence check
 local helloAt = -1e9
 
@@ -935,7 +934,6 @@ function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
   end
   for _, n in ipairs(list) do p.names[#p.names + 1] = n end
   if mine then p.mine = true end
-  if not p.mine and kind == "R" then ml.note(item, "R", rank, tied) end
   changed()
   return p
 end
@@ -973,34 +971,6 @@ function ml.answer(pid, what)
   return true
 end
 
-local function raiders(n) return n .. (n == 1 and " raider" or " raiders") end
--- One-line notes for raiders who are not prompted (mockup e-raider): council, the rank rolling first, not listed.
-function ml.note(item, kind, rank, count)
-  local text
-  if kind == "C" then text = "Council item · the loot council decides."
-  elseif kind == "R" then
-    local l = ml.listFor(me(), call(UnitGUID, "player"))
-    local best = l and entryFor(l, item)
-    if best then
-      if best[2] == rank then return end -- this raider is in that round: the prompt says it
-      text = ("Your rank: %d · rank %d (%s) rolls first."):format(best[2], rank or 0, raiders(count or 0))
-    else
-      text = "Not on your wishlist. The master looter may ask for MS / OS rolls."
-    end
-  else
-    text = "Not on your wishlist. The master looter may ask for MS / OS rolls."
-  end
-  for _, n in ipairs(notes) do if n.item == item and n.text == text then return end end
-  notes[#notes + 1] = { item = item, text = text, at = clock() }
-  while #notes > 3 do table.remove(notes, 1) end
-  changed()
-end
-function ml.notes()
-  local out = {}
-  for _, n in ipairs(notes) do if clock() - n.at < 120 then out[#out + 1] = n end end -- while the boss's loot is handed out
-  return out
-end
-
 -- ---------- wiring ----------
 local function handlers()
   if not (ns.comms and ns.comms.handlers) then return end
@@ -1019,11 +989,7 @@ local function handlers()
     local v, pid = rest:match("^(%d+):(%w+)$")
     if v == V then ml.endPrompt(pid) end
   end
-  H[ml.MSG.drop] = function(sender, rest)
-    if not fromML(sender) then return end
-    local v, item, kind, rank, count = rest:match("^(%d+):(%d+):([CRN]):(%d+):(%d+)$")
-    if v == V then ml.note(tonumber(item), kind, tonumber(rank), tonumber(count)) end
-  end
+  H[ml.MSG.drop] = function() end -- older clients may still send drop notes; ignore them quietly
   H[ml.MSG.answer] = function(sender, rest)
     local v, pid, code = rest:match("^(%d+):(%w+):([PRMO])$")
     if v ~= V then return end
@@ -1051,26 +1017,60 @@ ns.on("CHAT_MSG_RAID_LEADER", onChat)
 ns.on("CHAT_MSG_PARTY", onChat)
 ns.on("CHAT_MSG_PARTY_LEADER", onChat)
 
--- The master looter opens the loot window: ask who has the addon, and tell every raider what each item is.
+-- The master looter opens the loot window: ask who has the addon.
 ns.on("LOOT_OPENED", function()
   if not (loot.isML() and ml.isMasterLoot()) then return end
   hello()
-  for slot = 1, call(GetNumLootItems) or 0 do
-    local k = loot.slotRow and loot.slotRow(slot)
-    local r = k and loot.row(k)
-    if r and not r.decision and not r.dropSent then
-      r.dropSent = true
-      local kind, rank, count = "N", 0, 0
-      if ml.isCouncil(r.item) == true then kind = "C"
-      else
-        local line = ml.line(r.item, itemOf(k).passed)
-        local t = line and line.ranks[1]
-        if t then kind, rank, count = "R", t.rank, #t.raiders end
-      end
-      send(table.concat({ ml.MSG.drop, V, tostring(r.item), kind, tostring(rank), tostring(count) }, ":"))
-    end
-  end
 end)
 
--- Test hook: forget every prompt and note (a new raid night, or a test).
-function ml.reset() items, prompts, inbox, notes, hasAddon, helloAt, lastRosterAsk = {}, {}, {}, {}, {}, -1e9, -1e9 end
+-- Blizzard's MasterLooterFrame ("Assign Loot" menu) can appear semi-transparent over other windows.
+-- Attach a solid dark background texture inset inside its border and raise its strata to DIALOG, without
+-- touching protected buttons, replacing handlers, or writing fields onto the Blizzard frame.
+local mlBg, mlBgFrame, mlHookedFrame, mlShowHooked
+local function polishMasterLooterFrame(f)
+  f = f or _G.MasterLooterFrame
+  if not f then return end
+  if (not mlBg or mlBgFrame ~= f) and f.CreateTexture then
+    local ok, tex = pcall(f.CreateTexture, f, nil, "BACKGROUND", nil, -8)
+    if ok and tex then
+      if type(tex.SetColorTexture) == "function" then
+        pcall(tex.SetColorTexture, tex, 0.05, 0.04, 0.035, 0.97)
+      elseif type(tex.SetTexture) == "function" then
+        pcall(tex.SetTexture, tex, "Interface\\Buttons\\WHITE8X8")
+        if type(tex.SetVertexColor) == "function" then pcall(tex.SetVertexColor, tex, 0.05, 0.04, 0.035, 0.97) end
+      end
+      if tex.ClearAllPoints then pcall(tex.ClearAllPoints, tex) end
+      if tex.SetPoint then
+        pcall(tex.SetPoint, tex, "TOPLEFT", f, "TOPLEFT", 4, -4)
+        pcall(tex.SetPoint, tex, "BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 4)
+      end
+      mlBg, mlBgFrame = tex, f
+    end
+  end
+  if f.SetFrameStrata then
+    pcall(f.SetFrameStrata, f, "DIALOG")
+  end
+end
+
+local function hookMasterLooterFrame()
+  local f = _G.MasterLooterFrame
+  if f and mlHookedFrame ~= f then
+    mlHookedFrame = f
+    if f.HookScript then
+      pcall(f.HookScript, f, "OnShow", function(self) polishMasterLooterFrame(self) end)
+    end
+    if f.IsShown then
+      local ok, shown = pcall(f.IsShown, f)
+      if ok and shown then polishMasterLooterFrame(f) end
+    end
+  end
+  if not mlShowHooked and type(_G.MasterLooterFrame_Show) == "function" and type(_G.hooksecurefunc) == "function" then
+    mlShowHooked = true
+    pcall(_G.hooksecurefunc, "MasterLooterFrame_Show", function() polishMasterLooterFrame(_G.MasterLooterFrame) end)
+  end
+end
+ns.on("PLAYER_LOGIN", hookMasterLooterFrame)
+ns.on("ADDON_LOADED", hookMasterLooterFrame)
+
+-- Test hook: forget every prompt (a new raid night, or a test).
+function ml.reset() items, prompts, inbox, hasAddon, helloAt, lastRosterAsk = {}, {}, {}, {}, -1e9, -1e9 end

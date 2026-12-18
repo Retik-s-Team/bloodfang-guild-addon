@@ -1374,7 +1374,9 @@ def t_ml_popup(label):
     click(popw(ns, "councilRec"))
     r = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.decision, r.wname end end end" % F.SULFURAS, ns)
     check(tuple(r) == ("council", "Testtotem"), label, "ml-e council recorded for a raider without priority", tuple(r))
-    check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide" and text(popw(ns, "d1Tag")) == "Decided", label, "ml-e decided item leaves the list to decide")
+    check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide"
+          and "Testtotem" in text(popw(ns, "d1Tag")) and "Council" in text(popw(ns, "d1Tag")),
+          label, "ml-e decided item leaves the list to decide", text(popw(ns, "d1Tag")))
     # e2: bind on equip, nobody listed
     lua, ns = F.build(label, "ml-e2")
     check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide" and text(popw(ns, "itBind")) == "Binds when equipped", label, "ml-e2 item")
@@ -1456,11 +1458,7 @@ def t_ml_prompt(label):
     check(text(promptw(ns, "tlL")) == "0:22 left", label, "e-raider countdown", text(promptw(ns, "tlL")))
     check(text(promptw(ns, "roll").label) == "Roll (/roll)" and text(promptw(ns, "pass").label) == "Pass", label, "e-raider Roll / Pass")
     check("You can minimize this window but not close it." in text(promptw(ns, "help")) and "No answer by the end counts as Pass." in text(promptw(ns, "help")), label, "e-raider help")
-    notes = [text(f.c.w.note) for f in ns.ui.notes.values() if shown(f)]
-    check(sorted(notes) == sorted(["Your rank: 4 · rank 1 (3 raiders) rolls first.", "Council item · the loot council decides.",
-                                   "Not on your wishlist. The master looter may ask for MS / OS rolls."]), label, "e-raider notes", notes)
-    tops = [rect(lua, f)[1] for f in ns.ui.notes.values() if shown(f)]
-    check(all(t >= rect(lua, rp)[1] + rect(lua, rp)[3] for t in tops), label, "e-raider notes below the prompt")
+    check(ns.ui.notes is None, label, "e-raider no passive drop notes shown")
     click(promptw(ns, "minimize"))
     check(shown(promptw(ns, "restore")) and not shown(promptw(ns, "roll")) and abs(rect(lua, rp)[2] - 380) < 1, label, "e-raider minimized")
     lua.globals().E2E_ADVANCE(23)
@@ -4493,11 +4491,187 @@ def t_ml_edit_and_rolls(label):
     check(not errors(ns), label, "edit and rolls errors", errors(ns))
 
 
+def t_ml_popup_decided_layout(label):
+    """Decided and queued popup rows never overlap with long item names + surname winners, and decided rows show winner & how."""
+    lua, ns = F.build(label, "ml-e")
+    long_item = "Aboriginal Loincloth of the Whale"
+    long_winner = "Testchar Longsurname"
+    # 1. Undecided queue row with a long item name: q<i>N must not overlap q<i>Tag or q<i>Open
+    ev(lua, """function(ns, iname)
+      local s = ns.loot.current()
+      for _, r in ipairs(s.rows) do
+        if r.item == 16802 then r.name = iname end
+      end
+      ns.ui.drawPopup()
+    end""", ns, long_item)
+    pop = ns.ui.popup
+    pr = rect(lua, pop)
+    check(abs(pr[2] - 500) < 1, label, "queue long-item popup stays 500 px", pr)
+    qn = rect(lua, popw(ns, "q2N"))
+    qt = rect(lua, popw(ns, "q2Tag"))
+    qo = rect(lua, popw(ns, "q2Open"))
+    check(not rects_overlap(qn, qt), label, "queue long item does not overlap tag", qn, qt)
+    check(not rects_overlap(qn, qo), label, "queue long item does not overlap Open", qn, qo)
+    check(not rects_overlap(qt, qo), label, "queue tag does not overlap Open", qt, qo)
+    check(qn[0] + qn[2] <= qt[0] - 4, label, "queue long item has gap before tag", qn, qt)
+
+    # 2. Every item decided view: long item name + surname winner, plus all decision types
+    ev(lua, """function(ns, iname, wname)
+      local s = ns.loot.current()
+      local origInRaid = ns.ml.inRaid
+      ns.ml.inRaid = function(n) if n == wname then return true end return origInRaid(n) end
+      local origMember = ns.loot.member
+      ns.loot.member = function(n)
+        if n == wname then return "Player-0001-00009999", "MAGE", wname end
+        return origMember(n)
+      end
+      local rows = s.rows
+      -- Row 1: MS roll 84 with long item + surname winner
+      rows[1].name = iname
+      rows[1].decision = "ms-roll"
+      rows[1].wname = wname
+      rows[1].roll = 84
+      -- Row 2: Council
+      rows[2].decision = "council"
+      rows[2].wname = "Testtotem"
+      -- Row 3: Bank
+      rows[3].decision = "bank"
+      rows[3].wname = "Testtide"
+      ns.ui.drawPopup()
+    end""", ns, long_item, long_winner)
+    pr = rect(lua, pop)
+    check(abs(pr[2] - 500) < 1, label, "decided popup stays 500 px", pr)
+    check(text(popw(ns, "title")) == "Ragnaros · every item decided", label, "decided title", text(popw(ns, "title")))
+    # Check geometry on decided row 1:
+    # Row 1: item icon + full-width item name (above row 2).
+    # Row 2: winner & roll summary on the left, Give button on the right, vertically aligned, with a clean gap.
+    ic1 = rect(lua, popw(ns, "d1Ic").img)
+    n1 = rect(lua, popw(ns, "d1N"))
+    g1 = rect(lua, popw(ns, "d1Give"))
+    t1 = rect(lua, popw(ns, "d1Tag"))
+    check(text(popw(ns, "d1Give").label) == "Give to " + long_winner, label, "d1 Give button surname", text(popw(ns, "d1Give").label))
+    check(abs((n1[0] + n1[2]) - (pr[0] + pr[2] - 12)) < 2, label, "d1 item name spans full width to right padding", n1, pr)
+    check(n1[1] + n1[3] <= g1[1], label, "d1 item name sits above Give button", n1, g1)
+    check(n1[1] + n1[3] <= t1[1], label, "d1 item name sits above winner summary", n1, t1)
+    check(abs((t1[1] + t1[3] / 2) - (g1[1] + g1[3] / 2)) <= 2, label, "d1 winner summary vertically aligned with Give button", t1, g1)
+    check(t1[0] + t1[2] <= g1[0] - 4, label, "d1 winner summary ends before Give button with gap", t1, g1)
+    check(g1[0] + g1[2] <= pr[0] + pr[2], label, "d1 Give button inside popup", g1, pr)
+    check(not rects_overlap(ic1, n1), label, "d1 icon does not overlap item name", ic1, n1)
+    check(not rects_overlap(ic1, t1), label, "d1 icon does not overlap winner summary", ic1, t1)
+    check(not rects_overlap(n1, g1), label, "d1 item name does not overlap Give button", n1, g1)
+    check(not rects_overlap(n1, t1), label, "d1 item name does not overlap winner summary", n1, t1)
+    check(not rects_overlap(t1, g1), label, "d1 winner summary does not overlap Give button", t1, g1)
+    # Check decided summary text for MS roll (class-colored), Council, Bank
+    tag1 = text(popw(ns, "d1Tag"))
+    check("|cff3fc7eb" + long_winner + "|r" in tag1 and "MS 84" in tag1, label, "d1 MS roll summary with class color", tag1)
+    tag2 = text(popw(ns, "d2Tag"))
+    check("Testtotem" in tag2 and "Council" in tag2, label, "d2 Council summary", tag2)
+    tag3 = text(popw(ns, "d3Tag"))
+    check(tag3.startswith("Bank · ") and "Testtide" in tag3, label, "d3 Bank summary", tag3)
+
+    # 3. Other decision types: OS roll, rank-roll tied, rank-roll single, disenchant, override
+    ev(lua, """function(ns, wname)
+      local rows = ns.loot.current().rows
+      rows[1].decision, rows[1].wname, rows[1].roll = "os-roll", wname, 62
+      rows[2].decision, rows[2].wname, rows[2].rank, rows[2].tied, rows[2].roll = "rank-roll", "Testaxe", 1, 3, 84
+      rows[3].decision, rows[3].wname = "disenchant", "Testfrost"
+      ns.ui.drawPopup()
+    end""", ns, long_winner)
+    check(long_winner in text(popw(ns, "d1Tag")) and "OS 62" in text(popw(ns, "d1Tag")), label, "d1 OS roll summary", text(popw(ns, "d1Tag")))
+    check("Testaxe" in text(popw(ns, "d2Tag")) and "Rank 1 · Roll 84" in text(popw(ns, "d2Tag")), label, "d2 rank roll summary", text(popw(ns, "d2Tag")))
+    check(text(popw(ns, "d3Tag")).startswith("Disenchant · ") and "Testfrost" in text(popw(ns, "d3Tag")), label, "d3 Disenchant summary", text(popw(ns, "d3Tag")))
+
+    ev(lua, """function(ns)
+      local rows = ns.loot.current().rows
+      rows[1].decision, rows[1].wname, rows[1].rank, rows[1].tied, rows[1].roll = "rank-roll", "Testaxe", 1, 1, nil
+      rows[2].decision, rows[2].wname, rows[2].overFrom = "override", "Testwin", "Testaxe"
+      rows[3].decision, rows[3].wname = "bank", nil
+      ns.ui.drawPopup()
+    end""", ns)
+    check("Testaxe" in text(popw(ns, "d1Tag")) and "Rank 1 · only one" in text(popw(ns, "d1Tag")), label, "d1 rank single summary", text(popw(ns, "d1Tag")))
+    check("Testwin" in text(popw(ns, "d2Tag")) and "Override" in text(popw(ns, "d2Tag")), label, "d2 override summary", text(popw(ns, "d2Tag")))
+    check(text(popw(ns, "d3Tag")) == "Bank", label, "d3 Bank without banker", text(popw(ns, "d3Tag")))
+    check(not errors(ns), label, "decided layout errors", errors(ns))
+
+
+def t_ml_frame_backdrop(label):
+    """MasterLooterFrame polish adds an opaque dark backdrop and DIALOG strata when present, and is a no-op when absent."""
+    # 1. Absent MasterLooterFrame: login and ADDON_LOADED succeed with no errors.
+    lua0, ns0 = harness.new(label, strict=True)
+    harness.login(lua0)
+    lua0.globals().E2E_FIRE("ADDON_LOADED", "Blizzard_LootFrame")
+    check(not errors(ns0), label, "ml frame absent: no errors", errors(ns0))
+
+    # 2. Present MasterLooterFrame (initially hidden, MEDIUM strata): HookScript("OnShow") applies backdrop + DIALOG.
+    lua, ns = harness.new(label, strict=True)
+    lua.execute("""
+      local f = CreateFrame("Frame", "MasterLooterFrame", UIParent)
+      f:SetSize(180, 220)
+      f:SetFrameStrata("MEDIUM")
+      f:Hide()
+      E2E_ORIG_ONSHOW = 0
+      f:SetScript("OnShow", function() E2E_ORIG_ONSHOW = E2E_ORIG_ONSHOW + 1 end)
+      MasterLooterFrame_Show = function() MasterLooterFrame:Show() end
+    """)
+    harness.login(lua)
+    res = list(ev(lua, """function()
+      local f = MasterLooterFrame
+      local before = f:GetNumRegions()
+      MasterLooterFrame_Show()
+      local after1 = f:GetNumRegions()
+      f:Hide()
+      MasterLooterFrame_Show()
+      local after2 = f:GetNumRegions()
+      local tex = select(1, f:GetRegions())
+      local layer, sub
+      local p1, rp1, x1, y1, p2, rp2, x2, y2
+      if tex then
+        layer, sub = tex:GetDrawLayer()
+        p1, _, rp1, x1, y1 = tex:GetPoint(1)
+        p2, _, rp2, x2, y2 = tex:GetPoint(2)
+      end
+      local a = tex and tex._color and tex._color[4] or 0
+      return before, after1, after2, f:GetFrameStrata(), layer, sub, a, E2E_ORIG_ONSHOW, p1, x1, y1, p2, x2, y2
+    end"""))
+    check(res[0] == 0 and res[1] == 1 and res[2] == 1, label, "ml frame creates exactly one backdrop texture", res[:3])
+    check(res[3] == "DIALOG", label, "ml frame strata raised to DIALOG", res[3])
+    check(res[4] == "BACKGROUND" and res[5] == -8, label, "ml frame backdrop on BACKGROUND -8", res[4], res[5])
+    check(res[6] >= 0.95, label, "ml frame backdrop alpha high", res[6])
+    check(res[7] == 2, label, "ml frame original OnShow preserved", res[7])
+    check((res[8], res[9], res[10]) == ("TOPLEFT", 4, -4) and (res[11], res[12], res[13]) == ("BOTTOMRIGHT", -4, 4),
+          label, "ml frame backdrop inset 4 px inside border", res[8:])
+    check(not errors(ns), label, "ml frame present: no errors", errors(ns))
+
+    # 3. Already-shown MasterLooterFrame loaded via ADDON_LOADED + SetTexture fallback when SetColorTexture is absent.
+    lua2, ns2 = harness.new(label, strict=True)
+    harness.login(lua2)
+    res2 = list(ev(lua2, """function()
+      local f = CreateFrame("Frame", "MasterLooterFrame", UIParent)
+      f:SetSize(180, 220)
+      f:SetFrameStrata("LOW")
+      local origCreate = f.CreateTexture
+      f.CreateTexture = function(self, ...)
+        local t = origCreate(self, ...)
+        t.SetColorTexture = false
+        return t
+      end
+      f:Show()
+      E2E_FIRE("ADDON_LOADED", "Blizzard_LootFrame")
+      local tex = select(1, f:GetRegions())
+      local va = 0
+      if tex then _, _, _, va = tex:GetVertexColor() end
+      return f:GetNumRegions(), f:GetFrameStrata(), tex and tex:GetTexture(), va or 0
+    end"""))
+    check(res2[0] == 1 and res2[1] == "DIALOG", label, "ml frame already-shown via ADDON_LOADED", res2[:2])
+    check(res2[2] == "Interface\\Buttons\\WHITE8X8" and res2[3] >= 0.95, label, "ml frame SetTexture fallback", res2[2:])
+    check(not errors(ns2), label, "ml frame fallback: no errors", errors(ns2))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

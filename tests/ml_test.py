@@ -121,8 +121,8 @@ def r3_tie(label):
     lua, ns, ks = rt(label)
     opened = sent(lua)
     check(any(m == "RAID|MLV:1" for m in opened), label, "R3 presence check when the loot window opens", opened)
-    check("RAID|MLD:1:%d:R:1:3" % F.CAPE in opened and "RAID|MLD:1:%d:C:0:0" % F.SULFURAS in opened and "RAID|MLD:1:%d:N:0:0" % F.BINDINGS in opened,
-          label, "R3 drop notes for every raider", opened)
+    check(not any("MLD:" in m for m in opened),
+          label, "R3 no passive drop notes sent on loot open", opened)
     chat(lua)
     k = ks[F.CAPE]
     ok = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k))
@@ -353,13 +353,12 @@ def r11_comms(label):
     check(L(lua.globals().E2E_ROLLS)[-1] == {"lo": 1, "hi": 99}, label, "R11 OS = RandomRoll(1, 99)")
     deliver(pre, "MLE:1:def456", "RAID", "Testwin-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 the master looter's end message closes it")
-    # a raider not in the round gets a note with their own rank
+    # a raider not in the round, or receiving an older client's MLD drop note, gets no prompt and no error
     deliver(pre, "MLP:1:aaa111:R:%d:60:1:3:Testaxe,Testblade,Testwin" % F.CAPE, "RAID", "Testwin-Testrealm")
-    notes = [n["text"] for n in L(ev(lua, "function(ns) return ns.ml.notes() end", ns))]
-    check(ev(lua, mine, ns) is None and "Your rank: 4 · rank 1 (3 raiders) rolls first." in notes, label, "R11 note for raiders not prompted", notes)
+    check(ev(lua, mine, ns) is None, label, "R11 non-mine prompt does not open a prompt")
     deliver(pre, "MLD:1:%d:C:0:0" % F.SULFURAS, "RAID", "Testwin-Testrealm")
-    notes = [n["text"] for n in L(ev(lua, "function(ns) return ns.ml.notes() end", ns))]
-    check("Council item · the loot council decides." in notes, label, "R11 council note", notes)
+    deliver(pre, "MLD:1:%d:N:0:0" % F.BINDINGS, "RAID", "Testwin-Testrealm")
+    check(ev(lua, mine, ns) is None, label, "R11 old MLD drop notes are ignored cleanly")
     # Master looter: listed raiders with the addon answered the presence check; one chat line names the others.
     lua, ns, ks = rt(label)
     for who in ("Testaxe",):

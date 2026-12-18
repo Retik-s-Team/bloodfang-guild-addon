@@ -2,8 +2,8 @@
 -- loot window, only for the master looter while the loot method is Master loot (never in group loot). One item at a time
 -- with who is in line for it (MasterLoot.lua), the rank roll, MS / OS, Bank and Disenchant; the other items that still
 -- need a decision below. The raider's roll prompt (e-raider, d2-raider, d2-raider-min): a countdown, Roll / Pass or
--- MS / OS / Pass, minimizable, never closable; one-line notes for raiders who are not prompted; and the one-line raider
--- toast for loot received while the tracker records (Q9). None of them takes keyboard focus except the reason box.
+-- MS / OS / Pass, minimizable, never closable; and the one-line raider toast for loot received while the tracker
+-- records (Q9). None of them takes keyboard focus except the reason box.
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -115,6 +115,50 @@ local function queueTag(st)
   local top = st.top
   if top then return ("Rank %d · %s"):format(top.rank, K.plural(#top.raiders, "raider")) end
   return "Not on any list" .. (st.boe and " · BoE" or "")
+end
+local function decidedSummary(r)
+  if not r then return "Decided" end
+  local who = r.wname or (r.winner and K.charName(r.winner))
+  local cl
+  if who then _, cl = api("loot", "member", who) end
+  cl = cl or (r.winner and K.charClass(r.winner))
+  local painted = who and K.paint(K.classHex(cl), who) or nil
+  local d = r.decision
+  if d == "bank" or (not d and r.method == "BANK") then
+    return painted and ("Bank · " .. painted) or "Bank"
+  elseif d == "disenchant" or (not d and r.method == "DE") then
+    return painted and ("Disenchant · " .. painted) or "Disenchant"
+  end
+  local detail
+  if r.overFrom or d == "override" then
+    detail = "Override"
+  elseif d == "ms-roll" then
+    detail = r.roll and ("MS " .. r.roll) or "MS"
+  elseif d == "os-roll" then
+    detail = r.roll and ("OS " .. r.roll) or "OS"
+  elseif d == "rank-roll" then
+    if r.roll and (r.tied or 0) > 1 then
+      detail = ("Rank %d · Roll %d"):format(r.rank or 0, r.roll)
+    else
+      detail = ("Rank %d · only one"):format(r.rank or 0)
+    end
+  elseif d == "council" then
+    detail = "Council"
+  elseif r.method == "MS" or r.method == "OS" then
+    local roll = r.roll
+    if not roll then
+      for _, x in ipairs(r.rolls or {}) do
+        if (r.winner and x.guid == r.winner) or (who and x.name == who) then roll = x.roll end
+      end
+    end
+    detail = roll and (r.method .. " " .. roll) or r.method
+  elseif r.method == "COUNCIL" then
+    detail = "Council"
+  elseif r.method then
+    detail = r.method
+  end
+  if painted and detail then return painted .. " · " .. detail end
+  return painted or detail or "Decided"
 end
 local PASS = { pass = { "mute", "Passed", true }, timeout = { "mute", "Passed (time ran out)", true } }
 
@@ -462,9 +506,12 @@ function UI.drawPopup()
       local qst = api("ml", "state", it.k)
       local key = "q" .. qi
       c:icon(key .. "Ic", 12, y + 8, 22, it.icon or K.TEX.question)
-      c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = iw - 42 - 150 })
       local _, ow = c:button(key .. "Open", W - 12, y + 6, "Open", { sm = true, right = true, onClick = function() sel = it.k ovr = nil UI.drawPopup() end })
-      c:text(key .. "Tag", queueTag(qst), W - 12 - ow - 8, y + 8, { size = 12, color = "ink3", right = true, mid = 22 })
+      local tagX = W - 12 - ow - 8
+      local tagFs = c:text(key .. "Tag", queueTag(qst), tagX, y + 8, { size = 12, color = "ink3", right = true, mid = 22 })
+      local tw = math.ceil(tagFs:GetStringWidth())
+      local nameW = math.max(40, tagX - tw - 10 - 42)
+      c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = nameW })
       c:hline(key .. "Line", 0, y + 37, W)
       y = y + 38
     end
@@ -473,14 +520,16 @@ function UI.drawPopup()
     local r = api("loot", "row", it.k)
     local key = "d" .. i
     c:icon(key .. "Ic", 12, y + 8, 22, it.icon or K.TEX.question)
-    c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = iw - 42 - 190 })
+    c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = W - 12 - 42 })
+    local row2Y = y + 34
     local giveable = r.wname and api("ml", "inRaid", r.wname)
-    local _, gw = c:button(key .. "Give", W - 12, y + 6, giveable and ("Give to " .. r.wname) or "By hand", { sm = true, right = true, variant = giveable and "pri" or "ghost",
+    local _, gw = c:button(key .. "Give", W - 12, row2Y, giveable and ("Give to " .. r.wname) or "By hand", { sm = true, right = true, variant = giveable and "pri" or "ghost",
       disabled = not giveable, onClick = function() api("ml", "give", it.k) UI.drawPopup() end })
-    c:text(key .. "Tag", "Decided", W - 12 - gw - 8, y + 8, { size = 12, color = "ok", right = true, mid = 22 })
+    local tagW = math.max(40, W - 12 - gw - 10 - 42)
+    c:text(key .. "Tag", decidedSummary(r), 42, row2Y, { size = 12, color = "ink3", mid = 22, w = tagW })
     if not giveable then c.w[key .. "Give"]:SetScript("OnClick", nil) end
-    c:hline(key .. "Line", 0, y + 37, W)
-    y = y + 38
+    c:hline(key .. "Line", 0, y + 63, W)
+    y = y + 64
   end
   UI.dialogOpen = false
   local ovEnd
@@ -617,45 +666,6 @@ local function drawPrompt(c, p)
   return y
 end
 
--- Notes for raiders who are not prompted (e-raider): "[item] dropped" and the note.
-local noteFrames = {}
-local function drawNotes(y0)
-  local list = api("ml", "notes") or {}
-  local noteY = y0 -- notes stack down; a note's text wraps and its box grows to hold it
-  for i = 1, math.max(#list, #noteFrames) do
-    local n = list[i]
-    local f = noteFrames[i]
-    if n then
-      if not f then
-        f = CreateFrame("Frame", ADDON .. "LootNote" .. i, UIParent)
-        f:SetFrameStrata("DIALOG")
-        f.c = K.canvas(f)
-        noteFrames[i] = f
-        UI.notes = noteFrames
-      end
-      scale(f)
-      local c = f.c
-      c:begin()
-      local p = { item = n.item }
-      c:icon("logo", 12, 9, 18, K.brandIcon(), { noBorder = true })
-      c:icon("ic", 38, 9, 20, itemIcon(p))
-      local nm = c:text("item", "[" .. itemName(p) .. "]", 64, 9, { size = 13, color = K.qualityHex(itemQuality(p)), mid = 20, w = RW - 64 - 80 })
-      c:text("dropped", "dropped", 64 + math.min(math.ceil(nm:GetStringWidth()), RW - 64 - 80) + 6, 9, { size = 13, color = "ink", mid = 20 })
-      local note = c:text("note", n.text, 38, 34, { size = 12, color = "ink3", w = RW - 50, wrap = true })
-      local fh = math.max(58, 34 + math.ceil(note:GetHeight()) + 10)
-      c:box("frame", 0, 0, RW, fh, "bg", "edge")
-      c:finish()
-      f:SetSize(RW, fh)
-      f:ClearAllPoints()
-      f:SetPoint("TOP", UIParent, "TOP", 0, -noteY)
-      noteY = noteY + fh + 8
-      f:Show()
-    elseif f then
-      f:Hide()
-    end
-  end
-end
-
 function UI.drawPrompt()
   local p = api("ml", "myPrompt")
   local top = 120
@@ -673,12 +683,10 @@ function UI.drawPrompt()
     rp:ClearAllPoints()
     rp:SetPoint("TOP", UIParent, "TOP", 0, -top)
     rp:Show()
-    top = top + h + 20
   elseif rp then
     rp:Hide()
   end
-  drawNotes(top)
-  local any = p ~= nil or #(api("ml", "notes") or {}) > 0 or api("ml", "openPrompt") ~= nil
+  local any = p ~= nil or api("ml", "openPrompt") ~= nil
   if any and not ticker and C_Timer and C_Timer.NewTicker then
     ticker = C_Timer.NewTicker(1, function() UI.drawPrompt() if pop and pop:IsShown() then UI.drawPopup() end end)
   elseif not any and ticker then
