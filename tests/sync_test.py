@@ -1288,9 +1288,85 @@ def r18_loot_review_remaining(label):
     check(c5[0] and "Tank" in c5[0] and c5[1] and "Melee" in c5[1], label, "C5 Outbox role & dpsType reasons", c5)
 
 
+def r19_guild_section_eviction(label):
+    """feed.load evicts stale cached guild sections (e.g. wishlists) omitted by a newer Feed.lua, while keeping older
+    snapshots and newer relayed sections safe."""
+    T = GOLD_T + 1000
+    chars_t0 = signing.section("chars", "guild", T, {"chars": [{"guid": harness.GUID, "name": "Testchar", "class": "PRIEST", "level": 60}]})
+    wl_t0 = signing.section("wishlists", "guild", T, {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": T},
+        "council": [], "items": [], "lists": [
+            {"guid": harness.GUID, "name": "Testchar", "class": "PRIEST", "groups": [2], "lockedAt": T, "priority": True, "entries": [[17107, 1, 1, 0]]},
+        ],
+    })
+    me_t0 = signing.section("me", "chars:" + harness.GUID, T, {"user": {"display": "Testchar"}, "chars": [], "signups": [], "links": []})
+
+    # 1. Newer Feed.lua omitting wishlists -> cached wishlists evicted from feedCache.guild and sections.
+    f_with_wl = golden.feed_lua(signing.feed([chars_t0, wl_t0, me_t0]), fetched=T)
+    lua, ns = harness.new(label, t0=T + 60, feed_lua=f_with_wl)
+    harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    check(lua.eval("function(ns) return ns.feed.get('wishlists') ~= nil, ns.ml.wishlists() ~= nil end")(ns) == (True, True),
+          label, "R19 starts with cached wishlists")
+
+    f_no_wl = golden.feed_lua(signing.feed([
+        signing.section("chars", "guild", T + 120, {"chars": [{"guid": harness.GUID, "name": "Testchar", "class": "PRIEST", "level": 60}]}),
+        signing.section("me", "chars:" + harness.GUID, T + 120, {"user": {"display": "Testchar"}, "chars": [], "signups": [], "links": []}),
+    ]), fetched=T + 120)
+    lua.execute(f_no_wl)
+    lua.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns)
+    evicted = lua.eval("function(ns) return ns.feed.get('wishlists') == nil, ns.feed.section('wishlists') == nil, ns.db().feedCache.guild.wishlists == nil, ns.ml.wishlists() == nil, ns.feed.get('chars') ~= nil end")(ns)
+    check(list(evicted) == [True, True, True, True, True], label, "R19 newer Feed.lua evicts omitted wishlists and keeps chars", evicted)
+
+    # 2. Older/stale Feed.lua (fetched < prevFetched) omitting wishlists -> must NOT evict cached wishlists.
+    wl_t2 = signing.section("wishlists", "guild", T + 200, {
+        "phase": {"id": "p2", "name": "Phase 2", "raids": [2], "lockAt": T + 200},
+        "council": [], "items": [], "lists": [],
+    })
+    f_t2 = golden.feed_lua(signing.feed([chars_t0, wl_t2, me_t0]), fetched=T + 200)
+    lua.execute(f_t2)
+    lua.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns)
+    check(lua.eval("function(ns) return ns.feed.get('wishlists') ~= nil end")(ns) is True, label, "R19 reloaded wishlists at T+200")
+    f_older_no_wl = golden.feed_lua(signing.feed([chars_t0, me_t0]), fetched=T + 150)
+    lua.execute(f_older_no_wl)
+    lua.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns)
+    kept_old = lua.eval("function(ns) return ns.feed.get('wishlists') ~= nil, ns.db().feedCache.guild.wishlists ~= nil end")(ns)
+    check(list(kept_old) == [True, True], label, "R19 older Feed.lua does not evict cached wishlists", kept_old)
+
+    # 3. Relay safety: a relayed wishlists newer than Feed.lua survives /reload on the same Feed.lua,
+    #    and is evicted only once a newer Feed.lua (fetched >= relayed.t) omits it.
+    lua2, ns2 = harness.new(label, t0=T + 60, feed_lua=golden.feed_lua(signing.feed([chars_t0, me_t0]), fetched=T))
+    harness.login(lua2)
+    lua2.eval("function(ns) ns.feed.verifyNow() end")(ns2)
+    wl_relayed = signing.section("wishlists", "guild", T + 50, {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": T + 50},
+        "council": [], "items": [], "lists": [],
+    })
+    acc = lua2.eval("function(ns, s) local r = ns.feed.offer(s, 'relay:Guildmate') ns.feed.verifyNow() return r end")(ns2, lua2.table_from(wl_relayed))
+    check(acc in ("queued", "used"), label, "R19 relayed wishlists accepted", acc)
+    # Reload with the same older Feed.lua (fetched=T < relayed.t=T+50): must keep relayed wishlists.
+    lua2.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns2)
+    kept_relay = lua2.eval("function(ns) return ns.feed.get('wishlists') ~= nil, ns.db().feedCache.guild.wishlists ~= nil end")(ns2)
+    check(list(kept_relay) == [True, True], label, "R19 relayed wishlists newer than Feed.lua survives reload", kept_relay)
+    # Now a newer Feed.lua (fetched=T+100 >= T+50) omits wishlists -> evicts it.
+    lua2.execute(golden.feed_lua(signing.feed([chars_t0, me_t0]), fetched=T + 100))
+    lua2.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns2)
+    evicted_relay = lua2.eval("function(ns) return ns.feed.get('wishlists') == nil, ns.db().feedCache.guild.wishlists == nil end")(ns2)
+    check(list(evicted_relay) == [True, True], label, "R19 newer Feed.lua evicts stale relayed wishlists", evicted_relay)
+
+    # 4. No Feed.lua at all: relayed wishlists survives /reload untouched.
+    lua3, ns3 = harness.new(label, t0=T + 60)
+    harness.login(lua3)
+    lua3.eval("function(ns, s) ns.feed.offer(s, 'relay:Guildmate') ns.feed.verifyNow() end")(ns3, lua3.table_from(wl_relayed))
+    lua3.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns3)
+    check(lua3.eval("function(ns) return ns.feed.get('wishlists') ~= nil end")(ns3) is True,
+          label, "R19 relayed wishlists survives reload without Feed.lua")
+
+
 TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
          r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role,
-         r14_relay_bulk_lib, r15_secret_chat, r16_link_via_guild_chars, r17_loot_review_blockers, r18_loot_review_remaining]
+         r14_relay_bulk_lib, r15_secret_chat, r16_link_via_guild_chars, r17_loot_review_blockers, r18_loot_review_remaining,
+         r19_guild_section_eviction]
 
 
 def main():

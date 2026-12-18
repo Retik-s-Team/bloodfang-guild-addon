@@ -154,18 +154,33 @@ function feed.load()
     local fetched = tonumber(F.fetched)
     feed.file = { fetched = fetched, kid = F.kid }
     if feed.available() and F.kid == feed.kid() then
-      -- Evict cached chars: sections omitted by a newer Feed.lua snapshot (A19: e.g. demoted officer or unlinked char).
+      -- Evict cached guild and chars: sections omitted by a newer Feed.lua snapshot (A19: e.g. demoted officer, unlinked
+      -- char, or a guild section like wishlists no longer served by the site). Keep any cached guild section whose own
+      -- timestamp is newer than this file's `fetched` (e.g. received via relay after Feed.lua was written).
       local prevFetched = tonumber(d.feedCache.fileFetched) or 0
       local g = guid()
-      if fetched and fetched >= prevFetched and g then
-        local presentChars = {}
+      if fetched and fetched >= prevFetched then
+        local presentGuild, presentChars = {}, {}
         for _, s in ipairs(F.sections) do
           if type(s) == "table" and type(s.name) == "string" and type(s.scope) == "string" then
-            local sg = scopeGuids(s.scope)
-            if sg and sg[g] then presentChars[s.name] = true end
+            if s.scope == "guild" then
+              presentGuild[s.name] = true
+            elseif g then
+              local sg = scopeGuids(s.scope)
+              if sg and sg[g] then presentChars[s.name] = true end
+            end
           end
         end
-        if type(d.feedCache.chars[g]) == "table" then
+        if type(d.feedCache.guild) == "table" then
+          for name, s in pairs(d.feedCache.guild) do
+            local st = type(s) == "table" and tonumber(s.t) or 0
+            if not presentGuild[name] and st <= fetched then
+              d.feedCache.guild[name] = nil
+              if sections[name] and sections[name].scope == "guild" then sections[name] = nil end
+            end
+          end
+        end
+        if g and type(d.feedCache.chars[g]) == "table" then
           for name in pairs(d.feedCache.chars[g]) do
             if not presentChars[name] then
               d.feedCache.chars[g][name] = nil
