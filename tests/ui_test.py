@@ -886,8 +886,8 @@ def t_raids(label):
     check(text(head(ns, "title")) == "Molten Core · Raid 1", label, "roster title", text(head(ns, "title")))
     check(body(ns, "ro") is None or not shown(body(ns, "ro")), label, "R3: no Read-only banner")
     check(abs(rect(lua, body(ns, "g1").bg)[1] - rect(lua, ns.ui.win.body)[1]) < 1, label, "groups start at the top of the body")
-    # R3 (item 3): my own character stands out: a red frame round the row (no tint), the class-coloured name and a You
-    # chip (owner, PR 39: the red frame replaces the gold name and tint; t_roster_self_frame checks the frame in detail)
+    # R3 (item 3): my own character stands out: a red frame round the row (no tint, no You chip) and the class-coloured
+    # name (t_roster_self_frame checks the frame and reclaimed name width in detail)
     me_n = body(ns, "g1m4N")
     check(text(me_n) == "Testchar", label, "my row", text(me_n))
     priest = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col(ns.ui.K.classHex('PRIEST')) end", ns))[:3]
@@ -898,21 +898,25 @@ def t_raids(label):
     check(tuple(round(v, 3) for v in other.GetTextColor(other))[:3] != gold, label, "others keep class colours")
     check(not shown(body(ns, "g1m4Me")), label, "my row not tinted")
     you = body(ns, "g1m4You")
-    check(you is not None and shown(you.bg) and text(you.label) == "You", label, "You chip")
+    check(you is None or not shown(you.bg), label, "no You chip on my row")
     gr = rect(lua, body(ns, "g1").bg)
     p = self_frame_problems(lua, ns, "g1m4", gr)
     check(not p, label, "my row framed in red, inside the group box", p)
     check(body(ns, "g1m1You") is None or not shown(body(ns, "g1m1You").bg), label, "no chip on other rows")
     check(not shown(body(ns, "g1m1SelfT")), label, "no frame on other rows")
-    nr, yr = rect(lua, me_n), rect(lua, you.bg)
-    check(nr[0] + nr[2] <= yr[0] + EPS, label, "name left of the chip")
+    me_r = body(ns, "g1m4R")
+    check(me_r is not None and shown(me_r.img), label, "my row keeps role icon")
+    nr, rr = rect(lua, me_n), rect(lua, me_r.img)
+    check(nr[0] + nr[2] <= rr[0] + EPS, label, "name left of the role icon")
     click(head(ns, "tab2Hit"))
     idx = [i for i in range(1, 40) if body(ns, "s%dN" % i) is not None and shown(body(ns, "s%dN" % i)) and text(body(ns, "s%dN" % i)) == "Testchar"]
-    check(idx and shown(body(ns, "s%dYou" % idx[0]).bg) and shown(body(ns, "s%dSelfT" % idx[0])) and not shown(body(ns, "s%dMe" % idx[0])),
-          label, "You chip and red frame on the Signups tab")
+    check(idx and (body(ns, "s%dYou" % idx[0]) is None or not shown(body(ns, "s%dYou" % idx[0]).bg))
+          and shown(body(ns, "s%dSelfT" % idx[0])) and not shown(body(ns, "s%dMe" % idx[0])),
+          label, "red frame and no You chip on the Signups tab")
     click(head(ns, "tab1Hit"))
     check(all(body(ns, "g%d" % g) is not None for g in range(1, 9)), label, "8 groups for 40")
     check(text(body(ns, "poolH")) == "SIGNUPS" and text(body(ns, "poolN")) == "1 not placed", label, "Signups pool")
+    check(body(ns, "p1C") is None or not shown(body(ns, "p1C").bg), label, "no redundant Signed up chip in SIGNUPS pool")
     check(shown(body(ns, "poolNote")), label, "no notes for members")
     g1 = [rect(lua, body(ns, "g%d" % g).bg) for g in (1, 2, 3, 4)]
     check(len(set(round(r[1]) for r in g1)) == 1 and abs(g1[0][2] - g1[3][2]) < 1, label, "group boxes in a row")
@@ -3928,10 +3932,10 @@ def t_roster_in_group_color(label):
         check(bx < rx and abs(by + bh / 2 - (ry + rh / 2)) < 3, label, key, "bar at the row's left edge")
     check(ev(lua, "function(fs) return fs:GetTextColor() end", body(ns, "g1m1N")) == name_color, label, "class colour kept")
     check(not shown(body(ns, "g1m2GrpBar")) and not shown(body(ns, "g1m5GrpBar")), label, "others unmarked")
-    # you: the red frame and You chip, no green tint or bar (owner, PR 39: your own row has no background marks)
-    check(shown(body(ns, "g1m4SelfT")) and shown(body(ns, "g1m4You")) and not shown(body(ns, "g1m4Me"))
-          and not shown(body(ns, "g1m4Grp")) and not shown(body(ns, "g1m4GrpBar")),
-          label, "you: red frame and chip, no green marks")
+    # you: the red frame, no You chip, no green tint or bar (your own row has no background marks)
+    check(shown(body(ns, "g1m4SelfT")) and (body(ns, "g1m4You") is None or not shown(body(ns, "g1m4You").bg))
+          and not shown(body(ns, "g1m4Me")) and not shown(body(ns, "g1m4Grp")) and not shown(body(ns, "g1m4GrpBar")),
+          label, "you: red frame, no You chip, no green marks")
     check(shown(body(ns, "cntGrp")) and text(body(ns, "cntGrp")) == "3 in your group (green)", label, "legend", text(body(ns, "cntGrp")))
     lx = rect(lua, body(ns, "cntGrp"))
     fx = rect(lua, body(ns, "cntFrom")) if shown(body(ns, "cntFrom")) else None
@@ -3993,8 +3997,9 @@ def self_frame_problems(lua, ns, key, box):
 
 
 def t_roster_self_frame(label):
-    """Your own roster row: a crisp red frame on all four sides, no background fill, the name in its class colour, a
-    readable You chip; other rows in your group keep the green tint and bar. Groups board, pool and Signups tab."""
+    """Your own roster row: a crisp red frame on all four sides, no background fill, the name in its class colour, no
+    You chip (and no Signed up chip in the SIGNUPS pool); other rows in your group keep the green tint and bar. Groups
+    board, pool and Signups tab."""
     lua, ns = invite_rt(label)  # raid 1: group 1 is Testwin, Testwall, Testtide, Testchar (you, PRIEST), Testaxe
     g = lua.globals()
     priest = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col(ns.ui.K.classHex('PRIEST')) end", ns))[:3]
@@ -4004,14 +4009,9 @@ def t_roster_self_frame(label):
         n = body(ns, key + "N")
         return tuple(round(v, 3) for v in n.GetTextColor(n))[:3]
 
-    def you_ok(key):
-        you = body(ns, key + "You")
-        if not (you is not None and shown(you.bg) and text(you.label) == "You"):
-            return False
-        fg = tuple(round(v, 3) for v in you.label.GetTextColor(you.label))[:3]
-        bg = tex_rgba(lua, you.bg)
-        # readable: the label differs clearly from the chip's fill (solid chip) or the fill is faint
-        return bg[3] < 0.3 or sum(abs(a - b) for a, b in zip(fg, bg[:3])) > 1.0
+    def no_chip(key):
+        ch = body(ns, key)
+        return ch is None or not shown(ch.bg)
 
     for grouped in (False, True):
         what = "in a raid" if grouped else "solo"
@@ -4022,11 +4022,12 @@ def t_roster_self_frame(label):
         p = self_frame_problems(lua, ns, "g1m4", rect(lua, body(ns, "g1").bg))
         check(not p, label, what, "board: red frame, no fill", p)
         check(name_rgb("g1m4") == priest, label, what, "board: my name in its class colour", name_rgb("g1m4"), priest)
-        check(you_ok("g1m4"), label, what, "board: You chip readable")
-        nr, yr = rect(lua, body(ns, "g1m4N")), rect(lua, body(ns, "g1m4You").bg)
-        check(nr[0] + nr[2] <= yr[0] + EPS, label, what, "board: name left of the chip")
+        check(no_chip("g1m4You"), label, what, "board: no You chip")
+        check(body(ns, "g1m4R") is not None and shown(body(ns, "g1m4R").img), label, what, "board: role icon shown")
+        nr, rr = rect(lua, body(ns, "g1m4N")), rect(lua, body(ns, "g1m4R").img)
+        check(nr[0] + nr[2] <= rr[0] + EPS, label, what, "board: name left of the role icon")
         fr = rect(lua, body(ns, "g1m4SelfR"))
-        check(yr[0] + yr[2] <= fr[0] + EPS, label, what, "board: chip inside the frame")
+        check(rr[0] + rr[2] <= fr[0] + EPS, label, what, "board: role icon inside the frame")
         for i in (1, 2, 3, 5):
             check(not shown(body(ns, "g1m%dSelfT" % i)), label, what, "board: no frame on g1m%d" % i)
     for key in ("g1m1", "g1m3"):  # Testwin and Testtide: in your group
@@ -4045,15 +4046,15 @@ def t_roster_self_frame(label):
         lr, br = rect(lua, body(ns, key + "L")), rect(lua, body(ns, key + "SelfB"))
         check(br[1] + br[3] <= lr[1] + EPS, label, "signups: frame above the row line", br, lr)
         check(name_rgb(key) == priest, label, "signups: my name in its class colour", name_rgb(key))
-        check(you_ok(key), label, "signups: You chip readable")
+        check(no_chip(key + "You"), label, "signups: no You chip")
     for n in ("Testwin", "Testtide"):
         j = rows.get(n)
         check(j is not None and shown(body(ns, "s%dGrp" % j)) and shown(body(ns, "s%dGrpBar" % j))
               and not shown(body(ns, "s%dSelfT" % j)), label, n, "signups: green tint and bar kept, no frame")
     check(not text_problems(lua, ns), label, "signups: text fits", text_problems(lua, ns))
     check(not errors(ns), label, "no errors", errors(ns))
-    # the pool: my row there gets the same frame, inside the pool box (a signed-up, unplaced row of yours also carries
-    # the Signed up chip, so a long name is shortened there; text fit isn't asserted for this row)
+    # the pool (SIGNUPS): my row gets the same red frame inside the pool box, with no You or Signed up chips,
+    # so the character name gets the reclaimed horizontal space up to the role icon without truncating.
     ros = F.rosters()
     for m in ros["rosters"][0]["members"]:
         if m["name"] == "Testchar":
@@ -4066,7 +4067,15 @@ def t_roster_self_frame(label):
         p = self_frame_problems(lua, ns, key, rect(lua, body(ns, "pool").bg))
         check(not p, label, "pool: red frame, no fill", p)
         check(name_rgb(key) == priest, label, "pool: my name in its class colour", name_rgb(key))
-        check(you_ok(key), label, "pool: You chip readable")
+        check(no_chip(key + "You"), label, "pool: no You chip")
+        check(no_chip(key + "C"), label, "pool: no Signed up chip")
+        check(body(ns, key + "R") is not None and shown(body(ns, key + "R").img), label, "pool: role icon shown")
+        nr, rr = rect(lua, body(ns, key + "N")), rect(lua, body(ns, key + "R").img)
+        fr = rect(lua, body(ns, key + "SelfR"))
+        check(nr[0] + nr[2] <= rr[0] + EPS, label, "pool: name left of the role icon", nr, rr)
+        check(rr[0] + rr[2] <= fr[0] + EPS, label, "pool: role icon inside the frame", rr, fr)
+        check(nr[2] >= 100, label, "pool: name gets reclaimed width", nr[2])
+    check(not text_problems(lua, ns), label, "pool: text fits without truncation", text_problems(lua, ns))
     check(not errors(ns), label, "no errors", errors(ns))
 
 

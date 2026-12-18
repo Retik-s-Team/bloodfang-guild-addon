@@ -835,23 +835,17 @@ local function selfFrame(c, key, x, y, w, h)
   c:rect(key .. "SelfL", x, y, e, h, "redHi", 1, "BORDER", 3)
   c:rect(key .. "SelfR", x + w - e, y, e, h, "redHi", 1, "BORDER", 3)
 end
--- One member in a group box or the pool. o.chipW: room kept at the right for the pool's chip; o.mine: one of your own
--- characters: the red frame and a red You chip in the role icon's place (the Signups tab still shows the role), so you
--- see at once that you're in.
+-- One member in a group box or the pool. o.mine: one of your own characters, marked by the red frame.
 local function memberRow(c, key, x, y, w, h, m, o)
   o = o or {}
-  local chipW = o.chipW or 0
-  local keep = chipW > 0 and (chipW + 4) or 0
-  if o.inGroup and not o.mine then inGroupMark(c, key, x + 1, y, w - 2, h) end
-  c:classIcon(key .. "I", x + 8, y, 14, m.class, { mid = h })
   if o.mine then
     selfFrame(c, key, x + 1, y, w - 2, h)
-    local _, cw = c:chip(key .. "You", x + w - 8 - keep, y, "red", "You", { right = true, mid = h, h = 16 })
-    c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 8 - keep - cw - 4 })
-  else
-    c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 - chipW })
-    c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, ns.raidRole(m.role), { mid = h })
+  elseif o.inGroup then
+    inGroupMark(c, key, x + 1, y, w - 2, h)
   end
+  c:classIcon(key .. "I", x + 8, y, 14, m.class, { mid = h })
+  c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 })
+  c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, ns.raidRole(m.role), { mid = h })
 end
 
 local function drawRoster(c, st, bw, bh)
@@ -886,8 +880,7 @@ local function drawRoster(c, st, bw, bh)
       local own = mine[m.guid]
       if own then selfFrame(c, "s" .. i, 0, ry, bw, 28) elseif here(m) then inGroupMark(c, "s" .. i, 0, ry, bw, 28) end
       c:classIcon("s" .. i .. "I", xs[1], ry, 14, m.class, { mid = 28 })
-      local nm = c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = K.classHex(m.class), mid = 28 })
-      if own then c:chip("s" .. i .. "You", xs[1] + 21 + math.ceil(nm:GetStringWidth()) + 8, ry, "red", "You", { mid = 28, h = 16 }) end
+      c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = K.classHex(m.class), mid = 28 })
       c:text("s" .. i .. "S", m.spec or "-", xs[2], ry, { size = 12, color = "ink2", mid = 28 })
       c:roleIcon("s" .. i .. "R", xs[3], ry, 13, ns.raidRole(m.role), { mid = 28 })
       c:text("s" .. i .. "G", m.party and ("Group " .. m.party) or "not placed", xs[4], ry, { size = 12, color = "ink3", mid = 28 })
@@ -939,8 +932,7 @@ local function drawRoster(c, st, bw, bh)
   for i = 1, shown do
     local m = pool[i]
     local ry = y + 26 + (i - 1) * 24
-    memberRow(c, "p" .. i, px, ry, poolW, 24, m, { chipW = m.signed and 62 or 0, mine = mine[m.guid], inGroup = here(m) })
-    if m.signed then c:chip("p" .. i .. "C", px + poolW - 8 - (mine[m.guid] and 0 or (13 + 6)), ry, "gold", "Signed up", { right = true, mid = 24, h = 16 }) end
+    memberRow(c, "p" .. i, px, ry, poolW, 24, m, { mine = mine[m.guid], inGroup = here(m) })
   end
   if not officer then
     c:text("poolNote", NOTE, px + 8, y + 26 + shown * 24 + 8, { size = 11.5, color = "ink3", w = poolW - 16, wrap = true })

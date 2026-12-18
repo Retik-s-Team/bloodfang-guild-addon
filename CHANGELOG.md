@@ -6,6 +6,7 @@ so a PR that changes the addon adds a new dated section at the top. CI fails it 
 
 ## 0.3.7 (Dec 15, 2026)
 
+- Change: Raid roster now drops the redundant "You" chip on your own row (the red border already marks it on group slots, SIGNUPS/BENCH and the Signups tab, and group/pool rows show your role icon again) and drops the redundant "Signed up" chip in the SIGNUPS pool so character names get the reclaimed width without truncating (not verified in game).
 - Fix: master looter detection in a raid now checks the raid looter index before the party index, so non-looter raid members on the WoW Forever client recognize the real master looter and receive roll prompts instead of dropping them (not verified in game).
 - Fix: clicking Start MS / OS roll now always opens the roll prompt for the master looter too, even when raid roster unit names are unavailable or secret, and errors in one loot-change handler no longer hide the prompt (not verified in game).
 - Fix: the Bank and Disenchant buttons on the master-loot popup now draw their icons, labels and target names on top of the button instead of behind it (not verified in game).
