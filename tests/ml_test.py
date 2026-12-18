@@ -67,7 +67,7 @@ def sys_roll(lua, who, roll, hi=100):
 
 def row(lua, ns, k):
     r = L(ev(lua, "function(ns, k) local r = ns.loot.row(k) return { decision = r.decision, wname = r.wname, rank = r.rank, copy = r.copy, "
-                     "tied = r.tied, roll = r.roll, reason = r.reason, method = r.method, byHand = r.byHand, overFrom = r.overFrom, winner = r.winner } end", ns, k))
+                     "tied = r.tied, roll = r.roll, reason = r.reason, method = r.method, byHand = r.byHand, overFrom = r.overFrom, winner = r.winner, inBags = r.inBags } end", ns, k))
     return r if isinstance(r, dict) else {}
 
 
@@ -954,10 +954,416 @@ def r23_dismiss_prompt_on_answer(label):
           label, "R23 ML prompts[pid] stays open with live pass recorded")
 
 
+def r24_loot_to_self_and_all(label):
+    """Loot to me & Loot all to me: candidate normalization, no ML award recorded, multi-slot and single-slot-per-click resilience."""
+    # 1. Single Loot to me with realm-suffix/surname candidate normalization + CHAT_MSG_LOOT suppression
+    lua, ns, ks = rt(label)
+    ev(lua, """function()
+      -- Normalize ML candidate with realm suffix + surname
+      local origCand = GetMasterLootCandidate
+      GetMasterLootCandidate = function(slot, i)
+        if i == 1 then return "Testchar Surname-Testrealm" end
+        return origCand(slot, i)
+      end
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+    end""")
+    idx = ev(lua, "function(ns) return (ns.loot.selfCandidateIndex(1)) end", ns)
+    check(idx == 1, label, "R24 selfCandidateIndex normalizes realm+surname", idx)
+    ok = ev(lua, "function(ns) return ns.loot.lootToSelf(1) end", ns)
+    check(ok is True, label, "R24 lootToSelf returns true")
+    # WoW fires CHAT_MSG_LOOT("You receive loot: ...") right after GiveMasterLoot
+    link1 = ev(lua, "function() return GetLootSlotLink(1) end")
+    lua.globals().E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: " + link1 + ".")
+    r1 = row(lua, ns, ks[F.CAPE])
+    check(r1.get("winner") is None and r1.get("wname") is None and r1.get("decision") is None and r1.get("inBags") is True,
+          label, "R24 lootToSelf never records ML as winner", r1)
+    q = L(ev(lua, "function(ns) return ns.loot.bagQueue('pending') end", ns))
+    check(len(q) == 1 and q[0]["itemId"] == F.CAPE and q[0]["itemName"] == "Dragon's Blood Cape"
+          and q[0]["bossName"] == "Ragnaros" and q[0]["state"] == "pending" and q[0]["isBoP"] is True
+          and q[0]["id"] is not None and q[0]["lootedAt"] is not None and q[0]["texture"] is not None
+          and q[0]["itemLink"] == link1 and isinstance(q[0]["tradeMeta"], (dict, list)),
+          label, "R24 bagQueue entry stores all required fields", q)
+    # Remaining slots 2, 3, 4 still on corpse
+    ps = L(ev(lua, "function(ns) return ns.loot.popupState().items end", ns))
+    check(len(ps) == 3 and [x["slot"] for x in ps] == [2, 3, 4], label, "R24 remaining slots still on corpse", ps)
+
+    # 2. Loot all to me: multi-slot clears all remaining items in one click
+    n = ev(lua, "function(ns) return ns.loot.lootAllToSelf() end", ns)
+    check(n == 3, label, "R24 lootAllToSelf attempts remaining 3 slots", n)
+    check(ev(lua, "function(ns) return ns.loot.popupState() end", ns) is None, label, "R24 corpse cleared after multi-slot lootAll")
+    q2 = L(ev(lua, "function(ns) return ns.loot.bagQueue('pending') end", ns))
+    check(len(q2) == 4 and {e["itemId"] for e in q2} == {F.CAPE, F.SULFURAS, F.BINDINGS, F.STAFF},
+          label, "R24 all 4 items moved to bagQueue", q2)
+    for item_id in (F.CAPE, F.SULFURAS, F.BINDINGS, F.STAFF):
+        rx = row(lua, ns, ks[item_id])
+        check(rx.get("winner") is None and rx.get("decision") is None, label, "R24 no ML award on " + str(item_id), rx)
+
+    # 3. Single-slot-per-hardware-click client resilience: only first slot per click clears; remaining slots stay clickable
+    lua2, ns2, ks2 = rt(label)
+    ev(lua2, """function()
+      E2E_CLICK_CLEARED = false
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        if not E2E_CLICK_CLEARED then
+          E2E_CLICK_CLEARED = true
+          E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+        end
+      end
+    end""")
+    ev(lua2, "function(ns) E2E_CLICK_CLEARED = false ns.loot.lootAllToSelf() end", ns2)
+    ps1 = L(ev(lua2, "function(ns) return ns.loot.popupState().items end", ns2))
+    q_s1 = L(ev(lua2, "function(ns) return ns.loot.bagQueue('pending') end", ns2))
+    check(len(q_s1) == 1 and len(ps1) == 3 and [x["slot"] for x in ps1] == [2, 3, 4],
+          label, "R24 single-slot client: click 1 moves slot 1 and leaves 2,3,4 clickable", q_s1, ps1)
+    # Second click moves slot 2
+    ev(lua2, "function(ns) E2E_CLICK_CLEARED = false ns.loot.lootAllToSelf() end", ns2)
+    ps2 = L(ev(lua2, "function(ns) return ns.loot.popupState().items end", ns2))
+    q_s2 = L(ev(lua2, "function(ns) return ns.loot.bagQueue('pending') end", ns2))
+    check(len(q_s2) == 2 and len(ps2) == 2 and [x["slot"] for x in ps2] == [3, 4],
+          label, "R24 single-slot client: click 2 moves slot 2 and leaves 3,4 clickable", q_s2, ps2)
+    # Third click moves slot 3
+    ev(lua2, "function(ns) E2E_CLICK_CLEARED = false ns.loot.lootAllToSelf() end", ns2)
+    # Fourth click: simulate LOOT_CLOSED firing before CHAT_MSG_LOOT on the last slot
+    ev(lua2, """function(ns)
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_CLOSED")
+        E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: " .. GetLootSlotLink(slot) .. ".")
+      end
+      ns.loot.lootAllToSelf()
+    end""", ns2)
+    q_s4 = L(ev(lua2, "function(ns) return ns.loot.bagQueue('pending') end", ns2))
+    r4 = row(lua2, ns2, ks2[F.STAFF])
+    check(len(q_s4) == 4 and r4.get("winner") is None and r4.get("inBags") is True,
+          label, "R24 CHAT_MSG_LOOT after LOOT_CLOSED promotes without ML award", q_s4, r4)
+
+
+def r25_bag_queue_persistence_and_bop(label):
+    """Bag-loot queue persists in SavedVariables across /reload; BoP 2h timer vs non-BoP detection."""
+    lua, ns, ks = rt(label)
+    ev(lua, """function()
+      GiveMasterLoot = function(slot, i)
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+    end""")
+    ev(lua, "function(ns) ns.loot.lootAllToSelf() end", ns)
+    # Decide one item (Bindings -> Bank) so we persist BOTH pending and decided items across reload
+    ev(lua, "function(ns, k) ns.ml.bank(k) end", ns, ks[F.BINDINGS])
+    # Serialize SavedVariables into a Lua table literal and boot a fresh runtime (simulating /reload)
+    ser = ev(lua, r"""function()
+      local function dump(v)
+        local t = type(v)
+        if t == "string" then return string.format("%q", v)
+        elseif t == "number" or t == "boolean" then return tostring(v)
+        elseif t == "table" then
+          local parts = {}
+          local n = #v
+          for i = 1, n do parts[#parts + 1] = dump(v[i]) end
+          for k, val in pairs(v) do
+            if not (type(k) == "number" and k >= 1 and k <= n and math.floor(k) == k) then
+              local ks = type(k) == "string" and string.format("[%q]", k) or ("[" .. tostring(k) .. "]")
+              parts[#parts + 1] = ks .. "=" .. dump(val)
+            end
+          end
+          return "{" .. table.concat(parts, ",") .. "}"
+        end
+        return "nil"
+      end
+      return dump(GuildaddonDB)
+    end""")
+    t = F.T_LOOT - 3 * F.HOUR
+    secs = F.feed(t, t - 60, extra=[F.section("wishlists", "guild", t, F.wishlists())])
+    lua2, ns2 = harness.new(label, t0=F.T_LOOT, feed_lua=F.golden.feed_lua(F.signing.feed(secs, t)), db=ser, strict=True)
+    F.set_raid(lua2, ml=True)
+    harness.enter_raid(lua2, "Molten Core", 409)
+    harness.login(lua2)
+    counts = L(ev(lua2, "function(ns) return ns.loot.bagCounts() end", ns2))
+    check(counts == {"total": 4, "pending": 3, "decided": 1}, label, "R25 bagCounts preserved across reload", counts)
+    pending = L(ev(lua2, "function(ns) return ns.loot.bagQueue('pending') end", ns2))
+    decided = L(ev(lua2, "function(ns) return ns.loot.bagQueue('decided') end", ns2))
+    check(len(pending) == 3 and len(decided) == 1 and decided[0]["destinationKind"] == "bank"
+          and decided[0]["recipientName"] == "Testtide",
+          label, "R25 pending & decided entries intact after reload", pending, decided)
+    # BoP vs non-BoP detection & 2-hour countdown
+    cape_entry = [e for e in pending if e["itemId"] == F.CAPE][0]
+    bind_entry = decided[0]
+    check(cape_entry["isBoP"] is True and bind_entry["isBoP"] is False,
+          label, "R25 BoP vs BoE detected cleanly", cape_entry["isBoP"], bind_entry["isBoP"])
+    # GetItemInfo bindType == 1 vs bindType == 2 vs bindType == 0
+    ev(lua2, """function()
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[99001] = { "Test BoP Helm", 4, 134400, 1 }
+      E2E_ITEMS[99002] = { "Test BoE Belt", 4, 134400, 2 }
+      E2E_ITEMS[99003] = { "Test Pattern", 4, 134400, 0 }
+    end""")
+    bop_checks = list(ev(lua2, "function(ns) return ns.loot.detectIsBoP(nil, 99001), ns.loot.detectIsBoP(nil, 99002), ns.loot.detectIsBoP(nil, 99003) end", ns2))
+    check(bop_checks == [True, False, False], label, "R25 GetItemInfo bindType BoP vs BoE/pattern", bop_checks)
+    # 2h countdown math: starts at 7200, drops after advance, returns 0 when expired, nil for non-BoP
+    t1, t_boe = ev(lua2, "function(ns, id1, id2) return ns.loot.bagBoPTimeLeft(ns.loot.bagEntry(id1)), ns.loot.bagBoPTimeLeft(ns.loot.bagEntry(id2)) end",
+                   ns2, cape_entry["id"], bind_entry["id"])
+    check(t1 == 7200 and t_boe is None, label, "R25 initial BoP 2h left and non-BoP nil", t1, t_boe)
+    lua2.globals().E2E_ADVANCE(3660)
+    t2 = ev(lua2, "function(ns, id1) return ns.loot.bagBoPTimeLeft(ns.loot.bagEntry(id1)) end", ns2, cape_entry["id"])
+    check(t2 == 3540, label, "R25 BoP time ticks down", t2)
+    lua2.globals().E2E_ADVANCE(4000)
+    t3 = ev(lua2, "function(ns, id1) return ns.loot.bagBoPTimeLeft(ns.loot.bagEntry(id1)) end", ns2, cape_entry["id"])
+    check(t3 == 0, label, "R25 BoP time clamps at 0 when expired", t3)
+
+
+def r26_in_bag_decisions_and_grouping(label):
+    """Deciding in-bag items (winner, bank, disenchant) records awards and queues trades; ML winning self skips queue; groups by recipient."""
+    lua, ns, ks = rt(label)
+    ev(lua, """function()
+      GiveMasterLoot = function(slot, i) E2E_FIRE("LOOT_SLOT_CLEARED", slot) end
+    end""")
+    # Loot all 4 items to self and close the corpse
+    ev(lua, "function(ns) ns.loot.lootAllToSelf() end", ns)
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+
+    # 1. Wishlist roll on in-bag CAPE -> Testaxe wins -> award recorded & queued in Ready to trade
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, ks[F.CAPE])
+    sys_roll(lua, "Testaxe", 91)
+    sys_roll(lua, "Testblade", 40)
+    sys_roll(lua, "Testwin", 22)
+    r_cape = row(lua, ns, ks[F.CAPE])
+    check(r_cape["decision"] == "rank-roll" and r_cape["wname"] == "Testaxe" and r_cape["roll"] == 91,
+          label, "R26 in-bag wishlist roll records award", r_cape)
+    e_cape = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, ks[F.CAPE]))
+    check(e_cape["state"] == "decided" and e_cape["recipientName"] == "Testaxe" and e_cape["destinationKind"] == "winner"
+          and "Rank 1" in e_cape["decisionLabel"],
+          label, "R26 in-bag winner queued for trade", e_cape)
+
+    # 2. Council decision on in-bag SULFURAS -> ALSO Testaxe -> grouped under Testaxe!
+    ev(lua, "function(ns, k) ns.ml.council(k, 'Testaxe') end", ns, ks[F.SULFURAS])
+    r_sulf = row(lua, ns, ks[F.SULFURAS])
+    check(r_sulf["decision"] == "council" and r_sulf["wname"] == "Testaxe", label, "R26 council award recorded", r_sulf)
+
+    # 3. Bank on in-bag BINDINGS -> Testtide (banker) -> queued under Testtide with destinationKind="bank"
+    ev(lua, "function(ns, k) ns.ml.bank(k) end", ns, ks[F.BINDINGS])
+    e_br = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, ks[F.BINDINGS]))
+    check(e_br["state"] == "decided" and e_br["recipientName"] == "Testtide" and e_br["destinationKind"] == "bank",
+          label, "R26 bank queued for banker", e_br)
+
+    # 4. Disenchant on a 5th in-bag item -> Testfrost (enchanter)
+    # 5. ML winning self on a 6th in-bag item -> skips Ready to trade!
+    ev(lua, """function(ns)
+      E2E_LOOT = {
+        { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 },
+        { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootAllToSelf()
+      E2E_FIRE("LOOT_CLOSED")
+    end""", ns)
+    k_de = F.row_k(lua, ns, 19137)
+    k_self = F.row_k(lua, ns, 19138)
+    ev(lua, "function(ns, k) ns.ml.disenchant(k) end", ns, k_de)
+    # ML wins Band of Sulfuras via MS/OS roll
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_self)
+    sys_roll(lua, "Testchar", 98)
+    lua.globals().E2E_ADVANCE(61)
+    r_self = row(lua, ns, k_self)
+    check(r_self["decision"] == "ms-roll" and r_self["wname"] == "Testchar", label, "R26 ML self-win award recorded", r_self)
+    check(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_self) is None,
+          label, "R26 ML self-win skips Ready to trade queue")
+    traded = L(ev(lua, "function(ns) return ns.loot.bagQueue('traded') end", ns))
+    check(len(traded) == 1 and traded[0]["itemId"] == 19138 and traded[0]["tradeMeta"]["selfWon"] is True,
+          label, "R26 ML self-win marked traded/complete", traded)
+
+    # Grouping check: Testaxe (2 items), Testtide (1 bank item), Testfrost (1 disenchant item)
+    groups = L(ev(lua, "function(ns) return ns.loot.readyToTradeGroups() end", ns))
+    check(len(groups) == 3, label, "R26 3 recipient groups", groups)
+    check(groups[0]["recipientName"] == "Testaxe" and len(groups[0]["items"]) == 2,
+          label, "R26 Testaxe grouped with 2 items", groups[0])
+    check(groups[1]["recipientName"] == "Testtide" and groups[1]["destinationKinds"].get("bank") is True,
+          label, "R26 Testtide grouped with bank tag", groups[1])
+    check(groups[2]["recipientName"] == "Testfrost" and groups[2]["destinationKinds"].get("disenchant") is True,
+          label, "R26 Testfrost grouped with disenchant tag", groups[2])
+
+    # Manual dismiss / mark-traded fallback
+    de_id = groups[2]["items"][0]["id"]
+    check(ev(lua, "function(ns, id) return ns.loot.markBagTraded(id, 'manual') end", ns, de_id) is True,
+          label, "R26 manual markBagTraded returns true")
+    groups_after = L(ev(lua, "function(ns) return ns.loot.readyToTradeGroups() end", ns))
+    check(len(groups_after) == 2 and all(g["recipientName"] != "Testfrost" for g in groups_after),
+          label, "R26 manual markBagTraded removes item from queue", groups_after)
+
+
+def r27_auto_trade_slotting_and_completion(label):
+    """Range check, InitiateTrade, TRADE_SHOW auto-slotting (duplicates, max 6, manual open, ClearCursor, no AcceptTrade), completion vs cancellation."""
+    lua, ns, ks = rt(label)
+    ev(lua, """function()
+      GiveMasterLoot = function(slot, i) E2E_FIRE("LOOT_SLOT_CLEARED", slot) end
+    end""")
+    # Loot two copies of Dragon's Blood Cape + Sulfuras (all decided for Testaxe)
+    ev(lua, """function(ns)
+      E2E_LOOT = {
+        { item = 17107, name = "Dragon's Blood Cape", quality = 4, icon = 133767 },
+        { item = 17107, name = "Dragon's Blood Cape", quality = 4, icon = 133767 },
+        { item = 17182, name = "Sulfuras, Hand of Ragnaros", quality = 5, icon = 133053 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootAllToSelf()
+      E2E_FIRE("LOOT_CLOSED")
+      local pending = ns.loot.bagQueue("pending")
+      ns.ml.record(pending[1].rowKey, { decision = "rank-roll", name = "Testaxe", rank = 1, copy = 1, tied = 1 })
+      ns.ml.record(pending[2].rowKey, { decision = "ms-roll", name = "Testaxe", roll = 75, reason = "second copy for testing" })
+      ns.ml.council(pending[3].rowKey, "Testaxe")
+    end""", ns)
+
+    # 1. Range check & InitiateTrade
+    ev(lua, """function()
+      E2E_IN_RANGE = {}
+      E2E_INITIATED = {}
+      CheckInteractDistance = function(unit, idx) return idx == 2 and E2E_IN_RANGE[unit] == true end
+      InitiateTrade = function(unit) E2E_INITIATED[#E2E_INITIATED + 1] = unit end
+    end""")
+    st_far = L(ev(lua, "function(ns) return ns.loot.tradeStatus('Testaxe') end", ns))
+    check(st_far["canTrade"] is False and st_far["text"] == "Out of range · move closer to trade",
+          label, "R27 out of range disables trade with muted text", st_far)
+    check(ev(lua, "function(ns) return ns.loot.initiateTrade('Testaxe') end", ns) == (False, "range"),
+          label, "R27 initiateTrade blocked when out of range")
+    unit = st_far["unit"]
+    check(unit is not None and unit.startswith("raid"), label, "R27 resolves raid unit token", unit)
+    ev(lua, "function(u) E2E_IN_RANGE[u] = true end", unit)
+    st_near = L(ev(lua, "function(ns) return ns.loot.tradeStatus('Testaxe') end", ns))
+    check(st_near["canTrade"] is True and st_near["unit"] == unit, label, "R27 in range enables trade", st_near)
+    check(ev(lua, "function(ns) return ns.loot.initiateTrade('Testaxe') end", ns) is True, label, "R27 initiateTrade succeeds in range")
+    check(L(lua.globals().E2E_INITIATED) == [unit], label, "R27 InitiateTrade called with unit", L(lua.globals().E2E_INITIATED))
+
+    # 2. TRADE_SHOW auto-slotting with duplicate items in distinct bag slots + manual trade open (with realm suffix)
+    ev(lua, """function()
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 17107, hyperlink = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r", stackCount = 1, isLocked = false },
+          [2] = { itemID = 17107, hyperlink = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r", stackCount = 1, isLocked = false },
+          [3] = { itemID = 17182, hyperlink = "|cffff8000|Hitem:17182::::::::60:::::|h[Sulfuras, Hand of Ragnaros]|h|r", stackCount = 1, isLocked = false },
+        },
+      }
+      E2E_TRADE_SLOTS = {}
+      E2E_PICKUPS = {}
+      E2E_CLICKS = {}
+      E2E_CLEARS = 0
+      E2E_ACCEPT_CALLED = 0
+      E2E_CURSOR = nil
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+        PickupContainerItem = function(b, s)
+          E2E_PICKUPS[#E2E_PICKUPS + 1] = { bag = b, slot = s }
+          E2E_CURSOR = E2E_BAGS[b] and E2E_BAGS[b][s]
+        end,
+      }
+      GetTradePlayerItemLink = function(tSlot) return E2E_TRADE_SLOTS[tSlot] end
+      ClickTradeButton = function(tSlot)
+        E2E_CLICKS[#E2E_CLICKS + 1] = tSlot
+        if E2E_CURSOR then
+          E2E_TRADE_SLOTS[tSlot] = E2E_CURSOR.hyperlink
+          E2E_CURSOR = nil
+        end
+      end
+      CursorHasItem = function() return E2E_CURSOR ~= nil end
+      ClearCursor = function() E2E_CLEARS = E2E_CLEARS + 1 E2E_CURSOR = nil end
+      AcceptTrade = function() E2E_ACCEPT_CALLED = E2E_ACCEPT_CALLED + 1 end
+      local origUnitName = UnitName
+      UnitName = function(u)
+        if u == "npc" then return E2E_NPC_NAME end
+        return origUnitName(u)
+      end
+      E2E_NPC_NAME = "Testaxe-OtherRealm"
+    end""")
+    # Open trade manually (no initiateTrade needed) with realm-suffixed npc name
+    lua.globals().E2E_FIRE("TRADE_SHOW")
+    pickups = L(lua.globals().E2E_PICKUPS)
+    clicks = L(lua.globals().E2E_CLICKS)
+    tst = L(ev(lua, "function(ns) return ns.loot.tradeState() end", ns))
+    check(len(pickups) == 3 and [(p["bag"], p["slot"]) for p in pickups] == [(0, 1), (0, 2), (0, 3)],
+          label, "R27 duplicate copies picked from distinct bag slots", pickups)
+    check(clicks == [1, 2, 3], label, "R27 slotted into trade slots 1..3", clicks)
+    check(lua.globals().E2E_ACCEPT_CALLED == 0, label, "R27 NEVER calls AcceptTrade")
+    check(tst["statusText"] == "Auto-placed 3 items in Trade · click Trade in WoW to finish",
+          label, "R27 confirmation text shown", tst["statusText"])
+    # While trade is open, another recipient sees busy status
+    st_busy = L(ev(lua, "function(ns) return ns.loot.tradeStatus('Testblade') end", ns))
+    check(st_busy["canTrade"] is False and st_busy["reason"] == "busy", label, "R27 busy while another trade is open", st_busy)
+
+    # 3. Trade cancellation keeps ALL items in Ready to trade!
+    lua.globals().E2E_FIRE("TRADE_REQUEST_CANCEL")
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+    dec_after_cancel = L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))
+    check(len(dec_after_cancel) == 3, label, "R27 trade cancel keeps items in Ready to trade", dec_after_cancel)
+
+    # 4. Trade completion via TRADE_ACCEPT_UPDATE(1,1) + TRADE_CLOSED clears the queue!
+    ev(lua, "function() E2E_TRADE_SLOTS = {} E2E_PICKUPS = {} E2E_CLICKS = {} end")
+    lua.globals().E2E_FIRE("TRADE_SHOW")
+    lua.globals().E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+    dec_after_done = L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))
+    check(len(dec_after_done) == 0, label, "R27 trade completion clears Ready to trade queue", dec_after_done)
+
+    # 5. Completion via UI_INFO_MESSAGE("Trade complete.") + ClearCursor on failed ClickTradeButton + cap at 6 items
+    ev(lua, """function(ns)
+      E2E_LOOT = {}
+      E2E_BAGS = { [0] = {} }
+      for i = 1, 7 do
+        local id = 19200 + i
+        E2E_LOOT[i] = { item = id, name = "Test Cap Item " .. i, quality = 4, icon = 134400 }
+        E2E_BAGS[0][i] = { itemID = id, hyperlink = "|cffa335ee|Hitem:" .. id .. "::::::::60:::::|h[Test Cap Item " .. i .. "]|h|r", stackCount = 1, isLocked = false }
+      end
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootAllToSelf()
+      E2E_FIRE("LOOT_CLOSED")
+      for _, e in ipairs(ns.loot.bagQueue("pending")) do
+        ns.ml.record(e.rowKey, { decision = "ms-roll", name = "Testaxe", roll = 50 })
+      end
+      E2E_TRADE_SLOTS = {}
+      E2E_PICKUPS = {}
+      E2E_CLICKS = {}
+      E2E_NPC_NAME = "Testaxe"
+    end""", ns)
+    lua.globals().E2E_FIRE("TRADE_SHOW")
+    check(len(L(lua.globals().E2E_CLICKS)) == 6, label, "R27 caps auto-slotting at 6 items per trade", L(lua.globals().E2E_CLICKS))
+    lua.globals().E2E_FIRE("UI_INFO_MESSAGE", 0, "Trade complete.")
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+    rem_after_6 = L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))
+    check(len(rem_after_6) == 1, label, "R27 7th item stays queued for second trade", rem_after_6)
+
+    # 6. ClearCursor on stuck/failed slot, then completion via BAG_UPDATE_DELAYED after TRADE_CLOSED
+    ev(lua, """function()
+      E2E_TRADE_SLOTS = {}
+      E2E_CLICKS = {}
+      E2E_CLEARS = 0
+      local origClick = ClickTradeButton
+      ClickTradeButton = function(tSlot)
+        -- Simulate failure: cursor keeps item
+        E2E_CLICKS[#E2E_CLICKS + 1] = tSlot
+      end
+      E2E_FIRE("TRADE_SHOW")
+      ClickTradeButton = origClick
+    end""")
+    check(lua.globals().E2E_CLEARS == 1 and len(L(ev(lua, "function(ns) return ns.loot.tradeState().slotted end", ns))) == 0,
+          label, "R27 ClearCursor called on failed slot placement", lua.globals().E2E_CLEARS)
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+    # Now succeed on 7th item and complete via items leaving bags + BAG_UPDATE_DELAYED
+    ev(lua, "function() E2E_TRADE_SLOTS = {} E2E_CLICKS = {} end")
+    lua.globals().E2E_FIRE("TRADE_SHOW")
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+    # Items leave bags right after TRADE_CLOSED
+    ev(lua, "function() E2E_BAGS[0][7] = nil E2E_FIRE('BAG_UPDATE_DELAYED') end")
+    check(len(L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))) == 0,
+          label, "R27 bag-delta completion via BAG_UPDATE_DELAYED clears final item")
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
-         r21_forever_surnames, r22_bind_types, r23_dismiss_prompt_on_answer]
+         r21_forever_surnames, r22_bind_types, r23_dismiss_prompt_on_answer,
+         r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
+         r27_auto_trade_slotting_and_completion]
 
 
 def main():

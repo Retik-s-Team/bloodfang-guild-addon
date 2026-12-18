@@ -1172,7 +1172,7 @@ end'''
 
 
 def text_problems(lua, ns):
-    roots = [r for r in (ns.ui.win, ns.ui.popup, ns.ui.toast, ns.ui.rollPrompt) if r is not None]
+    roots = [r for r in (ns.ui.win, ns.ui.popup, ns.ui.bagPopup, ns.ui.toast, ns.ui.rollPrompt) if r is not None]
     roots += [f for f in (list(ns.ui.notes.values()) if ns.ui.notes is not None else [])]
     if not roots:
         return []
@@ -4776,11 +4776,234 @@ def t_loot_table_columns(label):
     check(not text_problems(lua, ns), label, "loot col text_problems", text_problems(lua, ns))
 
 
+def bagw(ns, k):
+    return ns.ui.bagPopup and ns.ui.bagPopup.c.w[k]
+
+
+def t_ml_bag_loot_popup_and_dialog(label):
+    """End-to-end UI & layout test for corpse Loot-to-me/Loot-all-to-me, In-Bag Decide/Ready-to-trade dialog, /cmd loot, and Loot tab banner + pills."""
+    lua, ns = F.build(label, "ml-e")
+    ev(lua, """function()
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+    end""")
+
+    # 1. Corpse popup geometry: Loot all to me in title bar, Loot to me on active item & queued rows, zero overlaps & zero text_problems
+    pop = ns.ui.popup
+    pr = rect(lua, pop)
+    check(shown(pop) and abs(pr[2] - 500) < 1, label, "bag-ui corpse popup 500px", pr)
+    r_title = rect(lua, popw(ns, "title"))
+    r_lall = rect(lua, popw(ns, "lootAll"))
+    r_close = rect(lua, popw(ns, "close"))
+    check(text(popw(ns, "lootAll").label) == "Loot all to me", label, "bag-ui lootAll label")
+    check(r_title[0] + r_title[2] <= r_lall[0] - 4, label, "bag-ui title left of lootAll", r_title, r_lall)
+    check(r_lall[0] + r_lall[2] <= r_close[0] - 4, label, "bag-ui lootAll left of X close", r_lall, r_close)
+    check(not rects_overlap(r_title, r_lall) and not rects_overlap(r_lall, r_close), label, "bag-ui title bar no overlap")
+
+    r_itn = rect(lua, popw(ns, "itN"))
+    r_itb = rect(lua, popw(ns, "itBind"))
+    r_lself = rect(lua, popw(ns, "lootSelf"))
+    r_msos = rect(lua, popw(ns, "msos"))
+    r_bank = rect(lua, popw(ns, "bank"))
+    r_de = rect(lua, popw(ns, "de"))
+    r_trk = rect(lua, popw(ns, "tracker"))
+    check(text(popw(ns, "lootSelf").label) == "Loot to me", label, "bag-ui active lootSelf label")
+    check(r_itn[0] + r_itn[2] <= r_lself[0] - 4 and not rects_overlap(r_itn, r_lself) and not rects_overlap(r_itb, r_lself),
+          label, "bag-ui active lootSelf clean on header row", r_itn, r_lself)
+    for nm, rr in (("msos", r_msos), ("bank", r_bank), ("de", r_de), ("tracker", r_trk)):
+        check(r_lself[1] + r_lself[3] < rr[1] and not rects_overlap(r_lself, rr),
+              label, "bag-ui lootSelf away from " + nm, r_lself, rr)
+
+    for qi in (1, 2):
+        r_qn = rect(lua, popw(ns, "q%dN" % qi))
+        r_qt = rect(lua, popw(ns, "q%dTag" % qi))
+        r_ql = rect(lua, popw(ns, "q%dLootSelf" % qi))
+        r_qo = rect(lua, popw(ns, "q%dOpen" % qi))
+        check(text(popw(ns, "q%dLootSelf" % qi).label) == "Loot to me", label, "bag-ui q%dLootSelf label" % qi)
+        check(not rects_overlap(r_qn, r_qt) and not rects_overlap(r_qt, r_ql) and not rects_overlap(r_ql, r_qo),
+              label, "bag-ui q%d row no overlap" % qi, r_qn, r_qt, r_ql, r_qo)
+        check(r_qt[0] + r_qt[2] <= r_ql[0] - 4 and r_ql[0] + r_ql[2] <= r_qo[0] - 4,
+              label, "bag-ui q%d clean gaps" % qi, r_qt, r_ql, r_qo)
+    check(not text_problems(lua, ns), label, "bag-ui corpse popup text_problems", text_problems(lua, ns))
+
+    # Click single "Loot to me" on queued item 1 (Sulfuras), then "Loot all to me" for remaining 2 items
+    click(popw(ns, "q1LootSelf"))
+    check(ev(lua, "function(ns) return ns.loot.bagCounts().pending end", ns) == 1, label, "bag-ui q1LootSelf moved 1 item")
+    click(popw(ns, "lootAll"))
+    check(ev(lua, "function(ns) return ns.loot.bagCounts().pending end", ns) == 3, label, "bag-ui lootAll moved remaining items")
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+
+    # 2. Reopen via slash command "/ga loot" (same handler as /bfr loot in production)
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
+    bp = ns.ui.bagPopup
+    check(bp is not None and shown(bp), label, "bag-ui slash loot opens bagPopup")
+    check(text(bagw(ns, "tabDecide")) == "Decide · 3" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "bag-ui live tab counts", text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    # Active item is Sulfuras (BoP): shows "In your bags · 2h 0m left to trade"
+    check("In your bags · 2h 0m left to trade" == text(bagw(ns, "bagBadge").label),
+          label, "bag-ui BoP 2h countdown badge", text(bagw(ns, "bagBadge").label))
+    check(text(bagw(ns, "alsoSec")) == "ALSO IN YOUR BAGS", label, "bag-ui Also in your bags section")
+    check(not text_problems(lua, ns), label, "bag-ui Decide tab (BoP) text_problems", text_problems(lua, ns))
+
+    # Open the BoE item (Arcanist Bindings, q2 -> bq2Open): badge shows "In your bags" WITHOUT 2h timer
+    boe_idx = 2 if "Bindings" in text(bagw(ns, "bq2N")) else 1
+    click(bagw(ns, "bq%dOpen" % boe_idx))
+    check(text(bagw(ns, "bagBadge").label) == "In your bags",
+          label, "bag-ui non-BoP item omits 2h timer", text(bagw(ns, "bagBadge").label))
+    check(not text_problems(lua, ns), label, "bag-ui Decide tab (BoE) text_problems", text_problems(lua, ns))
+
+    # Decide BoE item via Bank button in In-Bag dialog -> moves to Ready to trade (Testtide)
+    click(bagw(ns, "bank"))
+    check(text(bagw(ns, "tabDecide")) == "Decide · 2" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "bag-ui Bank decision updates tab counts", text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(bagw(ns, "bd1Chip") is not None and text(bagw(ns, "bd1Chip").label) == "Ready to trade",
+          label, "bag-ui decided item shows Ready to trade indicator under Also in your bags")
+    check(not text_problems(lua, ns), label, "bag-ui Decide tab with decided row text_problems", text_problems(lua, ns))
+
+    # 3. Main Loot > This raid tab: thin banner + "Open loot queue" button + "In your bags" / "Ready to trade" status pills
+    ns.ui.hideBagQueue()
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(shown(body(ns, "bagBanner")), label, "bag-ui Loot tab banner shown")
+    btxt = text(body(ns, "bagBannerText"))
+    check(btxt == "3 items in your bags · 2 to decide · 1 ready to trade · or type /ga loot",
+          label, "bag-ui Loot tab banner text", btxt)
+    check(text(body(ns, "bagBannerBtn").label) == "Open loot queue", label, "bag-ui Open loot queue button")
+    # Banner does not overlap its own button or the Recording chip below
+    r_btxt = rect(lua, body(ns, "bagBannerText"))
+    r_bbtn = rect(lua, body(ns, "bagBannerBtn"))
+    r_rec = rect(lua, body(ns, "rec").bg)
+    check(r_btxt[0] + r_btxt[2] <= r_bbtn[0] - 4 and not rects_overlap(r_btxt, r_bbtn),
+          label, "bag-ui banner text left of Open loot queue button", r_btxt, r_bbtn)
+    check(rect(lua, body(ns, "bagBanner").bg)[1] + rect(lua, body(ns, "bagBanner").bg)[3] <= r_rec[1] - 4,
+          label, "bag-ui banner sits cleanly above Recording row")
+    # Check status pills on Loot > This raid rows
+    pills = [text(body(ns, "r%dS" % i).label) for i in range(1, 4) if body(ns, "r%dS" % i) is not None and shown(body(ns, "r%dS" % i))]
+    check("In your bags" in pills and "Ready to trade" in pills,
+          label, "bag-ui Loot table shows In your bags and Ready to trade pills", pills)
+    check(not text_problems(lua, ns), label, "bag-ui Loot tab with banner + pills text_problems", text_problems(lua, ns))
+
+    # Clicking "Open loot queue" opens Decide tab when pending > 0
+    click(body(ns, "bagBannerBtn"))
+    check(shown(bp) and bagw(ns, "tabDecideBar") is not None and shown(bagw(ns, "tabDecideBar")),
+          label, "bag-ui Open loot queue opens Decide tab when items need deciding")
+
+    # Decide remaining 2 items: Sulfuras (council -> Testaxe) and Cape (rank-roll -> Testaxe)
+    ev(lua, """function(ns)
+      for _, e in ipairs(ns.loot.bagQueue("pending")) do
+        if e.itemId == 17182 then
+          ns.ml.council(e.rowKey, "Testaxe")
+        elseif e.itemId == 17107 then
+          ns.ml.record(e.rowKey, { decision = "rank-roll", name = "Testaxe", rank = 1, copy = 1, tied = 1 })
+        end
+      end
+      ns.ui.drawBagQueue()
+      ns.ui.redraw()
+    end""", ns)
+    # With pending == 0 and decided == 3, clicking "Open loot queue" opens Ready to trade tab directly!
+    ns.ui.hideBagQueue()
+    click(body(ns, "bagBannerBtn"))
+    check(shown(bp) and bagw(ns, "tabTradeBar") is not None and shown(bagw(ns, "tabTradeBar")),
+          label, "bag-ui Open loot queue opens Ready to trade when pending == 0")
+
+    # 4. Ready to trade tab UI: grouping, Bank tag, out-of-range vs in-range, auto-slot confirmation, layout check
+    ev(lua, """function(ns)
+      E2E_IN_RANGE = {}
+      E2E_INITIATED = {}
+      CheckInteractDistance = function(unit, idx) return idx == 2 and E2E_IN_RANGE[unit] == true end
+      InitiateTrade = function(unit) E2E_INITIATED[#E2E_INITIATED + 1] = unit end
+      local uAxe = ns.loot.groupUnitFor("Testaxe")
+      if uAxe then E2E_IN_RANGE[uAxe] = true end
+      -- Testtide stays out of range!
+      ns.ui.drawBagQueue()
+    end""", ns)
+    # Group 1 = Testtide (Bank, out of range) or Testaxe (2 items, in range) depending on order of decision
+    g_names = [text(bagw(ns, "tr%dName" % i)) for i in (1, 2)]
+    check(set(g_names) == {"Testtide", "Testaxe"}, label, "bag-ui Ready to trade grouped recipients", g_names)
+    tide_i = 1 if g_names[0] == "Testtide" else 2
+    axe_i = 2 if tide_i == 1 else 1
+    check(bagw(ns, "tr%dBankTag" % tide_i) is not None and text(bagw(ns, "tr%dBankTag" % tide_i).label) == "Bank",
+          label, "bag-ui Bank destination tag shown")
+    tide_btn = bagw(ns, "tr%dBtn" % tide_i)
+    axe_btn = bagw(ns, "tr%dBtn" % axe_i)
+    check(not tide_btn.IsEnabled(tide_btn) and text(bagw(ns, "tr%dSt" % tide_i)) == "Out of range · move closer to trade",
+          label, "bag-ui out-of-range disables Trade and shows muted text", text(bagw(ns, "tr%dSt" % tide_i)))
+    check(axe_btn.IsEnabled(axe_btn), label, "bag-ui in-range enables Trade")
+    check(bagw(ns, "tr%dI2N" % axe_i) is not None and shown(bagw(ns, "tr%dI2N" % axe_i)),
+          label, "bag-ui Testaxe card groups both items")
+    check(not text_problems(lua, ns), label, "bag-ui Ready to trade tab text_problems", text_problems(lua, ns))
+    # Verify non-overlap on out-of-range card header (name, BankTag, status text, Trade button)
+    r_tn = rect(lua, bagw(ns, "tr%dName" % tide_i))
+    r_tb = rect(lua, bagw(ns, "tr%dBankTag" % tide_i).bg)
+    r_ts = rect(lua, bagw(ns, "tr%dSt" % tide_i))
+    r_tbtn = rect(lua, tide_btn)
+    check(not rects_overlap(r_tn, r_tb) and not rects_overlap(r_tb, r_ts) and not rects_overlap(r_ts, r_tbtn),
+          label, "bag-ui out-of-range card header no overlap", r_tn, r_tb, r_ts, r_tbtn)
+
+    # Click Trade for Testaxe, then fire TRADE_SHOW to verify confirmation banner + layout
+    click(axe_btn)
+    check(len(F._py(lua.globals().E2E_INITIATED)) == 1, label, "bag-ui Trade click calls InitiateTrade")
+    ev(lua, """function()
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 17182, hyperlink = "|cffff8000|Hitem:17182::::::::60:::::|h[Sulfuras, Hand of Ragnaros]|h|r", stackCount = 1, isLocked = false },
+          [2] = { itemID = 17107, hyperlink = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r", stackCount = 1, isLocked = false },
+        },
+      }
+      E2E_TRADE_SLOTS = {}
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+        PickupContainerItem = function(b, s) E2E_CURSOR = E2E_BAGS[b] and E2E_BAGS[b][s] end,
+      }
+      GetTradePlayerItemLink = function(s) return E2E_TRADE_SLOTS[s] end
+      ClickTradeButton = function(s) if E2E_CURSOR then E2E_TRADE_SLOTS[s] = E2E_CURSOR.hyperlink E2E_CURSOR = nil end end
+      CursorHasItem = function() return E2E_CURSOR ~= nil end
+      ClearCursor = function() E2E_CURSOR = nil end
+      local origUnitName = UnitName
+      UnitName = function(u) if u == "npc" then return "Testaxe" end return origUnitName(u) end
+      E2E_FIRE("TRADE_SHOW")
+    end""")
+    check(bagw(ns, "trConfirm") is not None and "Auto-placed 2 items in Trade · click Trade in WoW to finish" in text(bagw(ns, "trConfirm").label),
+          label, "bag-ui auto-slot confirmation banner shown", bagw(ns, "trConfirm") and text(bagw(ns, "trConfirm").label))
+    check(not text_problems(lua, ns), label, "bag-ui Ready to trade with confirmation text_problems", text_problems(lua, ns))
+
+    # Complete trade -> Testaxe cleared; only 1 item left (Testtide) -> singular banner on Loot tab!
+    lua.globals().E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+    ns.ui.redraw()
+    check(text(bagw(ns, "tabTrade")) == "Ready to trade · 1", label, "bag-ui completed trade drops count to 1", text(bagw(ns, "tabTrade")))
+    check(text(body(ns, "bagBannerText")) == "1 item in your bags · 0 to decide · 1 ready to trade · or type /ga loot",
+          label, "bag-ui singular banner text", text(body(ns, "bagBannerText")))
+    # Manual Mark traded fallback clears the remaining item and hides the Loot tab banner
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.redraw()
+    check(text(bagw(ns, "tabTrade")) == "Ready to trade · 0", label, "bag-ui Mark traded clears last item")
+    check(body(ns, "bagBanner") is None or not shown(body(ns, "bagBanner")), label, "bag-ui banner hidden when queue empty")
+
+    # BoP expired badge check ("Trade window expired")
+    ev(lua, """function(ns)
+      ns.ui.hideBagQueue()
+      E2E_LOOT = { { item = 17107, name = "Dragon's Blood Cape", quality = 4, icon = 133767 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      E2E_ADVANCE(7260)
+      ns.ui.showBagQueue("decide")
+    end""", ns)
+    check(text(bagw(ns, "bagBadge").label) == "Trade window expired",
+          label, "bag-ui expired BoP badge", text(bagw(ns, "bagBadge").label))
+    check(not text_problems(lua, ns), label, "bag-ui expired BoP text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "bag-ui zero errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

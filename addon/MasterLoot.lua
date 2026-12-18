@@ -482,6 +482,7 @@ local function apply(k, f)
   if r.sentAt then r.edited = true end
   local it = itemOf(k)
   it.done = true
+  if loot.onRowDecided then loot.onRowDecided(k) end
   if loot.captureRole then loot.captureRole(loot.current()) end
   changed()
   return true
@@ -601,6 +602,10 @@ local function slotLink(k)
   for slot = 1, call(GetNumLootItems) or 0 do
     if loot.slotRow and loot.slotRow(slot) == k then return usableStr(call(GetLootSlotLink, slot)) end
   end
+  local be = loot.bagEntryForRow and loot.bagEntryForRow(k)
+  if be and be.itemLink then return be.itemLink end
+  local r = loot.row and loot.row(k)
+  if r and r.link then return r.link end
 end
 local function receive(p) -- the master looter's own copy of a prompt (rules 8: the same prompt as everyone else)
   ml.receivePrompt(p.id, p.kind, p.item, p.secs, p.rank, p.tied, p.all and "*" or table.concat(p.names, ","), p.iname)

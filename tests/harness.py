@@ -104,9 +104,19 @@ C_Timer = {
 function E2E_ADVANCE(sec)
   local stop = GetTime() + (sec or 0)
   for _ = 1, 200000 do
-    local best
-    for _, t in ipairs(timers) do
-      if not t.cancelled and t.at <= stop and (not best or t.at < best.at or (t.at == best.at and t.seq < best.seq)) then best = t end
+    local best, bestIdx
+    local i = 1
+    while i <= #timers do
+      local t = timers[i]
+      if t.cancelled then
+        timers[i] = timers[#timers]
+        timers[#timers] = nil
+      else
+        if t.at <= stop and (not best or t.at < best.at or (t.at == best.at and t.seq < best.seq)) then
+          best, bestIdx = t, i
+        end
+        i = i + 1
+      end
     end
     if not best then break end
     E2E_ADV = E2E_ADV + (best.at - GetTime())
@@ -115,6 +125,10 @@ function E2E_ADVANCE(sec)
       if best.n then best.n = best.n - 1 if best.n <= 0 then best.cancelled = true end end
     else
       best.cancelled = true
+    end
+    if best.cancelled then
+      timers[bestIdx] = timers[#timers]
+      timers[#timers] = nil
     end
     best.f(best)
   end
@@ -199,11 +213,11 @@ GetMasterLootCandidate = function(slot, i)
 end
 E2E_GIVEN = {}
 GiveMasterLoot = function(slot, i) E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i } end
--- E2E_ITEMS[id] = { name, quality, icon }
+-- E2E_ITEMS[id] = { name, quality, icon[, bindType] }
 GetItemInfo = function(id)
   local n = tonumber(type(id) == "string" and id:match("item:(%d+)") or id)
   local i = E2E_ITEMS and E2E_ITEMS[n]
-  if i then return i[1], "|cffa335ee|Hitem:" .. n .. "|h[" .. i[1] .. "]|h|r", i[2] or 4, 66, 60, "Armor", "Misc", 1, "", i[3] or 134400 end
+  if i then return i[1], "|cffa335ee|Hitem:" .. n .. "|h[" .. i[1] .. "]|h|r", i[2] or 4, 66, 60, "Armor", "Misc", 1, "", i[3] or 134400, 0, 0, 0, i.bindType or i[4] end
 end
 -- E2E_TALENTS = { { "Discipline", 11 }, { "Holy", 0 }, { "Shadow", 40 } }
 GetTalentTabInfo = function(i) local t = E2E_TALENTS and E2E_TALENTS[i] if t then return t[1], "", t[2] end end
@@ -234,7 +248,10 @@ KNOWN_EVENTS = ["ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER
                 # Invite all redraws on a leader change (Classic Era 1.15 API name; not checked against the wowless data here)
                 "PARTY_LEADER_CHANGED",
                 # Test-raid boss kill and subzone detection (gated behind ns.TEST_RAIDS)
-                "BOSS_KILL", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "ZONE_CHANGED_NEW_AREA"]
+                "BOSS_KILL", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "ZONE_CHANGED_NEW_AREA",
+                # In-bag loot handoff and auto-trade (Classic Era 1.15 API names)
+                "TRADE_SHOW", "TRADE_ACCEPT_UPDATE", "TRADE_CLOSED", "TRADE_REQUEST_CANCEL",
+                "UI_INFO_MESSAGE", "BAG_UPDATE", "BAG_UPDATE_DELAYED"]
 
 
 def toc_files():

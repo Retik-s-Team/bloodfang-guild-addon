@@ -152,13 +152,36 @@ local function mlLine(s)
   return table.concat(parts, " · ")
 end
 
+local function drawBagBanner(c, bw)
+  local bc = api("loot", "bagCounts")
+  if not (bc and (bc.total or 0) > 0) then return 0 end
+  local total, nDec, nTrd = bc.total or 0, bc.pending or 0, bc.decided or 0
+  local cmd = (ns.cmd or ("/" .. ADDON:lower())) .. " loot"
+  local h = 34
+  c:box("bagBanner", 0, 0, bw, h, "infoBg", "edge", { sub = -6 })
+  c:icon("bagBannerIc", 10, 9, 16, K.TEX.bag)
+  local _, btnW = c:button("bagBannerBtn", bw - 8, 0, "Open loot queue", {
+    variant = "pri",
+    sm = true,
+    right = true,
+    mid = h,
+    onClick = function()
+      if UI.showBagQueue then UI.showBagQueue(nDec > 0 and "decide" or "trade") end
+    end,
+  })
+  local msg = ("%s in your bags · %d to decide · %d ready to trade · or type %s"):format(K.plural(total, "item"), nDec, nTrd, cmd)
+  c:text("bagBannerText", msg, 34, 0, { size = 12, color = "ink2", mid = h, w = math.max(80, bw - 8 - btnW - 10 - 34) })
+  return h + 8
+end
+
 local function drawRaid(c, st, bw, bh)
+  local y0 = drawBagBanner(c, bw)
   local s = api("loot", "current")
   if not s then
     -- Recording is automatic: no Start button. It begins at the first boss kill in a raid instance, and "Add an item"
     -- can add to tonight's list; it never starts a list in the open world.
     local why = api("loot", "notRecordingWhy")
-    c:banner("none", 0, 0, bw, "info", "Not recording yet.", (why and (why .. " ") or "") .. "Loot is recorded automatically, only for the master looter in a guild raid scheduled on the site. It starts at the first boss kill or eligible loot in that raid's instance, and pauses when you leave. Re-entering the same raid the same night continues the same list. Nothing to start or stop here.")
+    c:banner("none", 0, y0, bw, "info", "Not recording yet.", (why and (why .. " ") or "") .. "Loot is recorded automatically, only for the master looter in a guild raid scheduled on the site. It starts at the first boss kill or eligible loot in that raid's instance, and pauses when you leave. Re-entering the same raid the same night continues the same list. Nothing to start or stop here.")
     return
   end
   local all = rows(s)
@@ -172,8 +195,8 @@ local function drawRaid(c, st, bw, bh)
   local x = 0
   local _, cw
   local recording = api("loot", "isRecording", s)
-  if recording then _, cw = c:chip("rec", 0, 0, "red", "Recording", { mid = 24 }) else _, cw = c:chip("rec", 0, 0, "mute", "Not recording", { mid = 24 }) end
-  c:hit("recTip", 0, 0, cw, 24, nil, function(tt)
+  if recording then _, cw = c:chip("rec", 0, y0, "red", "Recording", { mid = 24 }) else _, cw = c:chip("rec", 0, y0, "mute", "Not recording", { mid = 24 }) end
+  c:hit("recTip", 0, y0, cw, 24, nil, function(tt)
     tt:SetText(recording and "Recording" or "Not recording", 1, 1, 1)
     if recording then
       K.tipLine(tt, (s.manual and "This list began when an item was added by hand." or "This list began automatically in this raid.") .. " Recording is automatic: it is on only while you are in the raid instance, and pauses when you leave. Re-entering the same raid the same night continues this list. There is nothing to start or stop.", "ink2", true)
@@ -186,18 +209,18 @@ local function drawRaid(c, st, bw, bh)
   -- The place is only the raid instance, and only while recording; never a continent, zone, or a fallback "Raid".
   local place = recording and api("loot", "instanceLabel", s)
   if place then
-    local nm = c:text("raidName", place, x, 0, { size = 13, mid = 24 })
+    local nm = c:text("raidName", place, x, y0, { size = 13, mid = 24 })
     x = x + math.ceil(nm:GetStringWidth()) + 12
   end
   local bosses = {}
   local nb = 0
   for _, r in ipairs(all) do if r.boss and not bosses[r.boss] then bosses[r.boss] = true nb = nb + 1 end end
   nb = math.max(nb, tonumber(s.bosses) or 0)
-  c:text("raidSub", ("%s · started %s · %s"):format(K.day(s.startedAt), K.time(s.startedAt), K.plural(nb, "boss", "bosses")), x, 0, { size = 12, color = "ink3", mid = 24 })
+  c:text("raidSub", ("%s · started %s · %s"):format(K.day(s.startedAt), K.time(s.startedAt), K.plural(nb, "boss", "bosses")), x, y0, { size = 12, color = "ink3", mid = 24 })
   st.filter = st.filter or "all"
-  c:seg("filter", bw, 0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
+  c:seg("filter", bw, y0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
     { right = true, onPick = function(v) st.filter, st.scroll = v, 0 UI.redraw() end })
-  local y = 36
+  local y = y0 + 36
   local xs, ws = K.cols(bw, { 34, 58, "fr", 120, 124, 106, 22 }, 6, 4)
   c:hline("tTop", 0, y, bw)
   local hd = { "Time", "Boss", "Item", "Destination", "Decision", "Status" }
@@ -242,7 +265,15 @@ local function drawRaid(c, st, bw, bh)
       local reason = r.reason
       c:hit(key .. "MTip", xs[5], ry, ws[5], 33, nil, function(tip) tip:AddLine("Reason", 1, .82, 0) tip:AddLine(reason, 1, 1, 1, true) end)
     end
-    local stt = STATUS[statusOf(r, s)] or STATUS.pending
+    local bagEntry = api("loot", "bagEntryForRow", r.k)
+    local stt
+    if bagEntry and bagEntry.state == "pending" then
+      stt = { "warn", "In your bags" }
+    elseif bagEntry and bagEntry.state == "decided" then
+      stt = { "gold", "Ready to trade" }
+    else
+      stt = STATUS[statusOf(r, s)] or STATUS.pending
+    end
     c:chip(key .. "S", xs[6], ry, stt[1], stt[2], { check = stt[3], mid = 33 })
     if edit then
       local k = r.k
@@ -420,12 +451,13 @@ local function drawEdit(o, st)
       if p then y = y + UI.timeline(o, "edTl", ix, y, iw, p.endsAt, p.secs) + 6 end
       local locked = mst.msosLocked or p ~= nil
       local running = p and p.kind ~= "R"
-      local _, bw2 = o:button("edMsStart", ix, y, "Start MS / OS roll for everyone", { variant = "pri", disabled = locked or not slotOf(r.k), onClick = function()
+      local canRoll = slotOf(r.k) ~= nil or (api("loot", "bagEntryForRow", r.k) ~= nil)
+      local _, bw2 = o:button("edMsStart", ix, y, "Start MS / OS roll for everyone", { variant = "pri", disabled = locked or not canRoll, onClick = function()
         api("ml", "msosStart", r.k)
         UI.redraw()
       end })
       local sub = running and ("Running · %d s"):format(p.secs) or (locked and "Listed raiders first" or
-        (slotOf(r.k) and ("%d s window"):format(mst.rollTime) or "Loot window closed"))
+        (canRoll and ("%d s window"):format(mst.rollTime) or "Loot window closed"))
       o:text("edMsSub", sub, ix + bw2 + 10, y, { size = 12, color = "ink3", mid = 26, w = iw - bw2 - 10 })
       y = y + 30
       local hf = o:text("edMsHelp", "Every raider gets MS / OS / Pass, for the game's own roll time. Raiders without the addon get one line in raid chat.",
