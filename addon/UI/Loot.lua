@@ -84,10 +84,10 @@ local function drawWinner(c, key, x, y, w, r, h)
   local de = r.decision == "disenchant" or (not r.decision and r.method == "DE" and not name)
   if bank or de then
     c:icon(key .. "I", x, y, 16, bank and K.TEX.coin or K.TEX.disenchant, { mid = h })
-    c:text(key .. "N", bank and "Guild bank" or "Disenchant", x + 23, y, { size = 13, color = "ink2", mid = h, w = w - 23 })
+    c:text(key .. "N", bank and "Guild bank" or "Disenchant", x + 22, y, { size = 12, color = "ink2", mid = h, w = w - 22 })
   elseif name then
     c:classIcon(key .. "I", x, y, 16, class, { mid = h })
-    c:text(key .. "N", name, x + 23, y, { size = 13, color = K.classHex(class), mid = h, w = w - 23 })
+    c:text(key .. "N", name, x + 22, y, { size = 12, color = K.classHex(class), mid = h, w = w - 22 })
   else
     c:text(key .. "N", "None yet", x, y, { size = 12, color = "warn", mid = h })
   end
@@ -119,10 +119,12 @@ local function decisionText(r)
   return m
 end
 UI.lootDecisionText = decisionText
-local function itemCell(c, key, x, y, w, r, h)
+local function itemCell(c, key, x, y, w, r, h, compact)
   local q = K.qualityHex(r.quality)
-  c:icon(key .. "I", x, y, 22, r.icon or K.TEX.question, { mid = h })
-  c:text(key .. "N", "[" .. (r.name or ("Item " .. tostring(r.item))) .. "]", x + 30, y, { size = 13, color = q, mid = h, w = w - 30 })
+  local ic = compact and 20 or 22
+  local off = compact and 25 or 30
+  c:icon(key .. "I", x, y, ic, r.icon or K.TEX.question, { mid = h })
+  c:text(key .. "N", "[" .. (r.name or ("Item " .. tostring(r.item))) .. "]", x + off, y, { size = compact and 12 or 13, color = q, mid = h, w = w - off })
 end
 
 -- ---------------------------------------------------------------- This raid
@@ -196,7 +198,7 @@ local function drawRaid(c, st, bw, bh)
   c:seg("filter", bw, 0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
     { right = true, onPick = function(v) st.filter, st.scroll = v, 0 UI.redraw() end })
   local y = 36
-  local xs, ws = K.cols(bw, { 38, 66, "fr", 92, 80, 100, 22 })
+  local xs, ws = K.cols(bw, { 34, 58, "fr", 120, 124, 106, 22 }, 6, 4)
   c:hline("tTop", 0, y, bw)
   local hd = { "Time", "Boss", "Item", "Destination", "Decision", "Status" }
   for i, t in ipairs(hd) do c:text("hd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
@@ -226,7 +228,7 @@ local function drawRaid(c, st, bw, bh)
     if r.k == selK then c:box(key .. "Sel", 0, ry, bw, 33, "bg3", "edge2", { sub = -7 }) end
     c:text(key .. "T", K.hm(r.at), xs[1], ry, { size = 12, color = "ink3", mid = 33 })
     c:text(key .. "B", r.boss or "", xs[2], ry, { size = 12, color = "ink3", mid = 33, w = ws[2] })
-    itemCell(c, key .. "It", xs[3], ry, ws[3], r, 33)
+    itemCell(c, key .. "It", xs[3], ry, ws[3], r, 33, true)
     drawWinner(c, key .. "W", xs[4], ry, ws[4], r, 33)
     local dt, gold = decisionText(r)
     local mx = xs[5]
@@ -234,8 +236,8 @@ local function drawRaid(c, st, bw, bh)
       c:icon(key .. "MI", mx, ry, 12, K.TEX.note, { mid = 33, noBorder = true })
       mx = mx + 16
     end
-    -- a long decision ("Override · was Testaxe") wraps to a second line in its 33 px row
-    c:text(key .. "M", dt, mx, ry, { size = 12, color = gold and "gold" or "ink3", mid = 33, w = ws[5] - (mx - xs[5]), wrap = true })
+    -- Only overrides ("Override · was Testaxe") wrap to a second line; regular decisions stay on one line.
+    c:text(key .. "M", dt, mx, ry, { size = 12, color = gold and "gold" or "ink3", mid = 33, w = ws[5] - (mx - xs[5]), wrap = gold and true or false })
     if r.reason then
       local reason = r.reason
       c:hit(key .. "MTip", xs[5], ry, ws[5], 33, nil, function(tip) tip:AddLine("Reason", 1, .82, 0) tip:AddLine(reason, 1, 1, 1, true) end)

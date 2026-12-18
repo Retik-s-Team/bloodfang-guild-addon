@@ -4740,9 +4740,45 @@ def t_ml_frame_backdrop(label):
     check(not errors(ns2), label, "ml frame fallback: no errors", errors(ns2))
 
 
+def t_loot_table_columns(label):
+    """Loot > This raid columns keep normal decisions on one line and give destinations room without starving items."""
+    lua, ns = F.build(label, "ml-d2")
+    # Inject rows with a two-digit rank roll ("Rank 10 roll · 100"), a single-digit rank roll ("Rank 2 roll · 81"),
+    # a 15-character destination name, and a typical item name ("[Crystalline Cuffs]").
+    ev(lua, """function(ns)
+      local s = ns.loot.current()
+      local t = s.startedAt + 120
+      s.rows[#s.rows + 1] = { k = "c001", boss = "Golemagg", item = 19135, name = "Crystalline Cuffs", quality = 4,
+        at = t, ed = t, decision = "rank-roll", rank = 2, tied = 2, roll = 81, wname = "Testchar Bright", method = "MS" }
+      s.rows[#s.rows + 1] = { k = "c002", boss = "Ragnaros", item = 19136, name = "Crystalline Cuffs", quality = 4,
+        at = t + 10, ed = t + 10, decision = "rank-roll", rank = 10, tied = 2, roll = 100, wname = "Testlongname", method = "MS" }
+      ns.ui.show("loot", { tab = "raid" })
+    end""", ns)
+    # Newest first: r1 is c002 ("Rank 10 roll · 100"), r2 is c001 ("Rank 2 roll · 81").
+    for idx, want_m, want_w in ((1, "Rank 10 roll · 100", "Testlongname"), (2, "Rank 2 roll · 81", "Testchar Bright")):
+        m = body(ns, "r%dM" % idx)
+        w = body(ns, "r%dWN" % idx)
+        it = body(ns, "r%dItN" % idx)
+        check(text(m) == want_m, label, "loot col decision text %d" % idx, text(m))
+        check(not m.GetWordWrap(m) and lines(lua, m) == 1 and not m.IsTruncated(m),
+              label, "loot col decision single line uncut %d" % idx, text(m), m._w, m.GetStringWidth(m))
+        check(text(w) == want_w and not w.IsTruncated(w),
+              label, "loot col destination uncut %d" % idx, text(w), w._w, w.GetStringWidth(w))
+        check(text(it) == "[Crystalline Cuffs]" and not it.IsTruncated(it),
+              label, "loot col item uncut %d" % idx, text(it), it._w, it.GetStringWidth(it))
+        # Adjacent cells on the row do not overlap horizontally.
+        row_rects = [rect(lua, body(ns, "r%d%s" % (idx, s))) for s in ("T", "B", "ItN", "WN", "M")]
+        row_rects.append(rect(lua, body(ns, "r%dS" % idx).bg))
+        row_rects.append(rect(lua, body(ns, "r%dE" % idx)))
+        for j in range(len(row_rects) - 1):
+            check(row_rects[j][0] + row_rects[j][2] <= row_rects[j + 1][0] + 0.5,
+                  label, "loot col %d..%d no overlap on row %d" % (j, j + 1, idx), row_rects[j], row_rects[j + 1])
+    check(not text_problems(lua, ns), label, "loot col text_problems", text_problems(lua, ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
