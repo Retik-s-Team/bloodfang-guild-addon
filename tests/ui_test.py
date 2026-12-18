@@ -5160,11 +5160,205 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
     check(not errors(ns), label, "auto-open and space-winner zero errors", errors(ns))
 
 
+def t_ml_bag_msos_award_and_recipe(label):
+    """Regression UI test for Issue A (2-person MS/OS auto-resolve + surname mismatch, Award button on rolled rows,
+    Direct award and Bank on non-BoP moving to Ready to trade with Trade button) and Issue B (recipe/pattern MS/OS
+    rolls both in bags and on corpse, plus clear busy feedback instead of silent no-op)."""
+    # 1. Pure 2-person group (both with spaces in names, surname mismatch between UnitName and GetRaidRosterInfo):
+    # [Chasm Walkers] (BoP) looted to self -> corpse closes -> /cmd loot opens -> Start MS/OS -> both roll (67 vs 10)
+    # -> resolves IMMEDIATELY, moves to Ready to trade · 1, switches to Ready to trade tab with enabled Trade button.
+    lua, ns = F.build(label, "ml-e")
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 } -- BoP
+      E2E_ITEMS[13495] = { "Recipe: Flask of Titans", 4, 134939, 0 } -- Does not bind (recipe)
+      E2E_ITEMS[21371] = { "Pattern: Core Bag", 4, 134939, 0 } -- Does not bind (pattern)
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testml One"
+      E2E_FIRE("START_LOOT_ROLL", 1, 150000) -- 2:30 roll timer
+      E2E_IN_RANGE = { raid2 = true }
+      CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
+      InitiateTrade = function(u) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = u end
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    bp = ns.ui.bagPopup
+    check(bp is not None and shown(bp) and shown(bagw(ns, "tabDecideBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "A-repro: auto-opens on Decide · 1", text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "itN")) == "[Chasm Walkers]" and text(bagw(ns, "itBind")) == "Binds when picked up",
+          label, "A-repro: Chasm Walkers BoP header")
+    # BoP item intentionally disables Bank (cannot bank BoP) while Disenchant and Start MS/OS are enabled
+    check(not bagw(ns, "bank").IsEnabled(bagw(ns, "bank")) and bagw(ns, "de").IsEnabled(bagw(ns, "de"))
+          and bagw(ns, "msos").IsEnabled(bagw(ns, "msos")),
+          label, "A-repro: BoP disables Bank, keeps Disenchant and Start MS/OS enabled")
+    check(not text_problems(lua, ns), label, "A-repro Decide text_problems", text_problems(lua, ns))
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    # Resolves immediately without waiting 2:30 -> switches straight to Ready to trade · 1!
+    check(shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabDecide")) == "Decide · 0"
+          and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "A-repro: 2-person MS/OS resolves immediately and switches to Ready to trade · 1",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "A-repro: Ready to trade shows Testbank Two with enabled Trade button", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "A-repro Ready to trade text_problems", text_problems(lua, ns))
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+
+    # 2. Open MS/OS roll with 3rd online raider waiting: Award button shown on rolled rows, busy feedback on recipe,
+    # awarding top roller moves Chasm Walkers to Ready to trade AND unblocks Start MS/OS roll on the Recipe!
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml One"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testafk Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = {
+        { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 },
+        { item = 13495, name = "Recipe: Flask of Titans", quality = 4, icon = 134939 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootAll"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    check(text(bagw(ns, "tabDecide")) == "Decide · 2", label, "A+B: Decide · 2 with boots + recipe")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    # Prompt stays open (Testafk Three waiting), Award buttons visible on rolled rows with zero overlap & 0 text_problems
+    check(shown(bagw(ns, "pr1Award")) and text(bagw(ns, "pr1Award").label) == "Award"
+          and bagw(ns, "pr1Award").IsEnabled(bagw(ns, "pr1Award")),
+          label, "A-award: Award button shown on top rolled row")
+    check(text(bagw(ns, "pr11N")) == "Testbank Two" and text(bagw(ns, "pr1S").label) == "MS 67",
+          label, "A-award: top roller Testbank Two MS 67")
+    r_nm = rect(lua, bagw(ns, "pr11N"))
+    r_ch = rect(lua, bagw(ns, "pr1S").bg)
+    r_aw = rect(lua, bagw(ns, "pr1Award"))
+    check(not rects_overlap(r_nm, r_ch) and not rects_overlap(r_ch, r_aw) and r_ch[0] + r_ch[2] <= r_aw[0] - 4,
+          label, "A-award: row name, chip, and Award button do not overlap", r_nm, r_ch, r_aw)
+    check(not text_problems(lua, ns), label, "A-award open round text_problems", text_problems(lua, ns))
+
+    # Switch to Recipe while Chasm Walkers prompt is still open -> Start MS/OS clearly explains why it is blocked
+    click(bagw(ns, "bq1Open"))
+    check(text(bagw(ns, "itN")) == "[Recipe: Flask of Titans]", label, "B-busy: recipe selected")
+    check(text(bagw(ns, "bagBadge").label) == "In your bags", label, "B-recipe: no 2h BoP timer on non-BoP recipe",
+          text(bagw(ns, "bagBadge").label))
+    check(bagw(ns, "bank").IsEnabled(bagw(ns, "bank")),
+          label, "B-recipe: Bank · give to Testbank Two IS ENABLED on non-BoP recipe in bags with corpse closed")
+    check(not bagw(ns, "msos").IsEnabled(bagw(ns, "msos"))
+          and "Another roll is open on [Chasm Walkers]" in text(bagw(ns, "msosSub")),
+          label, "B-busy: Start MS/OS disabled with clear reason instead of silent no-op", text(bagw(ns, "msosSub")))
+    check(not text_problems(lua, ns), label, "B-busy recipe view text_problems", text_problems(lua, ns))
+
+    # Switch back to Chasm Walkers and click Award on Testbank Two -> moves to Ready to trade, unblocks recipe!
+    click(bagw(ns, "bq1Open"))
+    click(bagw(ns, "pr1Award"))
+    check(text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "A-award: Award moves Chasm Walkers to Ready to trade · 1",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "itN")) == "[Recipe: Flask of Titans]"
+          and bagw(ns, "msos").IsEnabled(bagw(ns, "msos")),
+          label, "B-recipe: Start MS/OS is now ENABLED on recipe")
+    click(bagw(ns, "msos"))
+    check(shown(bagw(ns, "promptChip")) and text(bagw(ns, "promptChip").label).startswith("Prompt open"),
+          label, "B-recipe: clicking Start MS/OS starts roll cleanly")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 88 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 14 (1-100)")
+    click(bagw(ns, "pr1Award"))
+    check(shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabDecide")) == "Decide · 0"
+          and text(bagw(ns, "tabTrade")) == "Ready to trade · 2",
+          label, "B-recipe: awarding recipe switches to Ready to trade · 2", text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testbank Two" and shown(bagw(ns, "tr1I2N"))
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "B-recipe: both items grouped under Testbank Two with enabled Trade button")
+    check(not text_problems(lua, ns), label, "B-recipe Ready to trade text_problems", text_problems(lua, ns))
+    click(bagw(ns, "tr1I1Done"))
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+
+    # 3. In-bag Direct award… (BoP) and Bank · give to Testbank Two (BoE/pattern) both move to Ready to trade with Trade button
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 21371, name = "Pattern: Core Bag", quality = 4, icon = 134939 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    check(bagw(ns, "bank").IsEnabled(bagw(ns, "bank")), label, "bank-in-bag: Bank enabled on non-BoP pattern")
+    click(bagw(ns, "bank"))
+    check(shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "bank-in-bag: Bank moves item to Ready to trade with Trade button visible")
+    check(not text_problems(lua, ns), label, "bank-in-bag text_problems", text_problems(lua, ns))
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    click(bagw(ns, "tracker"))  # "Direct award…" opens Loot tracker Edit panel for this in-bag item
+    check(shown(ns.ui.lootPanel), label, "direct-award: opens Loot tracker Edit panel")
+    ev(lua, """function(ns)
+      local st = ns.ui.state("loot")
+      st.edit.decision = "ms-roll"
+      st.edit.wname = "Testbank Two"
+      st.edit.winner = "Player-4395-00000031"
+      st.edit.wclass = "WARRIOR"
+      ns.ui.redraw()
+    end""", ns)
+    click(panel(ns, "edSave"))
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "direct-award: Save only moves in-bag item to Ready to trade with Trade button visible")
+    check(not text_problems(lua, ns), label, "direct-award text_problems", text_problems(lua, ns))
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+    ns.ui.hide()
+
+    # 4. Recipe/pattern on the open corpse popup: Start MS/OS roll -> roll -> Give button on rolled row works cleanly!
+    ev(lua, """function(ns)
+      E2E_GIVEN = {}
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 21371, name = "Pattern: Core Bag", quality = 4, icon = 134939 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    check(shown(ns.ui.popup) and popw(ns, "msos").IsEnabled(popw(ns, "msos")) and popw(ns, "bank").IsEnabled(popw(ns, "bank")),
+          label, "corpse-recipe: Start MS/OS and Bank enabled on corpse popup")
+    click(popw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 79 (1-100)")
+    check(shown(popw(ns, "pr1Award")) and text(popw(ns, "pr1Award").label) == "Give",
+          label, "corpse-recipe: Give button shown on rolled row of corpse popup")
+    check(not text_problems(lua, ns), label, "corpse-recipe open round text_problems", text_problems(lua, ns))
+    click(popw(ns, "pr1Award"))
+    check(len(F._py(lua.globals().E2E_GIVEN)) == 1, label, "corpse-recipe: Give awards and calls GiveMasterLoot")
+    check(not errors(ns), label, "bag-msos-award-and-recipe zero errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

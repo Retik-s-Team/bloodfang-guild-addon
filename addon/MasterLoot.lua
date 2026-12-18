@@ -127,8 +127,7 @@ end
 function ml.isMasterLoot() return ns.getLootMethod() == "master" end
 local function fromML(sender)
   local m = ml.mlName()
-  local sk = nkey(sender)
-  return m ~= nil and sk ~= nil and sk == nkey(m)
+  return m ~= nil and sameName(sender, m)
 end
 
 -- Characters in the group now: { name, guid, class, unit }.
@@ -184,24 +183,33 @@ local BIND_LABELS = {
   [4] = "Quest item",
 }
 local BANKABLE_BIND = { [0] = true, [2] = true, [3] = true }
+local function itemBindType(item, link)
+  local bind = select(14, ns.getItemInfo(item))
+  if type(bind) == "number" and not (ns.unusable and ns.unusable(bind)) then return bind end
+  if link then
+    bind = select(14, ns.getItemInfo(link))
+    if type(bind) == "number" and not (ns.unusable and ns.unusable(bind)) then return bind end
+  end
+  return nil
+end
 -- Bankable (tradeable): the feed's items[].boe, else the client's item info (bindType 0/2/3), else nil (unknown: Bank stays off).
-function ml.isBoe(item)
+function ml.isBoe(item, link)
   local w = ml.wishlists()
   for _, it in ipairs((w and w.items) or {}) do
     if it.id == item and it.boe ~= nil then return it.boe == true end
   end
-  local bind = select(14, ns.getItemInfo(item))
-  if type(bind) == "number" and not (ns.unusable and ns.unusable(bind)) then return BANKABLE_BIND[bind] == true end
+  local bind = itemBindType(item, link)
+  if bind ~= nil then return BANKABLE_BIND[bind] == true end
   return nil
 end
 -- Human-readable binding label for the popup and roll prompt, or nil when unknown.
-function ml.bindLabel(item)
+function ml.bindLabel(item, link)
   local w = ml.wishlists()
   for _, it in ipairs((w and w.items) or {}) do
     if it.id == item and it.boe ~= nil then return it.boe == true and "Binds when equipped" or "Binds when picked up" end
   end
-  local bind = select(14, ns.getItemInfo(item))
-  if type(bind) == "number" and not (ns.unusable and ns.unusable(bind)) then return BIND_LABELS[bind] end
+  local bind = itemBindType(item, link)
+  if bind ~= nil then return BIND_LABELS[bind] end
   return nil
 end
 function ml.isUnique(item)
@@ -405,9 +413,34 @@ local function itemOf(k) items[k] = items[k] or { passed = {} } return items[k] 
 local function settings() return db().settings or {} end
 function ml.banker() local n = settings().banker return (type(n) == "string" and n ~= "") and n or nil end
 function ml.enchanter() local n = settings().enchanter return (type(n) == "string" and n ~= "") and n or nil end
+local send, finish
 function ml.prompt(pid) return prompts[pid] end
+function ml.closePrompt(k)
+  if not k then return end
+  local it = items[k]
+  if not (it and it.prompt) then return end
+  local p = prompts[it.prompt]
+  it.prompt = nil
+  if p and p.open then
+    p.open = false
+    it.last = p.id
+    if send then send(table.concat({ ml.MSG.ended, V, p.id }, ":")) end
+    if ml.endPrompt then ml.endPrompt(p.id) end
+  end
+end
 function ml.openPrompt()
-  for _, p in pairs(prompts) do if p.open then return p end end
+  for pid, p in pairs(prompts) do
+    if p.open then
+      local r = loot.row(p.k)
+      if not r or r.gone or r.decision or r.winner then
+        ml.closePrompt(p.k)
+      elseif p.endsAt and clock() > p.endsAt + 1 and finish then
+        finish(pid)
+      else
+        return p
+      end
+    end
+  end
 end
 
 -- Everything the popup and the tracker show for a row.
@@ -416,7 +449,7 @@ function ml.state(k)
   if not r or (loot.rowBelowThreshold and loot.rowBelowThreshold(r)) then return nil end
   local it = itemOf(k)
   local st = { k = k, item = r.item, name = r.name, quality = r.quality, icon = r.icon, row = r, data = ml.wishlists() ~= nil,
-    council = ml.isCouncil(r.item), boe = ml.isBoe(r.item), bindLabel = ml.bindLabel(r.item), group = ml.group(), passed = it.passed, decision = r.decision,
+    council = ml.isCouncil(r.item), boe = ml.isBoe(r.item, r.link), bindLabel = ml.bindLabel(r.item, r.link), group = ml.group(), passed = it.passed, decision = r.decision,
     allPassed = it.allPassed, nobody = it.nobody, banker = ml.banker(), enchanter = ml.enchanter(), rollTime = ml.rollTime() }
   st.bankerHere = st.banker and ml.inRaid(st.banker) ~= nil or false
   st.enchanterHere = st.enchanter and ml.inRaid(st.enchanter) ~= nil or false
@@ -503,7 +536,7 @@ rules = function(k, decision, name, reason)
     if not ml.inRaid(name) then return nil, "absent" end
     return true
   end
-  if decision == "bank" then if ml.isBoe(r.item) ~= true then return nil, "boe" end return true end
+  if decision == "bank" then if ml.isBoe(r.item, r.link) ~= true then return nil, "boe" end return true end
   if decision == "disenchant" then return true end
   if decision == "override" and not ml.reason(reason or "") then return nil, "reason" end
   if council == true then
@@ -542,6 +575,7 @@ local function apply(k, f)
   if r.sentAt then r.edited = true end
   local it = itemOf(k)
   it.done = true
+  ml.closePrompt(k)
   if loot.onRowDecided then loot.onRowDecided(k) end
   if loot.captureRole then loot.captureRole(loot.current()) end
   changed()
@@ -634,7 +668,7 @@ local function chat(msg)
   ml.lastChat = msg
   return msg
 end
-local function send(msg) if ns.comms and ns.comms.group then ns.comms.group(msg) end end
+send = function(msg) if ns.comms and ns.comms.group then ns.comms.group(msg) end end
 local function hello()
   if clock() - helloAt < 300 then return end
   helloAt = clock()
@@ -706,19 +740,39 @@ local function sendPrompt(p)
   end
 end
 
-local finish
 local function open(k, kind, names, f)
   local r = loot.row(k)
   local it = itemOf(k)
-  local p = { id = ns.randomHex(3), k = k, item = r.item, iname = r.name, kind = kind, names = names, set = {}, answers = {}, rolls = {},
+  local p = { id = ns.randomHex(3), k = k, item = r.item, iname = r.name, kind = kind, names = {}, set = {}, answers = {}, rolls = {},
     secs = ml.rollTime(), rank = f.rank, tied = f.tied, round = f.round or 1, all = f.all, open = true, link = slotLink(k) }
-  for _, n in ipairs(names) do local fk = fkey(n) if fk then p.set[fk] = n end end
+  for _, n in ipairs(names) do
+    local fk = fkey(n)
+    if fk and not p.set[fk] then
+      p.names[#p.names + 1] = n
+      p.set[fk] = n
+    end
+  end
   if f.all then
     local my = me()
     local myk = fkey(my)
     if myk and not p.set[myk] then
-      p.names[#p.names + 1] = my
-      p.set[myk] = my
+      local already = false
+      local myg = call(UnitGUID, "player")
+      for _, m in ipairs(ml.roster()) do
+        if m.unit == "player" or (m.unit and yes(UnitIsUnit, m.unit, "player")) or (myg and m.guid and m.guid == myg) then
+          local mf = fkey(m.name)
+          if mf and p.set[mf] then already = true break end
+        end
+      end
+      if not already then
+        local matches = 0
+        for _, n in ipairs(p.names) do if sameName(n, my) then matches = matches + 1 end end
+        if matches == 1 then already = true end
+      end
+      if not already then
+        p.names[#p.names + 1] = my
+        p.set[myk] = my
+      end
     end
   end
   p.endsAt = clock() + p.secs
@@ -732,6 +786,13 @@ local function open(k, kind, names, f)
 end
 
 local function namesOf(raiders) local out = {} for _, x in ipairs(raiders) do out[#out + 1] = x.name end return out end
+local function onlineNamesOf(raiders)
+  local out = {}
+  for _, x in ipairs(raiders) do
+    if x.online ~= false and x.name then out[#out + 1] = x.name end
+  end
+  return out
+end
 local function copyOf(k, name)
   local r = loot.row(k)
   local line = ml.line(r.item, {})
@@ -791,7 +852,7 @@ function ml.msosStart(k, reason)
   hello()
   local it = itemOf(k)
   it.early = early
-  open(k, "B", namesOf(ml.roster()), { all = true })
+  open(k, "B", onlineNamesOf(ml.roster()), { all = true })
   return true
 end
 
@@ -915,6 +976,19 @@ function ml.onRoll(who, roll, lo, hi)
   local p = ml.openPrompt()
   if not p then return false end
   local n = promptKey(p, who)
+  if not (n and p.set[n]) and p.all then
+    local m = ml.inRaid(who)
+    if m and m.name then
+      local fk = fkey(m.name)
+      if fk then
+        if not p.set[fk] then
+          p.names[#p.names + 1] = m.name
+          p.set[fk] = m.name
+        end
+        n = fk
+      end
+    end
+  end
   if not (n and p.set[n]) then return false end
   if p.answers[n] then return true end
   local kind
@@ -938,6 +1012,33 @@ function ml.onPass(who)
   addRoll(p, n, { name = p.set[n], kind = "Pass", at = now(), round = p.round })
   changed()
   if allAnswered(p) then finish(p.id) end
+  return true
+end
+
+-- Early-award an open (or just-closed) MS / OS roll round to a raider who rolled.
+-- Closes the open prompt cleanly, records ms-roll / os-roll with their roll, and announces the winner.
+function ml.awardRoll(k, who)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.decision then return nil, "decided" end
+  local it = itemOf(k)
+  local p = (it.prompt and prompts[it.prompt]) or (it.last and prompts[it.last])
+  if not p or p.kind == "R" then return nil, "round" end
+  local pk = promptKey(p, who)
+  local rl = pk and p.rolls[pk]
+  if not rl then return nil, "no-roll" end
+  local winner = p.set[pk] or who
+  local kind = rl.kind == "OS" and "OS" or "MS"
+  if p.open then
+    p.open = false
+    send(table.concat({ ml.MSG.ended, V, p.id }, ":"))
+    ml.endPrompt(p.id)
+    if it.prompt == p.id then it.prompt = nil end
+    it.last = p.id
+  end
+  local ok, err = apply(k, { decision = kind == "OS" and "os-roll" or "ms-roll", name = winner, roll = rl.roll, reason = it.early })
+  if not ok then return nil, err end
+  result(p, ("goes to %s (%s %d)."):format(winner, kind, rl.roll))
   return true
 end
 
@@ -980,9 +1081,9 @@ end
 -- prompts with the same id add names.
 function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
   local mine = names == "*"
-  local myk = nkey(me())
+  local my = me()
   local list = {}
-  for n in tostring(names):gmatch("[^,]+") do list[#list + 1] = n if myk and nkey(n) == myk then mine = true end end
+  for n in tostring(names):gmatch("[^,]+") do list[#list + 1] = n if my and sameName(n, my) then mine = true end end
   local p = inbox[pid]
   if not p then
     p = { id = pid, kind = kind, item = item, secs = secs, rank = rank, tied = tied, names = {}, endsAt = clock() + secs, mine = false,
@@ -1018,7 +1119,7 @@ function ml.answer(pid, what)
   p.dismissed = true
   if what == "pass" then
     local m = ml.mlName()
-    if m and nkey(m) == nkey(me()) then ml.onPass(me()) end
+    if m and sameName(m, me()) then ml.onPass(me()) end
   else
     local hi = (what == "os") and 99 or 100
     p.rolled = hi
@@ -1062,8 +1163,7 @@ local function onChat(msg, sender)
   if ns.unusable(msg) or ns.unusable(sender) or type(msg) ~= "string" then return end
   if msg:lower():gsub("^%s+", ""):gsub("%s+$", "") ~= "pass" then return end
   local mine = ml.myPrompt and ml.myPrompt()
-  local sk = nkey(sender)
-  if mine and sk and sk == nkey(me()) then
+  if mine and sameName(sender, me()) then
     mine.answered = mine.answered or "pass"
     mine.dismissed = true
     changed()

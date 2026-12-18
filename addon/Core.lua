@@ -463,7 +463,7 @@ function group.members()
     local hasMe = false
     for i = 1, limit do
       local unit = "raid" .. i
-      local rname, _, _, _, _, rclass, _, _, _, _, isML = gCall(GetRaidRosterInfo, i)
+      local rname, _, _, _, _, rclass, rzone, ronline, _, _, isML = gCall(GetRaidRosterInfo, i)
       local name = (type(rname) == "string" and not ns.unusable(rname) and rname ~= "") and rname or nil
       local class = (type(rclass) == "string" and not ns.unusable(rclass) and rclass ~= "") and rclass or nil
       local isMeUnit = gYes(UnitIsUnit, unit, "player") == true
@@ -473,27 +473,51 @@ function group.members()
         if not class then class = gUnitClass(unit) or (isMeUnit and gUnitClass("player") or nil) end
         local sn = gShort(name)
         local ug = gUnitGuid(unit) or (isMeUnit and pg or nil)
-        if isMeUnit or (ug and pg and ug == pg) or (sn and pnKey and ns.fullNameKey(sn) == pnKey) then hasMe = true end
+        local isMe = isMeUnit or (ug and pg and ug == pg) or (sn and pnKey and ns.fullNameKey(sn) == pnKey)
+        if isMe then hasMe = true end
         local mlFlag = (not ns.unusable(isML)) and isML == true
-        out[#out + 1] = { name = sn, guid = ug, class = class, unit = unit,
+        local online = true
+        if not isMe then
+          if not ns.unusable(ronline) and ronline == false then online = false
+          elseif gYes(UnitIsConnected, unit) == false then online = false
+          elseif not ns.unusable(rzone) and type(rzone) == "string" and rzone:lower() == "offline" then online = false end
+        end
+        out[#out + 1] = { name = sn, guid = ug, class = class, unit = unit, online = online,
           isML = mlFlag or (method == "master" and mlRaidIdx == i) }
       elseif i > n then
         break
       end
     end
     if not hasMe and pn then
+      -- Guard against surname differences between UnitName("player") and GetRaidRosterInfo(i) when GUID/UnitIsUnit are unavailable.
+      local pnFirst = ns.nameKey and ns.nameKey(pn)
+      local pnHasSpace = pnKey and pnKey:find("%s") ~= nil
+      if pnFirst then
+        local matchCount = 0
+        for _, m in ipairs(out) do
+          local mf = ns.fullNameKey(m.name)
+          local mHasSpace = mf and mf:find("%s") ~= nil
+          if ns.nameKey(m.name) == pnFirst and not (pnHasSpace and mHasSpace) then
+            matchCount = matchCount + 1
+          end
+        end
+        if matchCount == 1 then hasMe = true end
+      end
+    end
+    if not hasMe and pn then
       local _, _, meML = group.masterLooter()
-      out[#out + 1] = { name = pn, guid = pg, class = gUnitClass("player"), unit = "player", isML = meML == true }
+      out[#out + 1] = { name = pn, guid = pg, class = gUnitClass("player"), unit = "player", online = true, isML = meML == true }
     end
   else
     local pn = gUnitName("player")
-    out[1] = { name = gShort(pn), guid = gUnitGuid("player"), class = gUnitClass("player"), unit = "player",
+    out[1] = { name = gShort(pn), guid = gUnitGuid("player"), class = gUnitClass("player"), unit = "player", online = true,
       isML = (method == "master" and mlPartyIdx == 0) }
     for i = 1, 4 do
       local unit = "party" .. i
       local n = gUnitName(unit)
       if n then
-        out[#out + 1] = { name = gShort(n), guid = gUnitGuid(unit), class = gUnitClass(unit), unit = unit,
+        local conn = gYes(UnitIsConnected, unit)
+        out[#out + 1] = { name = gShort(n), guid = gUnitGuid(unit), class = gUnitClass(unit), unit = unit, online = (conn ~= false),
           isML = (method == "master" and mlPartyIdx == i) }
       end
     end

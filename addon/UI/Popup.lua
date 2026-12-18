@@ -16,6 +16,7 @@ local pop, bagPop, rp, toast
 local sel              -- row k shown in the popup (nil: the first item that needs a decision)
 local ovr              -- the "Start the MS / OS roll anyway?" dialog: { k, reason }
 local bagSel, bagTab, bagOvr -- in-bag dialog state: selected entry id, active tab ("decide"|"trade"), override modal
+local msosErr          -- { k = rowKey, text = "..." } inline reason when Start MS / OS roll cannot proceed
 local manualEmptyDecide = false
 local lootPopWasOpen = false
 local pendingAutoOpenAfterClose = nil
@@ -216,8 +217,10 @@ local function drawItem(c, st, it, y)
   return y + 50
 end
 
-local function drawRound(c, st, p, y, iw, pw)
+local function drawRound(c, st, p, y, iw, pw, ctx)
   pw = pw or W
+  local redraw = (ctx and ctx.redraw) or UI.drawPopup
+  local isBag = ctx and ctx.mode == "bag"
   local x = 12
   local passed, total = 0, #p.names
   for _, n in ipairs(p.names) do local a = p.answers[pKey(p, n)] if a == "pass" or a == "timeout" then passed = passed + 1 end end
@@ -244,17 +247,36 @@ local function drawRound(c, st, p, y, iw, pw)
   for i, n in ipairs(rows) do
     if i > 6 then break end
     local ry = y + (i - 1) * 32
-    names(c, "pr" .. i, x, ry, { n }, 31)
     local pk = pKey(p, n)
     local a = p.answers[pk]
     local rl = p.rolls[pk]
-    if rl then
-      c:chip("pr" .. i .. "S", pw - 20, ry, "gold", (rl.kind == "Roll" and "Rolled " or (rl.kind .. " ")) .. rl.roll, { right = true, mid = 31 })
-    elseif PASS[a] then
-      c:chip("pr" .. i .. "S", pw - 20, ry, PASS[a][1], PASS[a][2], { right = true, mid = 31, check = true })
-    else
-      c:chip("pr" .. i .. "S", pw - 20, ry, "warn", "Waiting", { right = true, mid = 31 })
+    local rightEdge = pw - 20
+    if rl and p.open and p.kind ~= "R" then
+      local who = n
+      local k = st.k
+      local _, aw = c:button("pr" .. i .. "Award", pw - 12, ry, isBag and "Award" or "Give", {
+        variant = i == 1 and "pri" or "ghost",
+        sm = true,
+        right = true,
+        mid = 31,
+        onClick = function()
+          if api("ml", "awardRoll", k, who) and not isBag then
+            api("ml", "give", k)
+          end
+          redraw()
+          UI.drawPrompt()
+        end,
+      })
+      rightEdge = pw - 12 - aw - 8
     end
+    if rl then
+      c:chip("pr" .. i .. "S", rightEdge, ry, "gold", (rl.kind == "Roll" and "Rolled " or (rl.kind .. " ")) .. rl.roll, { right = true, mid = 31 })
+    elseif PASS[a] then
+      c:chip("pr" .. i .. "S", rightEdge, ry, PASS[a][1], PASS[a][2], { right = true, mid = 31, check = true })
+    else
+      c:chip("pr" .. i .. "S", rightEdge, ry, "warn", "Waiting", { right = true, mid = 31 })
+    end
+    names(c, "pr" .. i, x, ry, { n }, 31)
     c:hline("pr" .. i .. "Line", x, ry + 31, iw)
   end
   y = y + math.min(#rows, 6) * 32 + 8
@@ -315,20 +337,42 @@ local function joinNames(list)
   return table.concat(list, ", ", 1, #list - 1) .. " and " .. list[#list]
 end
 
+local MSOS_ERR = {
+  busy = "Another roll is already open.",
+  locked = "Listed raiders come first. Use Override and start… to skip them.",
+  council = "Council item: pick the council's choice instead.",
+  decided = "This item already has a decision.",
+  row = "This item is no longer in the loot list.",
+}
+
 local function drawMsOs(c, st, y, iw, ctx)
   local redraw = (ctx and ctx.redraw) or UI.drawPopup
   local onOverride = (ctx and ctx.onOverride) or function(k) ovr = { k = k, reason = "" } UI.drawPopup() end
   local x = 12
   local k = st.k
+  local openP = api("ml", "openPrompt")
+  local otherBusy = (openP and openP.k ~= k) and openP or nil
   local locked = st.msosLocked or st.prompt ~= nil
   local running = st.prompt and st.prompt.kind ~= "R"
-  local _, bw = c:button("msos", x, y, "Start MS / OS roll", { variant = locked and "ghost" or "pri", disabled = locked or running, onClick = function()
-    api("ml", "msosStart", k)
+  local disabled = locked or running or otherBusy ~= nil
+  local _, bw = c:button("msos", x, y, "Start MS / OS roll", { variant = disabled and "ghost" or "pri", disabled = disabled, onClick = function()
+    local ok, err = api("ml", "msosStart", k)
+    if ok then
+      msosErr = nil
+    else
+      local p = api("ml", "openPrompt")
+      local msg = (err == "busy" and p and p.iname) and ("Another roll is open on [" .. p.iname .. "].")
+        or (MSOS_ERR[err or ""] or ("Can't start MS / OS roll (" .. tostring(err) .. ")."))
+      msosErr = { k = k, text = msg }
+    end
     redraw()
     UI.drawPrompt()
   end })
   local label
+  local errText = (msosErr and msosErr.k == k and not running and not otherBusy) and msosErr.text or nil
   if running then label = "Running · every raider gets MS / OS / Pass"
+  elseif otherBusy then label = "Another roll is open on [" .. (otherBusy.iname or "another item") .. "]"
+  elseif errText then label = errText
   elseif st.prompt and st.prompt.kind == "R" then
     local waiting = {}
     for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[pKey(st.prompt, n)] then waiting[#waiting + 1] = n end end
@@ -336,13 +380,13 @@ local function drawMsOs(c, st, y, iw, ctx)
   elseif st.msosLocked then label = "Locked: MS / OS opens only after every raider listed here has passed"
   elseif st.allPassed then label = "Everyone listed passed · every raider gets MS / OS / Pass"
   else label = ("Every raider gets MS / OS / Pass · %d s"):format(st.rollTime) end
-  local link = locked and not running
+  local link = locked and not running and not otherBusy
   local lw = iw - bw - 14
   local need = K.textHeight(label, 12.5, true, lw)
   local oneLine = K.textHeight("M", 12.5, true, lw)
   local fits = link and need <= oneLine and (iw - bw - 14 - 130) >= 0 and K.textHeight(label, 12.5, true, iw - bw - 14 - 130) <= oneLine
   if fits then lw = iw - bw - 14 - 130 end
-  local fs = c:text("msosSub", label, x + bw + 14, y + 5, { size = 12.5, color = "ink3", w = lw, wrap = true })
+  local fs = c:text("msosSub", label, x + bw + 14, y + 5, { size = 12.5, color = (otherBusy or errText) and "warn" or "ink3", w = lw, wrap = true })
   local th = math.max(26, math.ceil(fs:GetHeight()) + 10)
   if link then
     local ly = fits and (y + 4) or (y + th + 2)
@@ -391,6 +435,10 @@ local function drawBankDE(c, st, y, iw, ctx)
     redraw()
   end
   local w1 = btn("bank", x, K.TEX.coin, "Bank", banker, bankOn, function() toChar("bank") end)
+  if not bankOn and c.w.bank then
+    local tipWhy = st.boe == false and "Bind-on-pickup items can't go to the guild bank." or "Bank is offered only for tradeable (non-BoP) items."
+    K.tip(c.w.bank, function(tt) tt:SetText("Bank", 1, 1, 1) K.tipLine(tt, tipWhy, "ink2", true) end)
+  end
   local deFn = function() toChar("disenchant") end
   local w2 = btn("de", x + w1 + 10, K.TEX.disenchant, "Disenchant", ench, true, deFn)
   local linkLabel = isBag and "Direct award…" or "Open loot tracker"
@@ -733,7 +781,7 @@ local function drawBagDecide(c, pending, decided, y, iw)
         y = drawBankDE(c, st, y, iw, ctx)
       else
         if st.prompt or (st.last and not st.last.open and st.last.kind == "R" and st.allPassed) then
-          y = drawRound(c, st, st.prompt or st.last, y, iw, BW)
+          y = drawRound(c, st, st.prompt or st.last, y, iw, BW, ctx)
         elseif st.top then
           y = drawLine(c, st, y, iw, ctx)
         else
@@ -1245,6 +1293,10 @@ if ns.on then
     pendingAutoOpenAfterClose = nil
     lootPopWasOpen = false
     UI.showPopup()
+  end)
+  ns.on("GET_ITEM_INFO_RECEIVED", function()
+    if pop and pop:IsShown() then pcall(UI.drawPopup) end
+    if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
   end)
   ns.on("LOOT_CLOSED", function()
     if pop then pop:Hide() end

@@ -1622,12 +1622,228 @@ def r28_space_names_and_self_loot_races(label):
           label, "R28 Blizzard GiveMasterLoot to self tracks undecided item in bagQueue without ML award", e_2f, r_2f)
 
 
+def r29_in_bag_msos_award_and_recipes(label):
+    """In-bag MS/OS auto-resolve (surname mismatch, offline member, 2-person party/raid), ml.awardRoll early award,
+    prompt cleanup on decision, and non-catalog recipe/pattern items (in bags and on corpse)."""
+    # 1a. 2-person raid with UnitName("player") vs GetRaidRosterInfo surname mismatch:
+    # must NOT append a phantom 3rd entry to p.names; both rolling resolves immediately without waiting for timer!
+    lua, ns, _ = rt(label)
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 } -- BoP
+      E2E_ITEMS[13495] = { "Recipe: Greater Nature Protection Potion", 4, 134939, 0 } -- Does not bind, not in wishlists
+      E2E_ITEMS[21371] = { "Pattern: Core Felcloth Bag", 4, 134939, 0 } -- Does not bind, not in wishlists
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testml One"
+      -- Simulate 150s (2:30) group-loot roll timer
+      E2E_FIRE("START_LOOT_ROLL", 1, 150000)
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = {
+        { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      -- Corpse closed: GetMasterLootCandidate returns nil
+      GetMasterLootCandidate = function() return nil end
+    end""", ns)
+    k_boots = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_boots) is True,
+          label, "R29 1a msosStart succeeds on in-bag BoP item")
+    pnames = L(ev(lua, "function(ns) return ns.ml.openPrompt().names end", ns))
+    check(len(pnames) == 2 and set(pnames) == {"Testml One", "Testbank Two"},
+          label, "R29 1a no phantom duplicate player entry on surname mismatch", pnames)
+    sys_roll(lua, "Testbank Two", 67)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True,
+          label, "R29 1a still open after 1 of 2 rolls")
+    sys_roll(lua, "Testml One", 10)
+    # Must resolve IMMEDIATELY (0 seconds advanced!) and move to Ready to trade for Testbank Two
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None,
+          label, "R29 1a resolves immediately when both raiders roll")
+    r_b = row(lua, ns, k_boots)
+    e_b = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_boots))
+    check((r_b["decision"], r_b["wname"], r_b["roll"]) == ("ms-roll", "Testbank Two", 67),
+          label, "R29 1a records ms-roll winner Testbank Two 67", r_b)
+    check(e_b is not None and e_b["state"] == "decided" and e_b["recipientName"] == "Testbank Two",
+          label, "R29 1a moves Chasm Walkers to Ready to trade", e_b)
+
+    # 1b. 2 online raiders + 1 offline 3rd member: offline member is excluded from MS/OS prompt so roll resolves immediately!
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml One"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testoff Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      GetRaidRosterInfo = function(i)
+        local m = E2E_RAID[i]
+        if not m then return nil end
+        local online = (i ~= 3)
+        return m[1], m[4] or 0, 1, 60, m[2], m[2], online and "Molten Core" or "Offline", online, false, nil, m[5] and true or false
+      end
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+    end""", ns)
+    k_off = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_off)
+    pnames_off = L(ev(lua, "function(ns) return ns.ml.openPrompt().names end", ns))
+    check(pnames_off == ["Testml One", "Testbank Two"], label, "R29 1b offline member excluded from MS/OS prompt", pnames_off)
+    sys_roll(lua, "Testbank Two", 67)
+    sys_roll(lua, "Testml One", 10)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None,
+          label, "R29 1b resolves immediately when online raiders roll")
+    e_off = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_off))
+    check(e_off is not None and e_off["state"] == "decided" and e_off["recipientName"] == "Testbank Two",
+          label, "R29 1b queued in Ready to trade", e_off)
+
+    # 1c. 3 online raiders, 2 roll, 3rd AFK -> ml.awardRoll awards Testbank Two immediately & closes prompt!
+    # Also test 1d (ML awarding self skips Ready to trade) and 2a (recipe unblocked once first prompt closes).
+    ev(lua, """function(ns)
+      GetRaidRosterInfo = function(i)
+        local m = E2E_RAID[i]
+        if not m then return nil end
+        return m[1], m[4] or 0, 1, 60, m[2], m[2], "Molten Core", true, false, nil, m[5] and true or false
+      end
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = {
+        { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 },
+        { item = 13495, name = "Recipe: Greater Nature Protection Potion", quality = 4, icon = 134939 },
+        { item = 21371, name = "Pattern: Core Felcloth Bag", quality = 4, icon = 134939 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootAllToSelf()
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+    end""", ns)
+    pend = L(ev(lua, "function(ns) return ns.loot.bagQueue('pending') end", ns))
+    by_item = {e["itemId"]: e for e in pend}
+    k_b3, k_rec, k_pat = by_item[10839]["rowKey"], by_item[13495]["rowKey"], by_item[21371]["rowKey"]
+    check(by_item[10839]["isBoP"] is True and by_item[13495]["isBoP"] is False and by_item[21371]["isBoP"] is False,
+          label, "R29 BoP vs non-BoP recipe/pattern detection", by_item)
+    check(ev(lua, "function(ns, id) return ns.loot.bagBoPTimeLeft(ns.loot.bagEntry(id)) end", ns, by_item[13495]["id"]) is None,
+          label, "R29 recipe has no 2h BoP timer")
+    # Start MS/OS on Chasm Walkers -> 2 roll, 3rd AFK -> prompt open -> recipe msosStart returns busy
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_b3)
+    sys_roll(lua, "Testbank Two", 67)
+    sys_roll(lua, "Testml One", 10)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True, label, "R29 1c open while 3rd online raider waiting")
+    check(list(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_rec)) == [None, "busy"],
+          label, "R29 2a recipe msosStart reports busy while another prompt is open")
+    # Early award Chasm Walkers to Testbank Two -> prompt closes immediately & item moves to Ready to trade
+    sent(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.awardRoll(k, 'Testbank Two') end", ns, k_b3) is True,
+          label, "R29 1c awardRoll succeeds on rolled row")
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None,
+          label, "R29 1c awardRoll closes open prompt")
+    check(any("MLE:1:" in m for m in sent(lua)), label, "R29 1c awardRoll broadcasts MLE")
+    e_b3 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_b3))
+    check(e_b3 is not None and e_b3["state"] == "decided" and e_b3["recipientName"] == "Testbank Two",
+          label, "R29 1c awardRoll queues item in Ready to trade", e_b3)
+
+    # Now recipe MS/OS roll starts cleanly (no longer blocked!), both roll, awardRoll to Testbank Two queues in Ready to trade!
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_rec) is True,
+          label, "R29 2a recipe msosStart succeeds once prior prompt closed")
+    sys_roll(lua, "Testbank Two", 82)
+    sys_roll(lua, "Testml One", 25)
+    check(ev(lua, "function(ns, k) return ns.ml.awardRoll(k, 'Testbank Two') end", ns, k_rec) is True,
+          label, "R29 2a recipe awardRoll succeeds")
+    e_rec = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_rec))
+    check(e_rec is not None and e_rec["state"] == "decided" and e_rec["recipientName"] == "Testbank Two" and e_rec["isBoP"] is False,
+          label, "R29 2a recipe queued in Ready to trade without BoP timer", e_rec)
+
+    # 2b. Non-catalog pattern (bindType 0) in bags with corpse closed -> Bank succeeds and queues for Testbank Two!
+    # Also verify deciding via Disenchant/Bank closes any open prompt on that item.
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_pat)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True, label, "R29 2b pattern prompt open")
+    res_bank = list(ev(lua, "function(ns, k) return ns.ml.bank(k) end", ns, k_pat))
+    check(res_bank[0] is True, label, "R29 2b bank succeeds on in-bag non-BoP pattern with corpse closed", res_bank)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None,
+          label, "R29 2b bank closes open prompt on item")
+    e_pat = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_pat))
+    check(e_pat is not None and e_pat["state"] == "decided" and e_pat["recipientName"] == "Testbank Two"
+          and e_pat["destinationKind"] == "bank",
+          label, "R29 2b banked pattern queued in Ready to trade", e_pat)
+
+    # 1d. ML winning self via awardRoll skips Ready to trade
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+    end""", ns)
+    k_self = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_self)
+    sys_roll(lua, "Testml One", 99)
+    check(ev(lua, "function(ns, k) return ns.ml.awardRoll(k, 'Testml One') end", ns, k_self) is True,
+          label, "R29 1d awardRoll to ML self succeeds")
+    check(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_self) is None,
+          label, "R29 1d ML self-award never queues Ready to trade")
+
+    # 1e. 2-person PARTY (not raid) + 2c recipe on open corpse
+    lua2, ns2, _ = rt(label)
+    ev(lua2, """function(ns)
+      E2E_NAME = "Testml One"
+      E2E_RAID = nil
+      E2E_PARTY = { { "Testbank Two", "WARRIOR", "Player-4395-00000031" } }
+      E2E_ML_PARTY, E2E_ML_RAID = 0, nil
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 }
+      E2E_ITEMS[21371] = { "Pattern: Core Felcloth Bag", 4, 134939, 0 }
+      E2E_IN_RANGE = { party1 = true }
+      CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = {
+        { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 },
+        { item = 21371, name = "Pattern: Core Felcloth Bag", quality = 4, icon = 134939 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns2)
+    # 2c. Recipe on open corpse starts MS/OS cleanly and resolves when both party members roll
+    k_corpse_pat = ev(lua2, "function(ns) return ns.loot.slotRow(2) end", ns2)
+    check(ev(lua2, "function(ns, k) return ns.ml.msosStart(k) end", ns2, k_corpse_pat) is True,
+          label, "R29 2c recipe msosStart succeeds on open corpse in 2-person party")
+    sys_roll(lua2, "Testbank Two", 75)
+    sys_roll(lua2, "Testml One", 12)
+    r_cp = row(lua2, ns2, k_corpse_pat)
+    check((r_cp["decision"], r_cp["wname"], r_cp["roll"]) == ("ms-roll", "Testbank Two", 75),
+          label, "R29 2c corpse recipe resolves cleanly in 2-person party", r_cp)
+    # 1e. Loot Chasm Walkers to self, close corpse, MS/OS roll resolves and tradeStatus finds party1
+    ev(lua2, "function(ns) ns.loot.lootToSelf(1) E2E_FIRE('LOOT_CLOSED') end", ns2)
+    k_pboots = ev(lua2, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns2)
+    ev(lua2, "function(ns, k) ns.ml.msosStart(k) end", ns2, k_pboots)
+    sys_roll(lua2, "Testbank Two", 67)
+    sys_roll(lua2, "Testml One", 10)
+    e_pb = L(ev(lua2, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns2, k_pboots))
+    ts_pb = L(ev(lua2, "function(ns) return ns.loot.tradeStatus('Testbank Two') end", ns2))
+    check(e_pb is not None and e_pb["state"] == "decided" and e_pb["recipientName"] == "Testbank Two"
+          and ts_pb["canTrade"] is True and ts_pb["unit"] == "party1",
+          label, "R29 1e 2-person party in-bag MS/OS moves to Ready to trade with party1 tradeable", e_pb, ts_pb)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
          r21_forever_surnames, r22_bind_types, r23_dismiss_prompt_on_answer,
          r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
-         r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races]
+         r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
+         r29_in_bag_msos_award_and_recipes]
 
 
 def main():

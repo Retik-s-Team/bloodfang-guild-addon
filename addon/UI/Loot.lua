@@ -451,16 +451,27 @@ local function drawEdit(o, st)
       o:text("edMsR", right, ix + iw, y, { size = 11.5, color = "ink3", right = true })
       y = y + 22
       if p then y = y + UI.timeline(o, "edTl", ix, y, iw, p.endsAt, p.secs) + 6 end
+      local openP = api("ml", "openPrompt")
+      local otherBusy = (openP and openP.k ~= r.k) and openP or nil
       local locked = mst.msosLocked or p ~= nil
       local running = p and p.kind ~= "R"
       local canRoll = slotOf(r.k) ~= nil or (api("loot", "bagEntryForRow", r.k) ~= nil)
-      local _, bw2 = o:button("edMsStart", ix, y, "Start MS / OS roll for everyone", { variant = "pri", disabled = locked or not canRoll, onClick = function()
-        api("ml", "msosStart", r.k)
+      local _, bw2 = o:button("edMsStart", ix, y, "Start MS / OS roll for everyone", { variant = "pri", disabled = locked or otherBusy ~= nil or not canRoll, onClick = function()
+        local ok, err = api("ml", "msosStart", r.k)
+        if not ok then
+          local op = api("ml", "openPrompt")
+          e.err = (err == "busy" and op and op.iname) and ("Another roll is open on [" .. op.iname .. "].")
+            or ERR[err or ""] or ("Can't start roll (" .. tostring(err) .. ").")
+        else
+          e.err = nil
+        end
         UI.redraw()
       end })
-      local sub = running and ("Running · %d s"):format(p.secs) or (locked and "Listed raiders first" or
-        (canRoll and ("%d s window"):format(mst.rollTime) or "Loot window closed"))
-      o:text("edMsSub", sub, ix + bw2 + 10, y, { size = 12, color = "ink3", mid = 26, w = iw - bw2 - 10 })
+      local sub = running and ("Running · %d s"):format(p.secs)
+        or (otherBusy and "Another roll is open")
+        or (locked and "Listed raiders first")
+        or (canRoll and ("%d s window"):format(mst.rollTime) or "Loot window closed")
+      o:text("edMsSub", sub, ix + bw2 + 10, y, { size = 12, color = otherBusy and "warn" or "ink3", mid = 26, w = iw - bw2 - 10 })
       y = y + 30
       local hf = o:text("edMsHelp", "Every raider gets MS / OS / Pass, for the game's own roll time. Raiders without the addon get one line in raid chat.",
         ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true })
@@ -758,7 +769,7 @@ local function drawOverride(o, st)
       local items = {}
       for _, cnd in ipairs(candidates(r, "ms-roll")) do if cnd.name ~= r.wname then items[#items + 1] = { text = cnd.name, value = cnd.name, on = cnd.name == v.wname, cnd = cnd } end end
       items[#items + 1] = { sep = true }
-      if api("ml", "isBoe", r.item) == true and r.decision ~= "bank" then items[#items + 1] = { text = "Guild bank (the banker)", value = "bank" } end
+      if api("ml", "isBoe", r.item, r.link) == true and r.decision ~= "bank" then items[#items + 1] = { text = "Guild bank (the banker)", value = "bank" } end
       if r.decision ~= "disenchant" then items[#items + 1] = { text = "Disenchant (the enchanter)", value = "disenchant" } end
       K.openMenu(self, items, function(val, it)
         if it and it.cnd then v.wname, v.winner, v.wclass, v.dest = it.cnd.name, it.cnd.guid, it.cnd.class, nil

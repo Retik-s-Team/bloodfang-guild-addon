@@ -655,6 +655,7 @@ function loot.remove(k)
   local r, s, i = loot.row(k)
   if not r then return nil end
   if r.sentAt then r.gone, r.ed = true, math.max(now(), r.at or 0) else table.remove(s.rows, i) end
+  if ns.ml and ns.ml.closePrompt then ns.ml.closePrompt(k) end
   if clearBagEntriesForRow then clearBagEntriesForRow(k) end
   changed()
   return true
@@ -902,6 +903,7 @@ local function award(s, who, link)
   end
   recentRolls = {} -- rolls heard before this award belong to it, not to the next item
   if not r.method and not r.edited then r.method, r.roll = methodFromRolls(r) end
+  if ns.ml and ns.ml.closePrompt then ns.ml.closePrompt(r.k) end
   changed()
   if loot.toastEnabled() then
     local text = ("%s receives %s · %s"):format(short or "?", name and ("[" .. name .. "]") or "an item", r.boss or "")
@@ -1675,6 +1677,7 @@ do
     if not k then return end
     local r = loot.row(k)
     if not r or not (r.decision or r.winner or r.wname) then return end
+    if ns.ml and ns.ml.closePrompt then ns.ml.closePrompt(k) end
     local myFull, myg = myFullKey(), myGuid()
     local movedToDecided = false
     for _, e in ipairs(bagList()) do
