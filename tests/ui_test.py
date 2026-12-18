@@ -1337,7 +1337,7 @@ def t_ml_popup(label):
     ys = [rect(lua, popw(ns, "rk%dBox" % i).bg)[1] for i in (1, 2, 3)]
     check(ys == sorted(ys), label, "ml-e rank rows stacked")
     help_ = text(popw(ns, "lineHelp"))
-    for part in ("Testabsent (rank 1) is not in the raid", "Testrime (rank 1) has no wishlist priority", "Teststab (rank 1) is not on this raid's group",
+    for part in ("Testabsent (rank 1) is not in the raid", "Testrime (rank 1) has no wishlist priority", "Teststab (rank 1) is not in the guild",
                  "Testhymn struck it through", "Testlight already received it", "gaps are normal"):
         check(part in help_, label, "ml-e left out", part)
     check(text(popw(ns, "rollBtn").label) == "Roll for the 3 at rank 1" and text(popw(ns, "rollSub")) == "Prompts the 3 (Roll or Pass) · 60 s", label, "ml-e roll")

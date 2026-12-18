@@ -698,8 +698,11 @@ settings-loot). Not verified in game.
 
 #### 3.8.2 Award rules (what the addon enforces and records)
 
-A **present raid member** is a character in the raid now whose wishlist `groups` hold tonight's raid group (the loot
-session's `group`, from the feed's raid schedule; when no raid on the site matches tonight, being in the raid is enough).
+A **present raid member** is a character in the raid now who is in the player's guild (owner decision 2026-12-17;
+replaces the earlier `groups` roster gate). The addon checks `GetGuildInfo(unit)` against `GetGuildInfo("player")`,
+falls back to the guild roster (`ns.guildMembers()`) when `GetGuildInfo(unit)` is unavailable (out of range or offline),
+and does not reject a present raider when guild membership cannot be determined (guild roster not loaded yet, APIs
+missing, or the player is not in a guild). A list's `groups` field is ignored for eligibility.
 **Wishlist priority**: the character has a list in the section with at least one entry and `priority` not `false` (rules
 section 6; an empty list or `priority: false` means none). For each item, the first matching step:
 
@@ -804,7 +807,8 @@ Signed and read like every section (3.7.3). Served to every guild member during 
   compatibility with older addons that gated relay on `viewers`. Current addons ignore `viewers`: `Relay.lua` sends
   `wishlists` to any guild member who requests it, and `Sync.lua` accepts a relayed `wishlists` section for any guild member
   (signature and `chars:` scope checks stay unchanged).
-- `lists`: one per character with a list this phase: `groups` = the raid groups the character belongs to,
+- `lists`: one per character with a list this phase: `groups` = the raid groups the character belongs to (may be empty;
+  ignored for wishlist eligibility as of owner decision 2026-12-17),
   `lockedAt`, `priority` (`false` = this character has no wishlist priority this phase, rules section 6; a
   missing `priority` means `true`), `entries` = `[itemId, rank, copyNumber, state]`, state 0 wanted, 1 struck through by
   the player, 2 received. Ranks are fixed with gaps. The addon uses only state-0 entries for the rank line.

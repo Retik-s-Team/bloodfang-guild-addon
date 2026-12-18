@@ -83,7 +83,7 @@ function ns.guildMembers()
   if not ok or type(n) ~= "number" then return out end
   for i = 1, math.min(n, 1000) do
     local ok2, name, rank, _, _, _, _, _, _, online, _, class = pcall(GetGuildRosterInfo, i)
-    if ok2 and type(name) == "string" and name ~= "" then
+    if ok2 and not (ns.unusable and ns.unusable(name)) and type(name) == "string" and name ~= "" then
       out[#out + 1] = { name = name:match("^([^%-]+)") or name, rank = rank, online = online and true or false, class = class }
     end
   end

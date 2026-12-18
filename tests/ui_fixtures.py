@@ -555,7 +555,7 @@ def ml_list(name, entries, groups=(1,), priority=None):
 def wishlists():
     """The `wishlists` feed section (contract/SPEC.md 3.8.5) for the master-loot fixtures and tests:
     cape: rank 1 Testaxe, Testblade, Testwin (3 tied); Testabsent (not in the raid), Testhymn (struck through), Teststab
-    (group 2) and Testrime (no priority) are left out at rank 1; rank 2 Testcurse, Testfrost (Testlight received it);
+    (other guild) and Testrime (no priority) are left out at rank 1; rank 2 Testcurse, Testfrost (Testlight received it);
     rank 4 Testchar (the master looter), Testknife, Testspark. Staff: Testspark alone at rank 1. Bindings (BoE): nobody.
     Sulfuras: council. Testtotem has an empty list (no priority); Teststorm and Testmend have none."""
     lists = [
@@ -603,6 +603,12 @@ def _ml_rt(label, data=True, ml=True, banker="Testtide", enchanter="Testfrost"):
     if not ml:  # Testwin (raid unit 2) is the master looter
         lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = nil E2E_ML_RAID = 2")
     lua.execute(ML_STUBS)
+    lua.execute("""
+    GetGuildInfo = function(u)
+      if u and u ~= "player" and UnitName(u) == "Teststab" then return "Other Guild", "Member", 3 end
+      return "Example Guild", "Officer", 1
+    end
+    """)
     g = lua.globals()
     g.E2E_ITEMS = lua.table_from({k: lua.table_from(v) for k, v in ML_ITEMS.items()})
     return lua, ns

@@ -104,7 +104,7 @@ local function names(c, key, x, y, list, h, maxX)
   return x
 end
 
-local SKIP = { absent = "is not in the raid", group = "is not on this raid's group", ["no-priority"] = "has no wishlist priority",
+local SKIP = { absent = "is not in the raid", ["not-in-guild"] = "is not in the guild", ["no-priority"] = "has no wishlist priority",
   received = "already received it", struck = "struck it through" }
 local function skippedText(line)
   local parts = {}

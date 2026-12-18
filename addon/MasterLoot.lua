@@ -143,10 +143,70 @@ function ml.hasPriority(name, guid)
   local l = ml.listFor(name, guid)
   return l ~= nil and l.priority ~= false and type(l.entries) == "table" and #l.entries > 0
 end
-local function inGroup(l, g)
-  if not g then return true end -- no raid on the site tonight: the group check is off (docs/workflow/01-decisions.md AD16)
-  for _, x in ipairs(l.groups or {}) do if x == g then return true end end
-  return false
+local function yes(fn, ...)
+  if type(fn) ~= "function" then return nil end
+  local ok, v = pcall(fn, ...)
+  if not ok or (ns.unusable and ns.unusable(v)) then return nil end
+  return v and true or false
+end
+local function usableStr(v)
+  if ns.usableStr then return ns.usableStr(v) end
+  if type(v) ~= "string" or (ns.unusable and ns.unusable(v)) or v == "" then return nil end
+  return v
+end
+local function unitGuild(unit)
+  if type(GetGuildInfo) ~= "function" or not unit then return nil end
+  local ok, g = pcall(GetGuildInfo, unit)
+  if ok then return usableStr(g) end
+  return nil
+end
+local function rosterSet()
+  local set, count = {}, 0
+  if type(ns.guildMembers) == "function" then
+    local ok, list = pcall(ns.guildMembers)
+    if ok and type(list) == "table" then
+      for _, m in ipairs(list) do
+        local n = type(m) == "table" and usableStr(m.name)
+        local s = n and short(n)
+        if s then
+          set[s:lower()] = true
+          count = count + 1
+        end
+      end
+    end
+  end
+  return set, count > 0
+end
+local lastRosterAsk = -1e9
+local function requestRoster()
+  if not yes(IsInGuild) then return end
+  local t = clock()
+  if t - lastRosterAsk < 10 then return end
+  lastRosterAsk = t
+  local fn = (C_GuildInfo and C_GuildInfo.GuildRoster) or GuildRoster
+  if type(fn) == "function" then pcall(fn) end
+end
+-- Guild check for present raid members (owner decision 2026-12-17): a present raider is eligible for wishlist priority
+-- when they are in the player's guild, regardless of list.groups. If the player is not in a guild or membership cannot
+-- be determined (roster not loaded yet, APIs missing), do not reject the raider.
+local function guildCheckContext()
+  if yes(IsInGuild) ~= true then return { active = false } end
+  return { active = true, myGuild = unitGuild("player"), myNameLow = lower(me()) }
+end
+local function inPlayerGuild(m, ctx)
+  if not ctx.active then return true end
+  if m.unit and yes(UnitIsUnit, m.unit, "player") then return true end
+  local low = lower(short(usableStr(m.name)))
+  if low and ctx.myNameLow and low == ctx.myNameLow then return true end
+  local g = m.unit and unitGuild(m.unit)
+  if g and ctx.myGuild then return g == ctx.myGuild end
+  if ctx.roster == nil then ctx.roster, ctx.rosterLoaded = rosterSet() end
+  if ctx.rosterLoaded then
+    if not low then return true end
+    return ctx.roster[low] == true
+  end
+  requestRoster()
+  return true
 end
 -- A list's best open copy of an item, and whether it holds received or struck copies.
 -- `won` = copies of this item already awarded to this character in the current raid session (A10).
@@ -196,15 +256,15 @@ local function sessionWins(item)
 end
 
 -- Who is in line for an item: { ranks = { { rank, raiders = { { name, guid, class, rank, copy } } } }, skipped = { { name,
--- rank, why } } }, best rank first. why: "absent" (not in the raid), "group" (in the raid but the list isn't for this
--- raid's group), "no-priority", "received", "struck", "passed". nil without wishlist data.
+-- rank, why } } }, best rank first. why: "absent" (not in the raid), "not-in-guild" (in the raid but not in the player's
+-- guild), "no-priority", "received", "struck", "passed". nil without wishlist data.
 function ml.line(item, passed)
   local w = ml.wishlists()
   if not w then return nil end
   passed = passed or {}
-  local g = ml.group()
   local roster = {}
   for _, m in ipairs(ml.roster()) do roster[lower(m.name)] = m if m.guid then roster[m.guid] = m end end
+  local gctx = guildCheckContext()
   local winsGuid, winsName = sessionWins(item)
   local unique = ml.isUnique(item)
   local byRank, skipped = {}, {}
@@ -216,7 +276,7 @@ function ml.line(item, passed)
     if best then
       local why
       if not m then why = "absent"
-      elseif not inGroup(l, g) then why = "group"
+      elseif not inPlayerGuild(m, gctx) then why = "not-in-guild"
       elseif not (l.priority ~= false and #(l.entries or {}) > 0) then why = "no-priority"
       elseif passed[lower(name)] then why = "passed" end
       if why then
@@ -916,4 +976,4 @@ ns.on("LOOT_OPENED", function()
 end)
 
 -- Test hook: forget every prompt and note (a new raid night, or a test).
-function ml.reset() items, prompts, inbox, notes, hasAddon, helloAt = {}, {}, {}, {}, {}, -1e9 end
+function ml.reset() items, prompts, inbox, notes, hasAddon, helloAt, lastRosterAsk = {}, {}, {}, {}, {}, -1e9, -1e9 end

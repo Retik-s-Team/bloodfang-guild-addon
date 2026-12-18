@@ -1,7 +1,7 @@
 """Master-loot requirement tests (loot rules sections 8-11; contract/SPEC.md 3.8; mockups addon-loot-v1). Both runtimes.
 
-R1  rank line: present raid members with wishlist priority only; absent, other group, no priority, struck and received
-    are left out with the reason; best (lowest) fixed rank first, gaps kept.
+R1  rank line: present guild raid members with wishlist priority only; absent, not in the guild, no priority, struck and
+    received are left out with the reason; best (lowest) fixed rank first, gaps kept.
 R2  one raider at the best rank: recorded as rank-roll with rank and copy, no roll, no prompt.
 R3  two or more at the best rank: a Roll / Pass prompt to each (addon message from the master looter); /roll 1-100; the
     highest roll wins; a tie at the top rolls again among the tied only; only a prompted raider's first roll of the
@@ -96,7 +96,7 @@ def r1_line(label):
           label, "R1 ranks", ranks)
     skipped = sorted((x["name"], x["why"]) for x in line["skipped"])
     check(skipped == [("Testabsent", "absent"), ("Testhymn", "struck"), ("Testlight", "received"), ("Testrime", "no-priority"),
-                      ("Teststab", "group")], label, "R1 skipped", skipped)
+                      ("Teststab", "not-in-guild")], label, "R1 skipped", skipped)
     ch = [r for r in line["ranks"][2]["raiders"] if r["name"] == "Testchar"][0]
     check(ch["copy"] == 2, label, "R1 best open copy (the received copy is not in line)", ch)
     st = L(ev(lua, "function(ns, k) local s = ns.ml.state(k) return { council = s.council, boe = s.boe, locked = s.msosLocked, data = s.data } end", ns, ks[F.CAPE]))
@@ -581,9 +581,149 @@ def r18_loot_review_ml(label):
     check(skip == "msos", label, "A17 skipsOrderItem flags manual add skipping listed raiders", skip)
 
 
+def r19_guild_eligibility(label):
+    """Guild-wide wishlist eligibility (owner decision 2026-12-17): present guild members are eligible regardless of
+    list.groups; non-guild raiders are skipped with 'not-in-guild'; out-of-range falls back to the guild roster;
+    unloaded roster / missing APIs / not-in-guild player / secret values never error or falsely reject."""
+    def line_maps(lua, ns, item=F.CAPE):
+        line = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, item))
+        in_line = {r["name"]: rk["rank"] for rk in line["ranks"] for r in rk["raiders"]}
+        skipped = {x["name"]: x["why"] for x in line["skipped"]}
+        return in_line, skipped
+
+    # 1. Present guild member not on tonight's site raid group (groups=[2] or groups=[]) IS in line.
+    lua, ns, _ = rt(label)
+    lua.execute("""
+    GetGuildInfo = function(u) return "Example Guild", "Officer", 1 end
+    """)
+    ev(lua, """function(ns)
+      local w = ns.feed.get('wishlists')
+      for _, l in ipairs(w.lists) do
+        if l.name == 'Testaxe' then l.groups = {} end
+        if l.name == 'Teststab' then l.groups = { 2 } end
+      end
+    end""", ns)
+    in_line, skipped = line_maps(lua, ns)
+    check(in_line.get("Testaxe") == 1 and in_line.get("Teststab") == 1,
+          label, "R19 guild members with empty or other groups are in line", (in_line, skipped))
+    check("Testaxe" not in skipped and "Teststab" not in skipped,
+          label, "R19 not skipped for groups", skipped)
+
+    # 2. Present raider in another guild is skipped with 'not-in-guild'.
+    lua, ns, _ = rt(label)
+    in_line, skipped = line_maps(lua, ns)
+    check("Teststab" not in in_line and skipped.get("Teststab") == "not-in-guild",
+          label, "R19 other guild skipped with not-in-guild", (in_line, skipped))
+
+    # 3. Out-of-range member (GetGuildInfo(unit) == nil) found on loaded guild roster IS in line (short, case-insensitive).
+    #    Out-of-range member NOT on loaded guild roster IS skipped with 'not-in-guild'.
+    lua, ns, _ = rt(label)
+    lua.execute("""
+    local roster = {
+      { "testaxe-Testrealm", "Member", 3, 60, "Warrior", "", "", "", true, 0, "WARRIOR" },
+      { "Testblade", "Member", 3, 60, "Rogue", "", "", "", true, 0, "ROGUE" },
+      { "Testwin-OtherRealm", "Officer", 1, 60, "Warrior", "", "", "", false, 0, "WARRIOR" },
+    }
+    GetNumGuildMembers = function() return #roster end
+    GetGuildRosterInfo = function(i) local r = roster[i] if r then return unpack(r) end end
+    GetGuildInfo = function(u)
+      if u == "player" then return "Example Guild", "Officer", 1 end
+      local n = UnitName(u)
+      if n == "Testaxe" or n == "Teststab" then return nil end
+      return "Example Guild", "Member", 3
+    end
+    """)
+    in_line, skipped = line_maps(lua, ns)
+    check(in_line.get("Testaxe") == 1, label, "R19 out-of-range on roster is in line", (in_line, skipped))
+    check("Teststab" not in in_line and skipped.get("Teststab") == "not-in-guild",
+          label, "R19 out-of-range not on loaded roster is skipped", (in_line, skipped))
+
+    # 4. Unloaded guild roster + GetGuildInfo(unit) == nil does NOT reject, and throttles GuildRoster() requests (~10s).
+    lua, ns, _ = rt(label)
+    lua.globals().E2E_ADVANCE(10)  # drain startup timers (e.g. Guild.lua's login roster request)
+    ev(lua, "function(ns) ns.ml.reset() end", ns)
+    lua.execute("""
+    E2E_ROSTER_ASKS = 0
+    C_GuildInfo = { GuildRoster = function() E2E_ROSTER_ASKS = E2E_ROSTER_ASKS + 1 end }
+    GetNumGuildMembers = function() return 0 end
+    GetGuildRosterInfo = function() return nil end
+    GetGuildInfo = function(u)
+      if u == "player" then return "Example Guild", "Officer", 1 end
+      return nil
+    end
+    """)
+    in_line, skipped = line_maps(lua, ns)
+    check(in_line.get("Teststab") == 1 and "Teststab" not in skipped,
+          label, "R19 unloaded roster does not reject", (in_line, skipped))
+    check(lua.globals().E2E_ROSTER_ASKS == 1, label, "R19 requested roster once", lua.globals().E2E_ROSTER_ASKS)
+    line_maps(lua, ns)
+    check(lua.globals().E2E_ROSTER_ASKS == 1, label, "R19 roster request throttled within 10s", lua.globals().E2E_ROSTER_ASKS)
+    lua.globals().E2E_ADVANCE(11)
+    line_maps(lua, ns)
+    check(lua.globals().E2E_ROSTER_ASKS == 2, label, "R19 roster request allowed after 10s", lua.globals().E2E_ROSTER_ASKS)
+
+    # 5. GetGuildInfo unavailable (nil) and roster unloaded does NOT reject present raiders.
+    lua, ns, _ = rt(label)
+    lua.execute("""
+    GetGuildInfo = nil
+    GetNumGuildMembers = function() return 0 end
+    GetGuildRosterInfo = function() return nil end
+    """)
+    in_line, skipped = line_maps(lua, ns)
+    check(in_line.get("Teststab") == 1 and in_line.get("Testwin") == 1 and "Teststab" not in skipped,
+          label, "R19 missing GetGuildInfo does not reject", (in_line, skipped))
+
+    # 6. Player not in a guild at all (IsInGuild() == false) does NOT reject present raiders.
+    lua, ns, _ = rt(label)
+    lua.execute("""
+    E2E_IN_GUILD = false
+    GetGuildInfo = function(u)
+      if u == "player" then return nil end
+      return "Other Guild", "Member", 3
+    end
+    """)
+    in_line, skipped = line_maps(lua, ns)
+    check(in_line.get("Teststab") == 1 and in_line.get("Testwin") == 1 and in_line.get("Testchar") == 4,
+          label, "R19 player not in guild does not reject present raiders", (in_line, skipped))
+
+    # 7. Player themself is always in their own guild when in a guild, even if GetGuildInfo is nil and roster omits them.
+    lua, ns, _ = rt(label)
+    lua.execute("""
+    GetNumGuildMembers = function() return 1 end
+    GetGuildRosterInfo = function(i)
+      if i == 1 then return "Testwin", "Officer", 1, 60, "Warrior", "", "", "", true, 0, "WARRIOR" end
+    end
+    GetGuildInfo = function() return nil end
+    """)
+    in_line, skipped = line_maps(lua, ns)
+    check(in_line.get("Testchar") == 4 and "Testchar" not in skipped,
+          label, "R19 player themself is always in their own guild", (in_line, skipped))
+
+    # 8. Secret values from GetGuildInfo / IsInGuild / GetGuildRosterInfo never error and do not falsely reject.
+    lua, ns, _ = rt(label)
+    lua.execute("""
+    local SECRET = setmetatable({}, {
+      __index = function() error("secret value indexed") end,
+      __eq = function() error("secret value compared") end,
+    })
+    issecretvalue = function(v) return rawequal(v, SECRET) end
+    canaccessvalue = function(v) return not rawequal(v, SECRET) end
+    GetGuildInfo = function(u) return SECRET, SECRET, 1 end
+    GetNumGuildMembers = function() return 1 end
+    GetGuildRosterInfo = function(i) return SECRET, "Member", 3, 60, "Warrior", "", "", "", true, 0, "WARRIOR" end
+    """)
+    in_line, skipped = line_maps(lua, ns)
+    check(in_line.get("Testwin") == 1 and in_line.get("Teststab") == 1 and "Teststab" not in skipped,
+          label, "R19 secret values from GetGuildInfo/roster handled without error", (in_line, skipped))
+    lua.execute("IsInGuild = function() return SECRET end")
+    in_line2, skipped2 = line_maps(lua, ns)
+    check(in_line2.get("Testwin") == 1 and in_line2.get("Teststab") == 1,
+          label, "R19 secret value from IsInGuild handled without error", (in_line2, skipped2))
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
-         r17_skip_order, r18_loot_review_ml]
+         r17_skip_order, r18_loot_review_ml, r19_guild_eligibility]
 
 
 def main():
