@@ -20,6 +20,8 @@ local lootOpen, inEncounter, lastBoss = false, false, nil
 local slotRow, givenSlot, recentRolls = {}, {}, {}
 local pendingSelfLoot, recentPendingSelf = {}, {}
 local promoteSelfLoot, clearBagEntriesForSession, clearBagEntriesForRow, isSelfBagLootChat
+local findLootCandidate, bumpPendingBagCounts, countItemInBags
+local givingDirect, hadSelfLootInVisit, bagDecidedSeq = false, false, 0
 
 -- Known UBRS bosses by creature ID (including non-ENCOUNTER_END bosses: Jed, Goraluk, Valthalak).
 local BOSS_NPC = {
@@ -187,26 +189,62 @@ local function cleanWinnerName(name)
 end
 loot.cleanWinnerName = cleanWinnerName
 
+local function fullNameKey(name)
+  if ns.fullNameKey then return ns.fullNameKey(name) end
+  local s = usable(name)
+  if not s then return nil end
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  s = s:match("^([^%-]+)") or s
+  s = s:gsub("%s+$", "")
+  return s ~= "" and s:lower() or nil
+end
+
 -- A raider's GUID and class by name: the group roster (raid or party) first, then the feed's linked characters.
+-- Pass 1 matches full names (preserving spaces, stripping "-Realm"); Pass 2 allows a single-word given-name fallback
+-- without colliding distinct space-separated names or falsely matching the player.
 function loot.member(name)
   name = usable(name)
   if not name then return nil end
   local short = cleanWinnerName(name) or name:match("^([^%-]+)") or name
+  local fkey = fullNameKey(short)
   local low = (ns.nameKey and ns.nameKey(short)) or short:lower()
   local me = usable(call(UnitName, "player"))
-  if me and ((ns.nameKey and ns.nameKey(me)) or (me:match("^([^%-]+)") or me):lower()) == low then
+  local meFull = me and fullNameKey(me) or nil
+  if meFull and fkey and meFull == fkey then
     local _, c = call(UnitClass, "player")
-    return usable(call(UnitGUID, "player")), usable(c), me:match("^([^%-]+)") or me
+    return usable(call(UnitGUID, "player")), usable(c), cleanWinnerName(me) or me:match("^([^%-]+)") or me
   end
-  if ns.group and ns.group.members then
-    for _, m in ipairs(ns.group.members()) do
-      if type(m.name) == "string" and ((ns.nameKey and ns.nameKey(m.name)) or m.name:lower()) == low then
+  local members = (ns.group and ns.group.members) and ns.group.members() or nil
+  if members and fkey then
+    for _, m in ipairs(members) do
+      if type(m.name) == "string" and fullNameKey(m.name) == fkey then
         return m.guid, m.class, m.name
       end
     end
   end
-  local c = ns.feed.charByName(short) or (low ~= short:lower() and ns.feed.charByName(low) or nil)
+  local c = ns.feed.charByName(short)
   if c then return c.guid, c.class, c.name end
+  -- Pass 2: WoW Forever surname fallback when one side has no space and the match is unambiguous.
+  if members and low then
+    local nameHasSpace = fkey and fkey:find("%s") ~= nil
+    local match, count = nil, 0
+    for _, m in ipairs(members) do
+      if type(m.name) == "string" then
+        local mf = fullNameKey(m.name)
+        local mHasSpace = mf and mf:find("%s") ~= nil
+        local mLow = (ns.nameKey and ns.nameKey(m.name)) or m.name:lower()
+        if mLow == low and not (nameHasSpace and mHasSpace) and mf ~= meFull then
+          match = m
+          count = count + 1
+        end
+      end
+    end
+    if count == 1 and match then return match.guid, match.class, match.name end
+  end
+  if low and low ~= (fkey or short:lower()) and (not meFull or meFull ~= low) then
+    local c2 = ns.feed.charByName(low)
+    if c2 then return c2.guid, c2.class, c2.name end
+  end
   return nil, nil, short
 end
 
@@ -924,6 +962,7 @@ end
 
 ns.on("LOOT_OPENED", function()
   lootOpen = true
+  hadSelfLootInVisit = false
   slotRow, givenSlot, pendingSelfLoot = {}, {}, {}
   if not loot.gate() then changed() return end
   local s = session()
@@ -988,6 +1027,25 @@ ns.on("LOOT_SLOT_CLEARED", function(slot)
     changed()
     return
   end
+  -- Also handle LOOT_SLOT_CLEARED arriving right after LOOT_CLOSED (pendingSelfLoot moved to recentPendingSelf).
+  local ct = GetTime and GetTime() or now()
+  local matched, keep = nil, {}
+  for _, info in ipairs(recentPendingSelf) do
+    if ct - (info.closedAt or 0) <= 15 then
+      if not matched and not info.supersededByGive and info.slot == slot then
+        matched = info
+      else
+        keep[#keep + 1] = info
+      end
+    end
+  end
+  recentPendingSelf = keep
+  if matched then
+    givenSlot[slot] = true
+    if promoteSelfLoot then promoteSelfLoot(matched) end
+    changed()
+    return
+  end
   if slotRow[slot] then givenSlot[slot] = true changed() end
 end)
 ns.on("LOOT_CLOSED", function()
@@ -1017,7 +1075,23 @@ end
 ns.on("CHAT_MSG_LOOT", function(msg)
   if not usable(msg) then return end
   local who, link = parseLoot(msg)
-  if not (who and link) then return end
+  if not (who and link) then
+    -- Also recognize LOOT_ITEM_PUSHED_SELF(_MULTIPLE) solely for promoting an in-flight loot-to-self.
+    local me = usable(call(UnitName, "player"))
+    if me and isSelfBagLootChat then
+      for _, fmt in ipairs({ LOOT_ITEM_PUSHED_SELF_MULTIPLE or false, LOOT_ITEM_PUSHED_SELF or false }) do
+        local pat = fmt and pattern(fmt)
+        local lnk = pat and msg:match(pat)
+        if lnk then
+          local pid = tonumber(lnk:match("item:(%d+)"))
+          if pid and isSelfBagLootChat(me, pid, lnk) then return end
+        end
+      end
+    end
+    return
+  end
+  local pid = tonumber(link:match("item:(%d+)"))
+  if pid and isSelfBagLootChat and isSelfBagLootChat(who, pid, link) then return end
   local s = session()
   if s then award(s, who, link) else toastOnly(who, link) end
 end)
@@ -1026,6 +1100,14 @@ local function nkey(name)
   if type(name) ~= "string" then return nil end
   local first = name:match("^%s*([^%-%s]+)")
   return first and first:lower() or nil
+end
+local function sameRollPerson(a, b)
+  local fa, fb = fullNameKey(a), fullNameKey(b)
+  if not fa or not fb then return a ~= nil and a == b end
+  if fa == fb then return true end
+  if fa:find("%s") and fb:find("%s") then return false end
+  local na, nb = nkey(a), nkey(b)
+  return na ~= nil and na == nb
 end
 local ROLL_RANK = { MS = 4, OS = 3, Roll = 2, Pass = 1 }
 local function rollBetter(a, b)
@@ -1041,13 +1123,11 @@ ns.on("CHAT_MSG_SYSTEM", function(msg)
   if ns.ml and ns.ml.onRoll(who, roll, lo, hi) then return end -- a roll for the master looter's open prompt
   local guid = loot.member(who)
   local x = { name = who, guid = guid, roll = roll, min = lo, max = hi, at = now(), kind = rollKind(hi) }
-  local wk = nkey(who)
   local r = activeRow(session())
   if r then
     -- An item waiting for a winner (the master looter's loot window): the roll is for it.
     for i, y in ipairs(r.rolls) do
-      local yk = nkey(y.name)
-      if (wk and yk and wk == yk) or y.name == who then
+      if sameRollPerson(y.name, who) then
         if y.kind == "Pass" and x.kind ~= "Pass" then
           r.rolls[i] = x
           changed()
@@ -1062,8 +1142,7 @@ ns.on("CHAT_MSG_SYSTEM", function(msg)
   local keep = {}
   for _, y in ipairs(recentRolls) do
     if now() - y.at < ROLL_WINDOW then
-      local yk = nkey(y.name)
-      if (wk and yk and wk == yk) or y.name == who then return end
+      if sameRollPerson(y.name, who) then return end
       keep[#keep + 1] = y
     end
   end
@@ -1072,18 +1151,19 @@ ns.on("CHAT_MSG_SYSTEM", function(msg)
 end)
 
 -- Rolls heard for a row, deduplicated by normalized character name (keeping meaningful roll over Pass / best roll),
--- best first within each kind (MS before OS).
+-- best first within each kind (MS before OS). Preserves distinct space-separated names while deduplicating given+surname.
 function loot.rollsFor(k)
   local r = loot.row(k)
-  local out, byKey = {}, {}
+  local out = {}
   for _, x in ipairs((r and r.rolls) or {}) do
-    local key = nkey(x.name) or x.name
-    local idx = key and byKey[key]
+    local idx
+    for i, existing in ipairs(out) do
+      if sameRollPerson(existing.name, x.name) then idx = i break end
+    end
     if idx then
       if rollBetter(x, out[idx]) then out[idx] = x end
     else
       out[#out + 1] = x
-      if key then byKey[key] = #out end
     end
   end
   local order = { MS = 1, OS = 2, Roll = 3, Pass = 4 }
@@ -1128,27 +1208,39 @@ function loot.announce(slot)
 end
 function loot.give(slot, name)
   name = usable(name)
-  local want = name and ((ns.nameKey and ns.nameKey(name)) or (name:match("^([^%-]+)") or name):lower()) or nil
-  if not want or want == "" then return false end
-  for i = 1, 40 do
-    local cand = usable(call(GetMasterLootCandidate, slot, i))
-    if cand and ((ns.nameKey and ns.nameKey(cand)) or (cand:match("^([^%-]+)") or cand):lower()) == want then
-      pendingSelfLoot[slot] = nil
-      call(GiveMasterLoot, slot, i)
-      local k = slotRow[slot]
-      if k then
-        local guid = loot.member(cand)
-        local r = loot.row(k)
-        if r and not loot.rowBelowThreshold(r) then
-          if not r.winner then r.winner, r.wname = guid, cleanWinnerName(cand) end
-          if not r.method then r.method = methodFromRolls(r) end
-        end
-      end
-      changed()
-      return true
+  if not name or not fullNameKey(name) then return false end
+  local idx, cand
+  if findLootCandidate then
+    idx, cand = findLootCandidate(slot, name)
+  else
+    local want = fullNameKey(name)
+    for i = 1, 40 do
+      local c = usable(call(GetMasterLootCandidate, slot, i))
+      if c and fullNameKey(c) == want then idx, cand = i, c break end
     end
   end
-  return false
+  if not idx then return false end
+  if pendingSelfLoot[slot] then
+    local info = pendingSelfLoot[slot]
+    pendingSelfLoot[slot] = nil
+    info.closedAt = GetTime and GetTime() or now()
+    info.supersededByGive = true
+    recentPendingSelf[#recentPendingSelf + 1] = info
+  end
+  givingDirect = true
+  call(GiveMasterLoot, slot, idx)
+  givingDirect = false
+  local k = slotRow[slot]
+  if k then
+    local guid = loot.member(cand)
+    local r = loot.row(k)
+    if r and not loot.rowBelowThreshold(r) then
+      if not r.winner then r.winner, r.wname = guid, cleanWinnerName(cand) end
+      if not r.method then r.method = methodFromRolls(r) end
+    end
+  end
+  changed()
+  return true
 end
 -- Bank / DE (frame e): set the row's method; the item then goes to the banker or enchanter with Give.
 function loot.markMethod(slot, method)
@@ -1168,6 +1260,7 @@ do
 
   local function clock() return GetTime and GetTime() or now() end
   local function myName() return usable(call(UnitName, "player")) end
+  local function myFullKey() local n = myName() return n and fullNameKey(n) or nil end
   local function myNameKey() local n = myName() return n and nkey(n) or nil end
   local function myGuid() return usable(call(UnitGUID, "player")) end
   local function bagList() return store().bagQueue end
@@ -1176,6 +1269,20 @@ do
     local g = myGuid()
     if not e.ownerGuid or not g then return true end
     return e.ownerGuid == g
+  end
+  local function isOtherGroupMember(candFullKey)
+    if not candFullKey then return false end
+    local myg = myGuid()
+    if ns.group and ns.group.members then
+      for _, m in ipairs(ns.group.members()) do
+        if type(m.name) == "string" and fullNameKey(m.name) == candFullKey then
+          local isMeUnit = m.unit and call(UnitIsUnit, m.unit, "player") == true
+          local isMeGuid = myg and m.guid and m.guid == myg
+          if not isMeUnit and not isMeGuid then return true end
+        end
+      end
+    end
+    return false
   end
 
   local function scanTooltipBoP(link)
@@ -1226,15 +1333,62 @@ do
     return false
   end
 
-  -- Resolve the Master Looter's own candidate index on a loot slot using normalized character-name matching.
-  function loot.selfCandidateIndex(slot)
-    local myk = myNameKey()
-    if not myk then return nil end
+  -- Resolve a candidate index on a loot slot preserving full names with spaces (stripping "-Realm" only).
+  -- Pass 1: exact full-name match. Pass 2: unambiguous single-word-to-surname fallback when one side has no space.
+  findLootCandidate = function(slot, name)
+    local wantFull = fullNameKey(name)
+    if not wantFull then return nil end
+    local wantFirst = nkey(name)
+    local wantHasSpace = wantFull:find("%s") ~= nil
+    local fallbackIdx, fallbackCand, fallbackCount = nil, nil, 0
     for i = 1, 40 do
       local cand = usable(call(GetMasterLootCandidate, slot, i))
-      if cand and nkey(cand) == myk then return i, cand end
+      if cand then
+        local cf = fullNameKey(cand)
+        if cf == wantFull then return i, cand end
+        if wantFirst and nkey(cand) == wantFirst then
+          local cHasSpace = cf and cf:find("%s") ~= nil
+          if not (wantHasSpace and cHasSpace) then
+            fallbackIdx, fallbackCand = i, cand
+            fallbackCount = fallbackCount + 1
+          end
+        end
+      end
     end
+    if fallbackCount == 1 then return fallbackIdx, fallbackCand end
     return nil
+  end
+
+  -- Resolve the Master Looter's own candidate index on a loot slot, preserving full names with spaces (only stripping "-Realm").
+  -- Falls back to a single-word given name match only when the player name has no space and the candidate is not another group member.
+  function loot.selfCandidateIndex(slot)
+    local myFull = myFullKey()
+    if not myFull then return nil end
+    local myFirst = myNameKey()
+    local myHasSpace = myFull:find("%s") ~= nil
+    local fallbackIdx, fallbackCand, fallbackCount = nil, nil, 0
+    for i = 1, 40 do
+      local cand = usable(call(GetMasterLootCandidate, slot, i))
+      if cand then
+        local cf = fullNameKey(cand)
+        if cf == myFull then return i, cand end
+        if not myHasSpace and myFirst and nkey(cand) == myFirst and not isOtherGroupMember(cf) then
+          fallbackIdx, fallbackCand = i, cand
+          fallbackCount = fallbackCount + 1
+        end
+      end
+    end
+    if fallbackCount == 1 then return fallbackIdx, fallbackCand end
+    return nil
+  end
+
+  local function isSelfCandidateName(cand)
+    local cf = fullNameKey(cand)
+    local myFull = myFullKey()
+    if not (cf and myFull) then return false end
+    if cf == myFull then return true end
+    if not myFull:find("%s") and nkey(cand) == myNameKey() and not isOtherGroupMember(cf) then return true end
+    return false
   end
 
   local function formatDecisionLabel(r)
@@ -1257,13 +1411,31 @@ do
     return r.method or "Decided"
   end
 
+  bumpPendingBagCounts = function(itemId)
+    if not itemId then return end
+    for _, info in pairs(pendingSelfLoot) do
+      if info.item == itemId and type(info.preBagCount) == "number" then
+        info.preBagCount = info.preBagCount + 1
+      end
+    end
+    for _, info in ipairs(recentPendingSelf) do
+      if info.item == itemId and type(info.preBagCount) == "number" then
+        info.preBagCount = info.preBagCount + 1
+      end
+    end
+  end
+
   promoteSelfLoot = function(info)
     if not info then return nil end
     local q = bagList()
     -- Idempotent: do not duplicate if this row was already promoted to the bag queue.
     if info.k then
       for _, e in ipairs(q) do
-        if belongsToMe(e) and e.rowKey == info.k and e.state ~= "traded" then return e end
+        if belongsToMe(e) and e.rowKey == info.k and (e.state ~= "traded" or (e.tradeMeta and e.tradeMeta.selfWon)) then
+          local r = loot.row(info.k)
+          if r and (r.decision or r.winner or r.wname) then loot.onRowDecided(info.k) end
+          return e
+        end
       end
     end
     local r = info.k and loot.row(info.k)
@@ -1292,19 +1464,26 @@ do
       tradeMeta = {},
     }
     q[#q + 1] = entry
+    bumpPendingBagCounts(itemId)
     if r then
       -- Mark held in ML bags awaiting decision; NEVER record ML as final winner.
       r.inBags = true
       r.bagEntryId = entry.id
       r.looted = true
       if link and not r.link then r.link = link end
+      -- If the row was already decided while self-loot was in flight (e.g. winner picked on corpse popup or roll finished),
+      -- transition immediately to "decided" (Ready to trade) or "traded" (self-won).
+      if r.decision or r.winner or r.wname then
+        loot.onRowDecided(info.k)
+      end
     end
     return entry
   end
 
   isSelfBagLootChat = function(who, itemId, link)
-    local myk = myNameKey()
-    if not myk or nkey(who) ~= myk then return false end
+    local myFull = myFullKey()
+    local whoFull = fullNameKey(who)
+    if not (myFull and whoFull and whoFull == myFull) then return false end
     -- 1. Pending self-loot on an open loot slot: promote now if CHAT_MSG_LOOT beat LOOT_SLOT_CLEARED.
     for slot, info in pairs(pendingSelfLoot) do
       if info.item == itemId then
@@ -1316,11 +1495,11 @@ do
         return true
       end
     end
-    -- 2. Pending self-loot moved from LOOT_CLOSED moments ago (last item closed the corpse before CHAT_MSG_LOOT).
+    -- 2. Pending self-loot moved from LOOT_CLOSED (or superseded by a late Give on the corpse popup).
     local ct = clock()
     local keep, matched = {}, nil
     for _, info in ipairs(recentPendingSelf) do
-      if ct - (info.closedAt or 0) <= 5 then
+      if ct - (info.closedAt or 0) <= 15 then
         if not matched and info.item == itemId then
           matched = info
         else
@@ -1335,11 +1514,11 @@ do
       changed()
       return true
     end
-    -- 3. Already promoted by LOOT_SLOT_CLEARED moments ago: suppress recording ML as winner.
+    -- 3. Already promoted by LOOT_SLOT_CLEARED / BAG_UPDATE moments ago: suppress recording ML as winner.
     local t = now()
     for i = #bagList(), 1, -1 do
       local e = bagList()[i]
-      if belongsToMe(e) and e.state == "pending" and e.itemId == itemId and t - (e.lootedAt or 0) <= 30 then
+      if belongsToMe(e) and (e.state == "pending" or e.state == "decided") and e.itemId == itemId and t - (e.lootedAt or 0) <= 30 then
         if link and not e.itemLink then e.itemLink = link end
         return true
       end
@@ -1363,6 +1542,26 @@ do
     end
   end
 
+  local function recordPendingSelfLoot(slot, r, sess)
+    local link = usable(call(GetLootSlotLink, slot)) or r.link
+    local info = {
+      slot = slot,
+      k = r.k,
+      item = r.item,
+      link = link,
+      name = r.name,
+      quality = r.quality,
+      icon = r.icon,
+      boss = r.boss,
+      at = now(),
+      preBagCount = countItemInBags and countItemInBags(r.item) or 0,
+      sessionId = sess and sess.id or nil,
+    }
+    pendingSelfLoot[slot] = info
+    hadSelfLootInVisit = true
+    return info
+  end
+
   -- Loot a single open-corpse slot to the Master Looter's own bags (awaiting decision).
   function loot.lootToSelf(slot)
     if not (lootOpen and not givenSlot[slot]) then return false, "slot" end
@@ -1371,22 +1570,41 @@ do
     if not r or r.gone or loot.rowBelowThreshold(r) then return false, "slot" end
     local idx = loot.selfCandidateIndex(slot)
     if not idx then return false, "candidate" end
-    local link = usable(call(GetLootSlotLink, slot)) or r.link
-    pendingSelfLoot[slot] = {
-      slot = slot,
-      k = k,
-      item = r.item,
-      link = link,
-      name = r.name,
-      quality = r.quality,
-      icon = r.icon,
-      boss = r.boss,
-      at = now(),
-      sessionId = sess and sess.id or nil,
-    }
+    recordPendingSelfLoot(slot, r, sess)
     call(GiveMasterLoot, slot, idx)
     return true
   end
+
+  -- Also track looting an undecided item to self via Blizzard's MasterLooterFrame (taint-safe post-hook).
+  local giveHooked = false
+  local function hookGiveMasterLoot()
+    if giveHooked or type(_G.hooksecurefunc) ~= "function" or type(_G.GiveMasterLoot) ~= "function" then return end
+    giveHooked = true
+    pcall(_G.hooksecurefunc, "GiveMasterLoot", function(slot, idx)
+      if givingDirect or pendingSelfLoot[slot] then return end
+      if not (lootOpen and not givenSlot[slot]) then return end
+      local k = slotRow[slot]
+      local r, sess = k and loot.row(k)
+      if not r or r.gone or loot.rowBelowThreshold(r) or r.decision or r.winner then return end
+      local cand = usable(call(GetMasterLootCandidate, slot, idx))
+      if cand and isSelfCandidateName(cand) then
+        recordPendingSelfLoot(slot, r, sess)
+      end
+    end)
+  end
+  ns.on("PLAYER_LOGIN", hookGiveMasterLoot)
+  ns.on("ADDON_LOADED", hookGiveMasterLoot)
+
+  function loot.hadSelfLootInVisit() return hadSelfLootInVisit == true end
+  function loot.clearSelfLootVisit() hadSelfLootInVisit = false end
+  function loot.hasRecentPendingSelf()
+    local ct = clock()
+    for _, info in ipairs(recentPendingSelf) do
+      if not info.supersededByGive and ct - (info.closedAt or 0) <= 15 then return true end
+    end
+    return false
+  end
+  function loot.bagDecidedSeq() return bagDecidedSeq end
 
   -- Loot all pending/qualifying undecided slots on the open corpse to the Master Looter's own bags.
   function loot.lootAllToSelf()
@@ -1457,9 +1675,11 @@ do
     if not k then return end
     local r = loot.row(k)
     if not r or not (r.decision or r.winner or r.wname) then return end
-    local myk, myg = myNameKey(), myGuid()
+    local myFull, myg = myFullKey(), myGuid()
+    local movedToDecided = false
     for _, e in ipairs(bagList()) do
-      if belongsToMe(e) and e.rowKey == k and e.state ~= "traded" then
+      local editable = e.state ~= "traded" or (e.tradeMeta and e.tradeMeta.selfWon)
+      if belongsToMe(e) and e.rowKey == k and editable then
         local destKind = "winner"
         if r.decision == "bank" or (not r.decision and r.method == "BANK") then destKind = "bank"
         elseif r.decision == "disenchant" or (not r.decision and r.method == "DE") then destKind = "disenchant" end
@@ -1472,7 +1692,9 @@ do
         end
         local recipGuid, recipClass
         if recipName then
-          recipGuid, recipClass, recipName = loot.member(recipName)
+          local mg, mc, mn = loot.member(recipName)
+          recipGuid, recipClass = mg, mc
+          recipName = cleanWinnerName(mn or recipName) or recipName
         end
         if not recipClass and r.winner and ns.feed and ns.feed.linkedChar then
           local c = ns.feed.linkedChar(r.winner)
@@ -1483,25 +1705,34 @@ do
         e.destinationKind = destKind
         e.decisionLabel = formatDecisionLabel(r)
         e.tradeMeta = e.tradeMeta or {}
-        local isSelf = (recipName and myk and nkey(recipName) == myk)
-          or ((recipGuid or r.winner) and myg and (recipGuid or r.winner) == myg)
+        local effGuid = recipGuid or r.winner
+        local isSelf = false
+        if effGuid and myg then
+          isSelf = (effGuid == myg)
+        elseif recipName and myFull then
+          isSelf = (fullNameKey(recipName) == myFull)
+        end
         if isSelf then
           e.state = "traded"
           e.tradeMeta.selfWon = true
           e.tradeMeta.completedAt = now()
         else
+          local wasDecided = (e.state == "decided")
           e.state = "decided"
+          e.tradeMeta.selfWon = nil
+          if not wasDecided then movedToDecided = true end
         end
       end
     end
+    if movedToDecided then bagDecidedSeq = bagDecidedSeq + 1 end
   end
 
-  -- Group Ready-to-trade entries by recipient (preserving order).
+  -- Group Ready-to-trade entries by recipient (preserving full names with spaces and order).
   function loot.readyToTradeGroups()
     local groups, byKey = {}, {}
     for _, e in ipairs(bagList()) do
       if belongsToMe(e) and e.state == "decided" then
-        local rkey = e.recipientName and nkey(e.recipientName) or ("__unassigned_" .. (e.destinationKind or "other"))
+        local rkey = e.recipientName and fullNameKey(e.recipientName) or ("__unassigned_" .. (e.destinationKind or "other"))
         local g = byKey[rkey]
         if not g then
           g = {
@@ -1535,10 +1766,26 @@ do
     return true
   end
 
-  -- Resolve a recipient's group unit token (raid1..40 or party1..4).
+  -- Resolve a recipient's group unit token (raid1..40 or party1..4), preserving full names with spaces.
   function loot.groupUnitFor(name)
-    local want = nkey(name)
-    if not want then return nil end
+    local wantFull = fullNameKey(name)
+    if not wantFull then return nil end
+    local wantFirst = nkey(name)
+    local wantHasSpace = wantFull:find("%s") ~= nil
+    local fallbackUnit, fallbackCount = nil, 0
+    local function inspect(u, un)
+      if not un then return false end
+      local uf = fullNameKey(un)
+      if uf == wantFull then return true end
+      if wantFirst and nkey(un) == wantFirst then
+        local uHasSpace = uf and uf:find("%s") ~= nil
+        if not (wantHasSpace and uHasSpace) then
+          fallbackUnit = u
+          fallbackCount = fallbackCount + 1
+        end
+      end
+      return false
+    end
     if ns.group and ns.group.isInRaid and ns.group.isInRaid() then
       local n = (ns.group.size and ns.group.size()) or 0
       local limit = n > 0 and n or 40
@@ -1550,16 +1797,17 @@ do
           if not un and type(GetRaidRosterInfo) == "function" then
             un = usable(call(GetRaidRosterInfo, i))
           end
-          if un and nkey(un) == want then return u end
+          if inspect(u, un) then return u end
         end
       end
     else
       for i = 1, 4 do
         local u = "party" .. i
         local un = usable(call(UnitName, u))
-        if un and nkey(un) == want then return u end
+        if inspect(u, un) then return u end
       end
     end
+    if fallbackCount == 1 then return fallbackUnit end
     return nil
   end
 
@@ -1580,7 +1828,7 @@ do
     end
     local unit = loot.groupUnitFor(recipientName)
     if isTradeWindowOpen() then
-      if tradeState.partnerKey and tradeState.partnerKey == nkey(recipientName) then
+      if tradeState.partnerKey and tradeState.partnerKey == fullNameKey(recipientName) then
         return { canTrade = false, reason = "trading", unit = unit, text = "Trade open" }
       end
       return { canTrade = false, reason = "busy", unit = unit, text = "Another trade is open" }
@@ -1660,7 +1908,7 @@ do
     return tonumber(_G.NUM_BAG_SLOTS) or 4
   end
 
-  local function countItemInBags(targetItemId)
+  countItemInBags = function(targetItemId)
     if not targetItemId then return 0 end
     local total = 0
     for bag = 0, bagCount() do
@@ -1748,11 +1996,11 @@ do
   end
 
   local function autoSlotForPartner(partnerName)
-    local pkey = nkey(partnerName)
+    local pkey = fullNameKey(partnerName)
     if not pkey then return 0 end
     local matches = {}
     for _, e in ipairs(bagList()) do
-      if belongsToMe(e) and e.state == "decided" and e.recipientName and nkey(e.recipientName) == pkey then
+      if belongsToMe(e) and e.state == "decided" and e.recipientName and fullNameKey(e.recipientName) == pkey then
         matches[#matches + 1] = e
       end
     end
@@ -1811,7 +2059,7 @@ do
     tradeState = {
       open = true,
       partnerName = partner,
-      partnerKey = partner and nkey(partner) or nil,
+      partnerKey = partner and fullNameKey(partner) or nil,
       slotted = {},
       playerAccepted = false,
       targetAccepted = false,
@@ -1903,7 +2151,34 @@ do
     changed()
   end)
 
+  local function checkPendingSelfFromBags()
+    local ct = clock()
+    local promoted = false
+    for slot, info in pairs(pendingSelfLoot) do
+      if info.item and type(info.preBagCount) == "number" and countItemInBags(info.item) > info.preBagCount then
+        pendingSelfLoot[slot] = nil
+        givenSlot[slot] = true
+        promoteSelfLoot(info)
+        promoted = true
+      end
+    end
+    local keep = {}
+    for _, info in ipairs(recentPendingSelf) do
+      if ct - (info.closedAt or 0) <= 15 then
+        if info.item and type(info.preBagCount) == "number" and countItemInBags(info.item) > info.preBagCount then
+          promoteSelfLoot(info)
+          promoted = true
+        else
+          keep[#keep + 1] = info
+        end
+      end
+    end
+    recentPendingSelf = keep
+    if promoted then changed() end
+  end
+
   local function onBagUpdate()
+    checkPendingSelfFromBags()
     if pendingBagVerify and not tradeState.cancelled then
       if clock() - (pendingBagVerify.at or 0) <= 3 then
         if itemsLeftBags(pendingBagVerify.slotted, pendingBagVerify.preTradeCounts) then

@@ -44,6 +44,38 @@ local function nkey(n)
   local first = s and s:match("^%s*([^%s]+)")
   return first and first:lower() or nil
 end
+local function fkey(n)
+  if ns.fullNameKey then return ns.fullNameKey(n) end
+  local s = short(n)
+  if not s then return nil end
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  return s ~= "" and s:lower() or nil
+end
+local function sameName(a, b)
+  local fa, fb = fkey(a), fkey(b)
+  if not fa or not fb then return false end
+  if fa == fb then return true end
+  if fa:find("%s") and fb:find("%s") then return false end
+  local na, nb = nkey(a), nkey(b)
+  return na ~= nil and na == nb
+end
+local function promptKey(p, who)
+  if not p or not p.set then return nil end
+  local fk = fkey(who)
+  if fk and p.set[fk] then return fk end
+  local nk = nkey(who)
+  if not nk then return nil end
+  if p.set[nk] then return nk end
+  -- Reverse fallback: prompt holds "First Last", chat/roll came in as "First" (unambiguous only).
+  if fk and not fk:find("%s") then
+    local found, count = nil, 0
+    for k in pairs(p.set) do
+      if k:sub(1, #nk + 1) == nk .. " " then found, count = k, count + 1 end
+    end
+    if count == 1 then return found end
+  end
+  return nil
+end
 local function changed() if loot.changed then loot.changed() end end
 local function utf8len(s) local _, n = s:gsub("[^\128-\191]", "") return n end
 local function me()
@@ -108,9 +140,20 @@ function ml.roster()
   return out
 end
 function ml.inRaid(name)
-  local n = nkey(name)
-  if not n then return nil end
-  for _, m in ipairs(ml.roster()) do if nkey(m.name) == n then return m end end
+  local fk = fkey(name)
+  if not fk then return nil end
+  local roster = ml.roster()
+  for _, m in ipairs(roster) do if fkey(m.name) == fk then return m end end
+  local nk = nkey(name)
+  local nameHasSpace = fk:find("%s") ~= nil
+  local match, count = nil, 0
+  for _, m in ipairs(roster) do
+    local mf = fkey(m.name)
+    if mf and nkey(m.name) == nk and not (nameHasSpace and mf:find("%s")) then
+      match, count = m, count + 1
+    end
+  end
+  if count == 1 then return match end
 end
 -- The raid group of tonight's raid on the site (the loot session's, else the feed's schedule).
 function ml.group()
@@ -169,8 +212,16 @@ end
 local function listOf(w, guid, name)
   if not w then return nil end
   if guid then for _, l in ipairs(w.lists) do if l.guid == guid then return l end end end
+  local fk = fkey(name)
+  if fk then for _, l in ipairs(w.lists) do if fkey(l.name) == fk then return l end end end
   local n = nkey(name)
-  if n then for _, l in ipairs(w.lists) do if nkey(l.name) == n then return l end end end
+  if n then
+    local nameHasSpace = fk and fk:find("%s") ~= nil
+    for _, l in ipairs(w.lists) do
+      local lf = fkey(l.name)
+      if nkey(l.name) == n and not (nameHasSpace and lf and lf:find("%s")) then return l end
+    end
+  end
 end
 function ml.listFor(name, guid) return listOf(ml.wishlists(), guid, name) end
 -- Wishlist priority this phase (rules section 6): a list with at least one entry and `priority` not false.
@@ -282,7 +333,7 @@ local function sessionWins(item)
     local alreadyInFeed = r.sentAt and wT > r.sentAt
     if r.item == item and not r.gone and not (loot.rowBelowThreshold and loot.rowBelowThreshold(r)) and strikes and not alreadyInFeed then
       if r.winner then byGuid[r.winner] = (byGuid[r.winner] or 0) + 1 end
-      local n = nkey(r.wname)
+      local n = fkey(r.wname)
       if n then byName[n] = (byName[n] or 0) + 1 end
     end
   end
@@ -296,10 +347,15 @@ function ml.line(item, passed)
   local w = ml.wishlists()
   if not w then return nil end
   passed = passed or {}
-  local roster = {}
+  local roster, rosterFirst, firstCount = {}, {}, {}
   for _, m in ipairs(ml.roster()) do
+    local mf = fkey(m.name)
+    if mf then roster[mf] = m end
     local mk = nkey(m.name)
-    if mk then roster[mk] = m end
+    if mk then
+      firstCount[mk] = (firstCount[mk] or 0) + 1
+      rosterFirst[mk] = firstCount[mk] == 1 and m or false
+    end
     if m.guid then roster[m.guid] = m end
   end
   local gctx = guildCheckContext()
@@ -307,16 +363,22 @@ function ml.line(item, passed)
   local unique = ml.isUnique(item)
   local byRank, skipped = {}, {}
   for _, l in ipairs(w.lists) do
-    local m = (l.guid and roster[l.guid]) or roster[nkey(l.name) or ""]
+    local lf = fkey(l.name)
+    local m = (l.guid and roster[l.guid]) or (lf and roster[lf])
+    if not m then
+      local cand = rosterFirst[nkey(l.name) or ""]
+      if cand and not (lf and lf:find("%s") and fkey(cand.name) and fkey(cand.name):find("%s")) then m = cand end
+    end
     local name = (m and m.name) or l.name
-    local won = (l.guid and winsGuid[l.guid]) or (m and m.guid and winsGuid[m.guid]) or winsName[nkey(name) or ""] or 0
+    local won = (l.guid and winsGuid[l.guid]) or (m and m.guid and winsGuid[m.guid]) or winsName[fkey(name) or ""] or 0
     local best, received, struck = entryFor(l, item, won, unique)
     if best then
       local why
+      local nf = fkey(name)
       if not m then why = "absent"
       elseif not inPlayerGuild(m, gctx) then why = "not-in-guild"
       elseif not (l.priority ~= false and #(l.entries or {}) > 0) then why = "no-priority"
-      elseif passed[nkey(name)] then why = "passed" end
+      elseif (nf and passed[nf]) or (nf and not nf:find("%s") and passed[nkey(name)]) then why = "passed" end
       if why then
         skipped[#skipped + 1] = { name = name, rank = best[2], why = why }
       else
@@ -393,8 +455,7 @@ function ml.skipsOrderItem(item, decision, name, passed)
   local top = line and line.ranks[1]
   if not top then return nil end
   if decision == "rank-roll" then
-    local nk = nkey(name)
-    for _, x in ipairs(top.raiders) do if nk and nkey(x.name) == nk then return nil end end
+    for _, x in ipairs(top.raiders) do if sameName(x.name, name) then return nil end end
     return "rank"
   end
   return "msos"
@@ -454,8 +515,7 @@ rules = function(k, decision, name, reason)
   if not ml.hasPriority(name, select(1, loot.member(name))) then return nil, "no-priority" end
   if decision == "rank-roll" then
     local line = ml.line(r.item, {})
-    local nk = nkey(name)
-    for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if nk and nkey(x.name) == nk then return true end end end
+    for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if sameName(x.name, name) then return true end end end
     return nil, "not-listed"
   end
   return true
@@ -494,7 +554,7 @@ end
 function ml.record(k, f)
   local r = loot.row(k)
   if not r then return nil, "row" end
-  if r.decision and (f.decision ~= r.decision or nkey(f.name) ~= nkey(r.wname)) then
+  if r.decision and (f.decision ~= r.decision or fkey(f.name) ~= fkey(r.wname)) then
     local dest = (f.decision == "bank" or f.decision == "disenchant") and f.decision or (f.name or f.decision)
     return ml.override(k, dest, f.reason, f.decision == "os-roll" and "os" or nil)
   end
@@ -510,15 +570,13 @@ function ml.record(k, f)
   end
   if f.decision == "rank-roll" and not f.rank then
     local line = ml.line(r.item, {})
-    local fk = nkey(f.name)
     for _, rk in ipairs((line and line.ranks) or {}) do
-      for _, x in ipairs(rk.raiders) do if fk and nkey(x.name) == fk then f.rank, f.copy, f.tied = rk.rank, x.copy, #rk.raiders end end
+      for _, x in ipairs(rk.raiders) do if sameName(x.name, f.name) then f.rank, f.copy, f.tied = rk.rank, x.copy, #rk.raiders end end
     end
   end
   if (f.decision == "ms-roll" or f.decision == "os-roll") and not f.roll then
     local want = f.decision == "ms-roll" and "MS" or "OS"
-    local fk = nkey(f.name)
-    for _, x in ipairs(r.rolls or {}) do if fk and nkey(x.name) == fk and x.kind == want then f.roll = x.roll end end
+    for _, x in ipairs(r.rolls or {}) do if sameName(x.name, f.name) and x.kind == want then f.roll = x.roll end end
   end
   return apply(k, f)
 end
@@ -545,8 +603,7 @@ function ml.override(k, dest, reason, kind)
   if not ok then return nil, err end
   if f.decision == "ms-roll" or f.decision == "os-roll" then
     local want = f.decision == "ms-roll" and "MS" or "OS"
-    local fk = nkey(f.name)
-    for _, x in ipairs(r.rolls or {}) do if fk and nkey(x.name) == fk and x.kind == want then f.roll = x.roll end end
+    for _, x in ipairs(r.rolls or {}) do if sameName(x.name, f.name) and x.kind == want then f.roll = x.roll end end
   end
   apply(k, f)
   r.overFrom = from
@@ -624,8 +681,8 @@ local function sendPrompt(p)
     end
     flush()
   end
-  local myk = nkey(me())
-  if p.all or (myk and p.set[myk]) then receive(p) end
+  local myk = fkey(me())
+  if p.all or (myk and p.set[myk]) or (promptKey(p, me()) ~= nil) then receive(p) end
   -- Raiders without the addon: one raid-chat line for this round, naming them and what to type.
   local noAddon = {}
   for _, n in ipairs(p.names) do if not ml.hasAddon(n) then noAddon[#noAddon + 1] = n end end
@@ -655,10 +712,10 @@ local function open(k, kind, names, f)
   local it = itemOf(k)
   local p = { id = ns.randomHex(3), k = k, item = r.item, iname = r.name, kind = kind, names = names, set = {}, answers = {}, rolls = {},
     secs = ml.rollTime(), rank = f.rank, tied = f.tied, round = f.round or 1, all = f.all, open = true, link = slotLink(k) }
-  for _, n in ipairs(names) do local nk = nkey(n) if nk then p.set[nk] = n end end
+  for _, n in ipairs(names) do local fk = fkey(n) if fk then p.set[fk] = n end end
   if f.all then
     local my = me()
-    local myk = nkey(my)
+    local myk = fkey(my)
     if myk and not p.set[myk] then
       p.names[#p.names + 1] = my
       p.set[myk] = my
@@ -678,8 +735,7 @@ local function namesOf(raiders) local out = {} for _, x in ipairs(raiders) do ou
 local function copyOf(k, name)
   local r = loot.row(k)
   local line = ml.line(r.item, {})
-  local nk = nkey(name)
-  for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if nk and nkey(x.name) == nk then return x.copy end end end
+  for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if sameName(x.name, name) then return x.copy end end end
 end
 
 -- The best rank: one raider gets it (no roll), two or more get a Roll / Pass prompt. Returns true and "single" /
@@ -757,7 +813,7 @@ finish = function(pid)
   local p = prompts[pid]
   if not p or not p.open then return end
   p.open = false
-  for _, n in ipairs(p.names) do local nk = nkey(n) if nk and not p.answers[nk] then p.answers[nk] = "timeout" end end
+  for _, n in ipairs(p.names) do local fk = fkey(n) if fk and not p.answers[fk] then p.answers[fk] = "timeout" end end
   send(table.concat({ ml.MSG.ended, V, p.id }, ":"))
   ml.endPrompt(p.id)
   local it = itemOf(p.k)
@@ -811,7 +867,7 @@ end
 ml.finish = finish
 
 local function allAnswered(p)
-  for _, n in ipairs(p.names) do local nk = nkey(n) if nk and not p.answers[nk] then return false end end
+  for _, n in ipairs(p.names) do local fk = fkey(n) if fk and not p.answers[fk] then return false end end
   return true
 end
 local ROLL_RANK = { MS = 4, OS = 3, Roll = 2, Pass = 1 }
@@ -824,10 +880,8 @@ local function addRoll(p, name, x)
   local r = loot.row(p.k)
   if not r then return end
   r.rolls = r.rolls or {}
-  local xk = nkey(x and x.name) or name
   for i, y in ipairs(r.rolls) do
-    local yk = nkey(y and y.name)
-    if y.round == (x and x.round) and ((xk and yk and xk == yk) or (x and y and y.name == x.name)) then
+    if y.round == (x and x.round) and ((x and y and sameName(y.name, x.name)) or (x and y and y.name == x.name)) then
       if y.kind == "Pass" and x.kind ~= "Pass" then
         r.rolls[i] = x
       elseif x.kind == "Pass" and y.kind ~= "Pass" then
@@ -846,8 +900,7 @@ end
 function ml.onRoll(who, roll, lo, hi)
   -- this raider's own roll: dismiss their local prompt immediately when it matches a valid range for the round
   local mine = ml.myPrompt and ml.myPrompt()
-  local whoKey = nkey(who)
-  if mine and not mine.myRoll and whoKey and whoKey == nkey(me()) and lo == 1 and (hi == 100 or hi == 99) then
+  if mine and not mine.myRoll and sameName(who, me()) and lo == 1 and (hi == 100 or hi == 99) then
     local valid = (mine.kind == "R" and hi == 100)
       or (mine.kind == "B" and (hi == 100 or hi == 99))
       or (mine.kind == "M" and hi == 100)
@@ -861,7 +914,7 @@ function ml.onRoll(who, roll, lo, hi)
   end
   local p = ml.openPrompt()
   if not p then return false end
-  local n = whoKey
+  local n = promptKey(p, who)
   if not (n and p.set[n]) then return false end
   if p.answers[n] then return true end
   local kind
@@ -879,7 +932,7 @@ end
 function ml.onPass(who)
   local p = ml.openPrompt()
   if not p then return false end
-  local n = nkey(who)
+  local n = promptKey(p, who)
   if not (n and p.set[n]) or p.answers[n] then return false end
   p.answers[n] = "pass"
   addRoll(p, n, { name = p.set[n], kind = "Pass", at = now(), round = p.round })

@@ -300,11 +300,13 @@ local function findRow(k)
   for _, x in ipairs(rows(session())) do if x.k == k then return x end end
 end
 
-local function nkey(name)
-  if ns.nameKey then return ns.nameKey(name) end
+local function fkey(name)
+  if ns.fullNameKey then return ns.fullNameKey(name) end
   if type(name) ~= "string" then return nil end
-  local first = name:match("^%s*([^%-%s]+)")
-  return first and first:lower() or nil
+  local s = name:gsub("^%s+", ""):gsub("%s+$", "")
+  s = s:match("^([^%-]+)") or s
+  s = s:gsub("%s+$", "")
+  return s ~= "" and s:lower() or nil
 end
 
 function UI.editLoot(k, decision)
@@ -355,7 +357,7 @@ end
 local function candidates(r, decision)
   local out, seen = {}, {}
   local function add(name, class, guid)
-    local key = name and (nkey(name) or name)
+    local key = name and (fkey(name) or name)
     if name and not seen[key] then seen[key] = true out[#out + 1] = { name = name, class = class, guid = guid } end
   end
   if decision == "rank-roll" and r and r.item then
@@ -472,7 +474,7 @@ local function drawEdit(o, st)
       y = y + 20
       for i, x in ipairs(rolls) do
         if i > 4 then break end
-        local sel = e.wname ~= nil and (e.wname == x.name or (nkey(e.wname) ~= nil and nkey(e.wname) == nkey(x.name)))
+        local sel = e.wname ~= nil and (e.wname == x.name or (fkey(e.wname) ~= nil and fkey(e.wname) == fkey(x.name)))
         local ry = y + (i - 1) * 26
         if sel or i == 1 then o:box("edR" .. i .. "Sel", ix, ry, iw, 25, sel and "bg3" or nil, sel and "edge2" or "line", { sub = -5 }) end
         local _, cl = api("loot", "member", x.name)

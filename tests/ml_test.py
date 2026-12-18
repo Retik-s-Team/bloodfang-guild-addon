@@ -1358,12 +1358,276 @@ def r27_auto_trade_slotting_and_completion(label):
           label, "R27 bag-delta completion via BAG_UPDATE_DELAYED clears final item")
 
 
+def r28_space_names_and_self_loot_races(label):
+    """Space-in-name normalization, self-check non-false-positive, all decision paths, and loot-to-self race/ordering fixes."""
+    # 1. Space-named winner across direct award, wishlist rank roll, MS/OS roll, Council, Bank, Disenchant, and override
+    lua, ns, ks = rt(label)
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml"
+      E2E_RAID = {
+        { "Testml", "PRIEST", E2E_GUID, 2, true },
+        { "Testwinner Two", "WARRIOR", "Player-4395-00000021", 0, false },
+        { "Testwinner One", "MAGE", "Player-4395-00000022", 0, false },
+        { "Testml Two", "ROGUE", "Player-4395-00000023", 0, false },
+        { "Testbank Two", "SHAMAN", "Player-4395-00000024", 0, false },
+        { "Testench Two", "WARLOCK", "Player-4395-00000025", 0, false },
+      }
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testench Two"
+      -- Add wishlists for Testwinner Two and Testwinner One on CAPE (17107)
+      local w = ns.feed.get("wishlists")
+      w.lists[#w.lists + 1] = { guid = "Player-4395-00000021", name = "Testwinner Two", class = "WARRIOR", priority = true,
+        entries = { { 17107, 1, 1, 0 } } }
+      w.lists[#w.lists + 1] = { guid = "Player-4395-00000022", name = "Testwinner One", class = "MAGE", priority = true,
+        entries = { { 17107, 1, 1, 0 } } }
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = {
+        { item = 17107, name = "Dragon's Blood Cape", quality = 4, icon = 133767 },
+        { item = 17182, name = "Sulfuras, Hand of Ragnaros", quality = 5, icon = 133053 },
+        { item = 16799, name = "Arcanist Bindings", quality = 4, icon = 132609 },
+        { item = 18842, name = "Staff of Dominance", quality = 4, icon = 133044 },
+        { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 },
+        { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+
+    # selfCandidateIndex must NOT match "Testml Two" (another raid member sharing first word) over "Testml-Testrealm"!
+    cand_check = ev(lua, """function(ns)
+      local orig = GetMasterLootCandidate
+      GetMasterLootCandidate = function(slot, i)
+        if i == 1 then return "Testml Two-Testrealm" end
+        if i == 2 then return "Testwinner Two-Testrealm" end
+        if i == 3 then return "Testml-Testrealm" end
+        return nil
+      end
+      local idx = ns.loot.selfCandidateIndex(1)
+      GetMasterLootCandidate = orig
+      return idx
+    end""", ns)
+    check(cand_check == 3, label, "R28 selfCandidateIndex preserves full name with spaces and skips other member sharing first word", cand_check)
+
+    # Loot all 6 items to self and close corpse
+    ev(lua, "function(ns) ns.loot.lootAllToSelf() E2E_FIRE('LOOT_CLOSED') end", ns)
+    pending = L(ev(lua, "function(ns) return ns.loot.bagQueue('pending') end", ns))
+    check(len(pending) == 6, label, "R28 all 6 items held in bagQueue", len(pending))
+    by_id = {e["itemId"]: e["rowKey"] for e in pending}
+
+    # Path 1: Wishlist rank roll -> Testwinner Two beats Testwinner One (same first word!)
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, by_id[F.CAPE])
+    sys_roll(lua, "Testwinner Two", 93)
+    sys_roll(lua, "Testwinner One", 41)
+    e_cape = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, by_id[F.CAPE]))
+    check(e_cape["state"] == "decided" and e_cape["recipientName"] == "Testwinner Two",
+          label, "R28 rank roll winner with space queued in Ready to trade", e_cape)
+
+    # Path 2: Council -> Testwinner Two
+    ev(lua, "function(ns, k) ns.ml.council(k, 'Testwinner Two') end", ns, by_id[F.SULFURAS])
+    e_sulf = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, by_id[F.SULFURAS]))
+    check(e_sulf["state"] == "decided" and e_sulf["recipientName"] == "Testwinner Two",
+          label, "R28 council winner with space queued", e_sulf)
+
+    # Path 3: Bank -> Testbank Two
+    ev(lua, "function(ns, k) ns.ml.bank(k) end", ns, by_id[F.BINDINGS])
+    e_bank = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, by_id[F.BINDINGS]))
+    check(e_bank["state"] == "decided" and e_bank["recipientName"] == "Testbank Two" and e_bank["destinationKind"] == "bank",
+          label, "R28 bank with space-named banker queued", e_bank)
+
+    # Path 4: Disenchant -> Testench Two
+    ev(lua, "function(ns, k) ns.ml.disenchant(k) end", ns, by_id[F.STAFF])
+    e_de = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, by_id[F.STAFF]))
+    check(e_de["state"] == "decided" and e_de["recipientName"] == "Testench Two" and e_de["destinationKind"] == "disenchant",
+          label, "R28 disenchant with space-named enchanter queued", e_de)
+
+    # Path 5: MS/OS roll -> Testwinner One wins (distinct group from Testwinner Two!)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, by_id[19137])
+    sys_roll(lua, "Testwinner One", 88)
+    sys_roll(lua, "Testwinner Two", 21)
+    lua.globals().E2E_ADVANCE(61)
+    e_msos = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, by_id[19137]))
+    check(e_msos["state"] == "decided" and e_msos["recipientName"] == "Testwinner One",
+          label, "R28 MS/OS roll winner with space queued distinctly", e_msos)
+
+    # Path 6: Direct award to "Testml Two" (shares first word with ML "Testml", AND test with unknown GUID!)
+    ev(lua, "function(ns, k) ns.loot.edit(k, { wname = 'Testml Two' }) end", ns, by_id[19138])
+    e_share = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, by_id[19138]))
+    check(e_share is not None and e_share["state"] == "decided" and e_share["recipientName"] == "Testml Two",
+          label, "R28 recipient sharing ML first word never false-positives as self", e_share)
+
+    # Grouping must keep Testwinner Two (2 items) and Testwinner One (1 item) in SEPARATE groups
+    groups = L(ev(lua, "function(ns) return ns.loot.readyToTradeGroups() end", ns))
+    by_recip = {g["recipientName"]: len(g["items"]) for g in groups}
+    check(by_recip == {"Testwinner Two": 2, "Testbank Two": 1, "Testench Two": 1, "Testwinner One": 1, "Testml Two": 1},
+          label, "R28 readyToTradeGroups preserves full names with spaces", by_recip)
+
+    # groupUnitFor & TRADE_SHOW auto-slotting preserve spaces and strip -Realm only
+    u_two = ev(lua, "function(ns) return ns.loot.groupUnitFor('Testwinner Two') end", ns)
+    u_one = ev(lua, "function(ns) return ns.loot.groupUnitFor('Testwinner One') end", ns)
+    u_ml2 = ev(lua, "function(ns) return ns.loot.groupUnitFor('Testml Two') end", ns)
+    check((u_two, u_one, u_ml2) == ("raid2", "raid3", "raid4"),
+          label, "R28 groupUnitFor resolves distinct space-named raid tokens", (u_two, u_one, u_ml2))
+
+    ev(lua, """function()
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 17107, hyperlink = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r", stackCount = 1, isLocked = false },
+          [2] = { itemID = 17182, hyperlink = "|cffff8000|Hitem:17182::::::::60:::::|h[Sulfuras, Hand of Ragnaros]|h|r", stackCount = 1, isLocked = false },
+          [3] = { itemID = 19137, hyperlink = "|cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r", stackCount = 1, isLocked = false },
+        },
+      }
+      E2E_TRADE_SLOTS = {}
+      E2E_PICKUPS = {}
+      E2E_CLICKS = {}
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+        PickupContainerItem = function(b, s) E2E_PICKUPS[#E2E_PICKUPS + 1] = { bag = b, slot = s } E2E_CURSOR = E2E_BAGS[b] and E2E_BAGS[b][s] end,
+      }
+      GetTradePlayerItemLink = function(s) return E2E_TRADE_SLOTS[s] end
+      ClickTradeButton = function(s) E2E_CLICKS[#E2E_CLICKS + 1] = s if E2E_CURSOR then E2E_TRADE_SLOTS[s] = E2E_CURSOR.hyperlink E2E_CURSOR = nil end end
+      CursorHasItem = function() return E2E_CURSOR ~= nil end
+      ClearCursor = function() E2E_CURSOR = nil end
+      local origUN = UnitName
+      UnitName = function(u) if u == "npc" then return "Testwinner Two-OtherRealm" end return origUN(u) end
+      E2E_FIRE("TRADE_SHOW")
+    end""")
+    pickups = L(lua.globals().E2E_PICKUPS)
+    check([(p["bag"], p["slot"]) for p in pickups] == [(0, 1), (0, 2)],
+          label, "R28 TRADE_SHOW auto-slots ONLY Testwinner Two items, not Testwinner One", pickups)
+    lua.globals().E2E_FIRE("TRADE_REQUEST_CANCEL")
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+
+    # Overriding a self-won bag item to Testwinner Two moves it from selfWon/traded to decided!
+    ev(lua, """function(ns)
+      E2E_LOOT = { { item = 19139, name = "Flameguard Gauntlets", quality = 4, icon = 132960 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      local k = ns.loot.bagQueue("pending")[1].rowKey
+      ns.ml.record(k, { decision = "ms-roll", name = "Testml", roll = 99 })
+      ns.ml.override(k, "Testwinner Two", "reassigned to raid member")
+    end""", ns)
+    e_ov = L(ev(lua, "function(ns) local q = ns.loot.bagQueue('decided') for _, e in ipairs(q) do if e.itemId == 19139 then return e end end end", ns))
+    check(e_ov is not None and e_ov["state"] == "decided" and e_ov["recipientName"] == "Testwinner Two",
+          label, "R28 overriding self-won bag item moves it to Ready to trade", e_ov)
+
+    # 2. Root-cause reproductions: corpse popup race + event-order resilience + secret CHAT_MSG_LOOT + Blizzard GiveMasterLoot
+    lua2, ns2, _ = rt(label)
+    ev(lua2, """function(ns)
+      E2E_NAME = "Testml"
+      E2E_RAID = {
+        { "Testml", "PRIEST", E2E_GUID, 2, true },
+        { "Testwinner Two", "WARRIOR", "Player-4395-00000021", 0, false },
+      }
+      E2E_BAGS = { [0] = {} }
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+      }
+      -- Async GiveMasterLoot (does NOT fire LOOT_SLOT_CLEARED synchronously)
+      GiveMasterLoot = function(slot, i) E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i } end
+    end""", ns2)
+
+    # 2a. Corpse popup race: ML clicks Loot to me, then chooses Testwinner Two (council + give) BEFORE LOOT_SLOT_CLEARED,
+    # then server delivers the item to ML (CHAT_MSG_LOOT "You receive loot: ...") -> must land in Ready to trade!
+    ev(lua2, """function(ns)
+      E2E_LOOT = { { item = 17182, name = "Sulfuras, Hand of Ragnaros", quality = 5, icon = 133053 } }
+      E2E_FIRE("LOOT_OPENED")
+      local k = ns.loot.slotRow(1)
+      ns.loot.lootToSelf(1)
+      ns.ml.council(k, "Testwinner Two")
+      ns.ml.give(k) -- would previously wipe pendingSelfLoot[1]!
+      E2E_FIRE("LOOT_SLOT_CLEARED", 1)
+      E2E_FIRE("LOOT_CLOSED")
+      E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: " .. GetLootSlotLink(1) .. ".")
+    end""", ns2)
+    dec_2a = L(ev(lua2, "function(ns) return ns.loot.bagQueue('decided') end", ns2))
+    check(len(dec_2a) == 1 and dec_2a[0]["itemId"] == 17182 and dec_2a[0]["recipientName"] == "Testwinner Two",
+          label, "R28 corpse-popup lootToSelf + immediate winner choice stays in Ready to trade", dec_2a)
+
+    # 2b. Roll finishes BEFORE LOOT_SLOT_CLEARED arrives -> promoteSelfLoot immediately transitions to decided!
+    ev(lua2, """function(ns)
+      E2E_LOOT = { { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 } }
+      E2E_FIRE("LOOT_OPENED")
+      local k = ns.loot.slotRow(1)
+      ns.ml.msosStart(k)
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("CHAT_MSG_SYSTEM", "Testwinner Two rolls 95 (1-100)")
+      E2E_ADVANCE(61) -- roll finishes BEFORE LOOT_SLOT_CLEARED!
+      E2E_FIRE("LOOT_SLOT_CLEARED", 1)
+      E2E_FIRE("LOOT_CLOSED")
+    end""", ns2)
+    e_2b = L(ev(lua2, "function(ns) for _, e in ipairs(ns.loot.bagQueue('decided')) do if e.itemId == 19137 then return e end end end", ns2))
+    check(e_2b is not None and e_2b["state"] == "decided" and e_2b["recipientName"] == "Testwinner Two",
+          label, "R28 roll finishing before LOOT_SLOT_CLEARED lands in Ready to trade", e_2b)
+
+    # 2c. LOOT_CLOSED fires BEFORE LOOT_SLOT_CLEARED -> LOOT_SLOT_CLEARED still promotes via recentPendingSelf!
+    ev(lua2, """function(ns)
+      E2E_LOOT = { { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      E2E_FIRE("LOOT_SLOT_CLEARED", 1)
+    end""", ns2)
+    e_2c = L(ev(lua2, "function(ns) for _, e in ipairs(ns.loot.bagQueue('pending')) do if e.itemId == 19138 then return e end end end", ns2))
+    check(e_2c is not None and e_2c["state"] == "pending",
+          label, "R28 LOOT_SLOT_CLEARED after LOOT_CLOSED still promotes to bagQueue", e_2c)
+
+    # 2d. LOOT_CLOSED fires + secret CHAT_MSG_LOOT (no LOOT_SLOT_CLEARED) -> BAG_UPDATE_DELAYED promotes when item lands in bag!
+    ev(lua2, """function(ns)
+      E2E_LOOT = { { item = 19140, name = "Cauterizing Band", quality = 4, icon = 133345 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      -- Secret chat skipped; item lands in bag slot 1
+      E2E_BAGS[0][1] = { itemID = 19140, hyperlink = GetLootSlotLink(1), stackCount = 1, isLocked = false }
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+    end""", ns2)
+    e_2d = L(ev(lua2, "function(ns) for _, e in ipairs(ns.loot.bagQueue('pending')) do if e.itemId == 19140 then return e end end end", ns2))
+    check(e_2d is not None and e_2d["state"] == "pending",
+          label, "R28 BAG_UPDATE_DELAYED promotes pending self-loot even when CHAT_MSG_LOOT is secret", e_2d)
+
+    # 2e. LOOT_ITEM_PUSHED_SELF promotes pending self-loot after LOOT_CLOSED
+    ev(lua2, """function(ns)
+      LOOT_ITEM_PUSHED_SELF = "You receive item: %s."
+      E2E_LOOT = { { item = 19142, name = "Fire Runed Grimoire", quality = 4, icon = 133738 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      E2E_FIRE("CHAT_MSG_LOOT", "You receive item: " .. GetLootSlotLink(1) .. ".")
+    end""", ns2)
+    e_2e = L(ev(lua2, "function(ns) for _, e in ipairs(ns.loot.bagQueue('pending')) do if e.itemId == 19142 then return e end end end", ns2))
+    check(e_2e is not None and e_2e["state"] == "pending",
+          label, "R28 LOOT_ITEM_PUSHED_SELF promotes pending self-loot", e_2e)
+
+    # 2f. Blizzard MasterLooterFrame calling GiveMasterLoot(slot, mlIdx) directly on an undecided item (via hooksecurefunc)
+    lua3, ns3 = F._ml_rt(label, ml=True)
+    ev(lua3, """function(ns)
+      E2E_LOOT = { { item = 19143, name = "Flameguard Gauntlets", quality = 4, icon = 132960 } }
+      E2E_FIRE("LOOT_OPENED")
+      GiveMasterLoot(1, 1) -- Blizzard's MasterLooterFrame assigns undecided slot 1 to ML (candidate 1)
+      E2E_FIRE("LOOT_SLOT_CLEARED", 1)
+      E2E_FIRE("LOOT_CLOSED")
+      E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: " .. GetLootSlotLink(1) .. ".")
+    end""", ns3)
+    e_2f = L(ev(lua3, "function(ns) return ns.loot.bagQueue('pending') end", ns3))
+    r_2f = row(lua3, ns3, F.row_k(lua3, ns3, 19143))
+    check(len(e_2f) == 1 and e_2f[0]["itemId"] == 19143 and r_2f.get("winner") is None and r_2f.get("inBags") is True,
+          label, "R28 Blizzard GiveMasterLoot to self tracks undecided item in bagQueue without ML award", e_2f, r_2f)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
          r21_forever_surnames, r22_bind_types, r23_dismiss_prompt_on_answer,
          r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
-         r27_auto_trade_slotting_and_completion]
+         r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races]
 
 
 def main():

@@ -4999,11 +4999,172 @@ def t_ml_bag_loot_popup_and_dialog(label):
     check(not errors(ns), label, "bag-ui zero errors", errors(ns))
 
 
+def t_ml_bag_loot_auto_open_and_space_winner(label):
+    """Auto-open /cmd loot on LOOT_CLOSED with unresolved items (and not when 0), auto-switch Decide -> Ready to trade
+    when Decide hits 0, space-named winner across direct award / roll / Bank / Disenchant, and corpse-popup race."""
+    lua, ns = F.build(label, "ml-e")
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml"
+      E2E_RAID = {
+        { "Testml", "PRIEST", E2E_GUID, 2, true },
+        { "Testwinner Two", "WARRIOR", "Player-4395-00000021", 0, false },
+        { "Testml Two", "ROGUE", "Player-4395-00000023", 0, false },
+        { "Testbank Two", "SHAMAN", "Player-4395-00000024", 0, false },
+        { "Testench Two", "WARLOCK", "Player-4395-00000025", 0, false },
+      }
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testench Two"
+      E2E_IN_RANGE = { raid2 = true, raid3 = true, raid4 = true, raid5 = true }
+      CheckInteractDistance = function(unit, idx) return idx == 2 and E2E_IN_RANGE[unit] == true end
+      InitiateTrade = function(unit) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = unit end
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+    end""", ns)
+
+    # 1. LOOT_CLOSED with NO unresolved held items must NOT pop open bagPopup
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    check(ns.ui.bagPopup is None or not shown(ns.ui.bagPopup),
+          label, "auto-open: LOOT_CLOSED with 0 held items does not open bagPopup")
+
+    # 2. Loot to me -> LOOT_CLOSED -> bagPopup automatically opens on Decide with the held item (0 text_problems)
+    ev(lua, """function()
+      E2E_LOOT = { { item = 17182, name = "Sulfuras, Hand of Ragnaros", quality = 5, icon = 133053 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootSelf"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    bp = ns.ui.bagPopup
+    check(bp is not None and shown(bp), label, "auto-open: LOOT_CLOSED with 1 unresolved item opens bagPopup")
+    check(shown(bagw(ns, "tabDecideBar")) and text(bagw(ns, "tabDecide")) == "Decide · 1",
+          label, "auto-open: opens on Decide tab with count 1", text(bagw(ns, "tabDecide")))
+    check(not text_problems(lua, ns), label, "auto-open Decide tab text_problems", text_problems(lua, ns))
+
+    # 3. Council / direct award to space-named winner ("Testwinner Two") -> Decide hits 0 -> auto-switches to Ready to trade!
+    ev(lua, """function(ns)
+      local k = ns.loot.bagQueue("pending")[1].rowKey
+      ns.ui.councilPick = ns.ui.councilPick or {}
+      ns.ui.councilPick[k] = "Testwinner Two"
+      ns.ui.drawBagQueue()
+    end""", ns)
+    click(bagw(ns, "councilRec"))
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")),
+          label, "space-winner council: auto-switches to Ready to trade when Decide hits 0")
+    check(text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "space-winner council: tab counts 0 / 1", text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and shown(bagw(ns, "tr1Btn")) and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "space-winner council: Trade button visible and enabled for Testwinner Two", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "space-winner council Ready to trade text_problems", text_problems(lua, ns))
+
+    # Clear first item, then test MS/OS roll winner with space in name -> auto-switches to Ready to trade!
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT = { { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootAll"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    check(shown(bp) and shown(bagw(ns, "tabDecideBar")), label, "roll-winner: auto-opens on Decide after Loot all to me")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testwinner Two rolls 94 (1-100)")
+    lua.globals().E2E_ADVANCE(61)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "roll-winner: auto-switches to Ready to trade · 1 when roll finishes", text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "roll-winner: Trade button shown for Testwinner Two", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "roll-winner Ready to trade text_problems", text_problems(lua, ns))
+
+    # Clear, then test Bank (space-named banker) -> auto-switches to Ready to trade!
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT = { { item = 16799, name = "Arcanist Bindings", quality = 4, icon = 132609 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootSelf"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    click(bagw(ns, "bank"))
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tr1Name")) == "Testbank Two"
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "bank space-named: auto-switches to Ready to trade with Trade button", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "bank space-named Ready to trade text_problems", text_problems(lua, ns))
+
+    # Clear, then test Disenchant (space-named enchanter) -> auto-switches to Ready to trade!
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT = { { item = 18842, name = "Staff of Dominance", quality = 4, icon = 133044 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootSelf"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    click(bagw(ns, "de"))
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tr1Name")) == "Testench Two"
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "disenchant space-named: auto-switches to Ready to trade with Trade button", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "disenchant space-named Ready to trade text_problems", text_problems(lua, ns))
+
+    # 4. If bagPopup is closed when a held item is decided (e.g. via Edit panel or finished roll), it opens on Ready to trade!
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+    ev(lua, """function(ns)
+      E2E_LOOT = { { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      ns.ui.hideBagQueue()
+      -- Decide via direct edit to "Testml Two" (shares first word with ML "Testml") while bagPopup is hidden
+      local k = ns.loot.bagQueue("pending")[1].rowKey
+      ns.loot.edit(k, { wname = "Testml Two" })
+    end""", ns)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "closed-dialog decision: Ready to trade opens immediately without typing /cmd loot", text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testml Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "closed-dialog decision: recipient sharing ML first word shows Trade button", text(bagw(ns, "tr1Name")))
+    # Closing and reopening via /cmd loot opens directly on Ready to trade when Decide == 0 and Ready to trade > 0
+    ns.ui.hideBagQueue()
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")),
+          label, "reopen via slash loot opens on Ready to trade when Decide == 0 and Ready to trade > 0")
+    # Clear before next subtest
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+
+    # 5. Root-cause UI regression: ML clicks Loot to me on corpse popup (async GiveMasterLoot), immediately picks
+    # "Testwinner Two" while corpse popup is still open, then LOOT_CLOSED + CHAT_MSG_LOOT arrives -> Ready to trade · 1 opens!
+    ev(lua, """function(ns)
+      GiveMasterLoot = function(slot, i) E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i } end
+      E2E_LOOT = { { item = 17182, name = "Sulfuras, Hand of Ragnaros", quality = 5, icon = 133053 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, """function(ns)
+      local k = ns.loot.slotRow(1)
+      ns.ui.councilPick = ns.ui.councilPick or {}
+      ns.ui.councilPick[k] = "Testwinner Two"
+      ns.ui.drawPopup()
+    end""", ns)
+    click(popw(ns, "councilRec"))
+    ev(lua, """function()
+      E2E_FIRE("LOOT_CLOSED")
+      E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: " .. GetLootSlotLink(1) .. ".")
+    end""")
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "root-cause UI: corpse popup lootToSelf + immediate winner choice opens Ready to trade · 1", text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "root-cause UI: Trade button visible for Testwinner Two", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "root-cause UI text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "auto-open and space-winner zero errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

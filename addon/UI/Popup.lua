@@ -16,6 +16,10 @@ local pop, bagPop, rp, toast
 local sel              -- row k shown in the popup (nil: the first item that needs a decision)
 local ovr              -- the "Start the MS / OS roll anyway?" dialog: { k, reason }
 local bagSel, bagTab, bagOvr -- in-bag dialog state: selected entry id, active tab ("decide"|"trade"), override modal
+local manualEmptyDecide = false
+local lootPopWasOpen = false
+local pendingAutoOpenAfterClose = nil
+local lastBagDecidedSeq = 0
 local ticker
 
 local function scale(f) f:SetScale(UI.baseScale() * UI.userScale()) end
@@ -27,6 +31,21 @@ local function nkey(n)
   if type(n) ~= "string" then return nil end
   local first = n:match("^%s*([^%-%s]+)")
   return first and first:lower() or nil
+end
+local function fkey(n)
+  if ns.fullNameKey then return ns.fullNameKey(n) end
+  if type(n) ~= "string" then return nil end
+  local s = n:gsub("^%s+", ""):gsub("%s+$", "")
+  s = s:match("^([^%-]+)") or s
+  s = s:gsub("%s+$", "")
+  return s ~= "" and s:lower() or nil
+end
+local function pKey(p, n)
+  local fk = fkey(n)
+  if fk and ((p.answers and p.answers[fk] ~= nil) or (p.rolls and p.rolls[fk] ~= nil) or (p.set and p.set[fk] ~= nil)) then
+    return fk
+  end
+  return nkey(n) or fk or ""
 end
 UI.mmss = mmss
 
@@ -201,7 +220,7 @@ local function drawRound(c, st, p, y, iw, pw)
   pw = pw or W
   local x = 12
   local passed, total = 0, #p.names
-  for _, n in ipairs(p.names) do local a = p.answers[nkey(n) or ""] if a == "pass" or a == "timeout" then passed = passed + 1 end end
+  for _, n in ipairs(p.names) do local a = p.answers[pKey(p, n)] if a == "pass" or a == "timeout" then passed = passed + 1 end end
   local head
   if p.kind == "R" then head = ("Listed raiders here now · rank %d"):format(p.rank or 0) .. ((p.round or 1) > 1 and " · roll again" or "")
   elseif p.kind == "B" then head = "MS / OS roll · every raider"
@@ -214,9 +233,9 @@ local function drawRound(c, st, p, y, iw, pw)
   if p.kind == "R" or p.kind == "M" or p.kind == "O" then
     for _, n in ipairs(p.names) do rows[#rows + 1] = n end
   else
-    for _, n in ipairs(p.names) do local a = p.answers[nkey(n) or ""] if a == "roll" or a == "pass" then rows[#rows + 1] = n end end
+    for _, n in ipairs(p.names) do local a = p.answers[pKey(p, n)] if a == "roll" or a == "pass" then rows[#rows + 1] = n end end
     table.sort(rows, function(a, b)
-      local ra, rb = p.rolls[nkey(a) or ""], p.rolls[nkey(b) or ""]
+      local ra, rb = p.rolls[pKey(p, a)], p.rolls[pKey(p, b)]
       local ka, kb = ra and (ra.kind == "MS" and 2 or 1) or 0, rb and (rb.kind == "MS" and 2 or 1) or 0
       if ka ~= kb then return ka > kb end
       return (ra and ra.roll or 0) > (rb and rb.roll or 0)
@@ -226,9 +245,9 @@ local function drawRound(c, st, p, y, iw, pw)
     if i > 6 then break end
     local ry = y + (i - 1) * 32
     names(c, "pr" .. i, x, ry, { n }, 31)
-    local nk = nkey(n) or ""
-    local a = p.answers[nk]
-    local rl = p.rolls[nk]
+    local pk = pKey(p, n)
+    local a = p.answers[pk]
+    local rl = p.rolls[pk]
     if rl then
       c:chip("pr" .. i .. "S", pw - 20, ry, "gold", (rl.kind == "Roll" and "Rolled " or (rl.kind .. " ")) .. rl.roll, { right = true, mid = 31 })
     elseif PASS[a] then
@@ -312,7 +331,7 @@ local function drawMsOs(c, st, y, iw, ctx)
   if running then label = "Running · every raider gets MS / OS / Pass"
   elseif st.prompt and st.prompt.kind == "R" then
     local waiting = {}
-    for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[nkey(n) or ""] then waiting[#waiting + 1] = n end end
+    for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[pKey(st.prompt, n)] then waiting[#waiting + 1] = n end end
     label = "Locked until " .. (#waiting > 0 and joinNames(waiting) or "the round ends") .. (#waiting == 1 and " passes" or (#waiting > 1 and " pass" or ""))
   elseif st.msosLocked then label = "Locked: MS / OS opens only after every raider listed here has passed"
   elseif st.allPassed then label = "Everyone listed passed · every raider gets MS / OS / Pass"
@@ -431,7 +450,7 @@ local function drawOverrideModal(frame, stateRef, clearState, redraw, pw, st, y0
   y = y + 52
   local waiting = {}
   if st.prompt and st.prompt.kind == "R" then
-    for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[nkey(n) or ""] then waiting[#waiting + 1] = n end end
+    for _, n in ipairs(st.prompt.names) do if not st.prompt.answers[pKey(st.prompt, n)] then waiting[#waiting + 1] = n end end
   else
     for _, n in ipairs(st.left or {}) do waiting[#waiting + 1] = n end
   end
@@ -612,6 +631,7 @@ function UI.showPopup()
   build()
   dock()
   pop:Show()
+  lootPopWasOpen = true
   UI.drawPopup()
 end
 
@@ -891,6 +911,11 @@ function UI.drawBagQueue()
   local iw = BW - 24
   local pending = api("loot", "bagQueue", "pending") or {}
   local decided = api("loot", "bagQueue", "decided") or {}
+  if #pending > 0 then
+    manualEmptyDecide = false
+  elseif #decided > 0 and bagTab == "decide" and not manualEmptyDecide then
+    bagTab = "trade"
+  end
   bagTab = bagTab or (#pending > 0 and "decide" or (#decided > 0 and "trade" or "decide"))
 
   c:icon("logo", 12, 11, 18, K.brandIcon(), { noBorder = true })
@@ -913,6 +938,7 @@ function UI.drawBagQueue()
     local tid = t.id
     c:hit(key .. "Hit", tx, 41, tw, 34, function()
       bagTab = tid
+      manualEmptyDecide = (tid == "decide" and #pending == 0 and #decided > 0)
       bagOvr = nil
       UI.drawBagQueue()
     end)
@@ -954,8 +980,10 @@ function UI.showBagQueue(tab)
   local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
   if tab == "decide" or tab == "trade" then
     bagTab = tab
+    manualEmptyDecide = (tab == "decide" and (counts.pending or 0) == 0 and (counts.decided or 0) > 0)
   else
     bagTab = (counts.pending or 0) > 0 and "decide" or ((counts.decided or 0) > 0 and "trade" or "decide")
+    manualEmptyDecide = false
   end
   bagOvr = nil
   bagPop:Show()
@@ -1154,12 +1182,38 @@ local hooked = false
 local function hook()
   if hooked or not ns.loot then return end
   hooked = true
+  lastBagDecidedSeq = api("loot", "bagDecidedSeq") or 0
   if type(ns.loot.onToast) == "table" then table.insert(ns.loot.onToast, function(text, r) UI.showToast(text, r) end) end
   if type(ns.loot.onChange) == "table" then
     table.insert(ns.loot.onChange, function()
       if pop and pop:IsShown() then
         local ok, err = pcall(UI.drawPopup)
         if not ok and ns.ui and ns.ui.errors then ns.ui.errors[#ns.ui.errors + 1] = "drawPopup: " .. tostring(err) end
+      end
+      local seq = api("loot", "bagDecidedSeq") or 0
+      local newlyDecided = seq > lastBagDecidedSeq
+      if newlyDecided then
+        lastBagDecidedSeq = seq
+        manualEmptyDecide = false
+      end
+      local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
+      local corpseOpen = (pop ~= nil and pop:IsShown()) and true or false
+      if pendingAutoOpenAfterClose and not corpseOpen then
+        if clock() - pendingAutoOpenAfterClose <= 15 then
+          if (counts.pending or 0) > 0 then
+            pendingAutoOpenAfterClose = nil
+            pcall(UI.showBagQueue, "decide")
+          elseif (counts.decided or 0) > 0 then
+            pendingAutoOpenAfterClose = nil
+            pcall(UI.showBagQueue, "trade")
+          end
+        else
+          pendingAutoOpenAfterClose = nil
+        end
+      elseif newlyDecided and not corpseOpen and (counts.pending or 0) == 0 and (counts.decided or 0) > 0 then
+        if not (bagPop and bagPop:IsShown()) then
+          pcall(UI.showBagQueue, "trade")
+        end
       end
       if bagPop and bagPop:IsShown() then
         local ok, err = pcall(UI.drawBagQueue)
@@ -1185,6 +1239,28 @@ if ns.commands then
 end
 if ns.on then
   ns.on("PLAYER_LOGIN", hook)
-  ns.on("LOOT_OPENED", function() hook() sel, ovr = nil, nil UI.showPopup() end)
-  ns.on("LOOT_CLOSED", function() if pop then pop:Hide() end K.closeMenu() end)
+  ns.on("LOOT_OPENED", function()
+    hook()
+    sel, ovr = nil, nil
+    pendingAutoOpenAfterClose = nil
+    lootPopWasOpen = false
+    UI.showPopup()
+  end)
+  ns.on("LOOT_CLOSED", function()
+    if pop then pop:Hide() end
+    K.closeMenu()
+    local wasLootVisit = lootPopWasOpen or (api("loot", "hadSelfLootInVisit") == true)
+    lootPopWasOpen = false
+    api("loot", "clearSelfLootVisit")
+    if wasLootVisit then
+      local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
+      if (counts.pending or 0) > 0 then
+        UI.showBagQueue("decide")
+      elseif (counts.decided or 0) > 0 then
+        UI.showBagQueue("trade")
+      elseif api("loot", "hasRecentPendingSelf") == true then
+        pendingAutoOpenAfterClose = clock()
+      end
+    end
+  end)
 end
