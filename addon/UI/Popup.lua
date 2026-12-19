@@ -18,6 +18,11 @@ local ovr              -- the "Start the MS / OS roll anyway?" dialog: { k, reas
 local bagSel, bagTab, bagOvr -- in-bag dialog state: selected entry id, active tab ("decide"|"trade"), override modal
 local msosErr          -- { k = rowKey, text = "..." } inline reason when Start MS / OS roll cannot proceed
 local manualEmptyDecide = false
+local bagPopHadItems = false
+local bagDockedToTrade = false
+local bagSavedPoint = nil
+local tradeFrameHooked = false
+local rpMoved = false
 local lootPopWasOpen = false
 local pendingAutoOpenAfterClose = nil
 local lastBagDecidedSeq = 0
@@ -61,6 +66,7 @@ local function build()
   if pop then return pop end
   pop = CreateFrame("Frame", ADDON .. "LootPopup", UIParent)
   pop:SetFrameStrata("DIALOG")
+  pop:SetFrameLevel(10)
   pop:EnableMouse(true)
   pop:SetSize(W, 100)
   pop:Hide()
@@ -699,20 +705,68 @@ local function ensureTicker()
   end
 end
 
+local function saveBagPoint()
+  if not (bagPop and bagPop.GetPoint) then return end
+  local ok, p, rel, rp2, x, y = pcall(bagPop.GetPoint, bagPop, 1)
+  if ok and p then bagSavedPoint = { p, rel, rp2, x, y } end
+end
+
+local function isTradeFrameShown()
+  local tf = _G.TradeFrame
+  if not (tf and tf.IsShown) then return false end
+  local ok, shown = pcall(tf.IsShown, tf)
+  return ok and shown == true
+end
+
+local function dockBagToTrade()
+  if not (bagPop and bagPop:IsShown()) then return end
+  if not isTradeFrameShown() then return end
+  if not bagDockedToTrade then saveBagPoint() end
+  bagDockedToTrade = true
+  bagPop:ClearAllPoints()
+  bagPop:SetPoint("TOPLEFT", _G.TradeFrame, "TOPRIGHT", 16, 0)
+end
+
+local function undockBagFromTrade()
+  if not bagDockedToTrade then return end
+  bagDockedToTrade = false
+  if not bagPop then bagSavedPoint = nil return end
+  bagPop:ClearAllPoints()
+  if bagSavedPoint and bagSavedPoint[1] then
+    bagPop:SetPoint(bagSavedPoint[1], bagSavedPoint[2] or UIParent, bagSavedPoint[3] or bagSavedPoint[1], bagSavedPoint[4] or 0, bagSavedPoint[5] or 0)
+  else
+    bagPop:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+  end
+  bagSavedPoint = nil
+end
+
+local function hookTradeFrame()
+  local tf = _G.TradeFrame
+  if tradeFrameHooked or not (tf and tf.HookScript) then return end
+  tradeFrameHooked = true
+  pcall(tf.HookScript, tf, "OnShow", function() dockBagToTrade() end)
+  pcall(tf.HookScript, tf, "OnHide", function() undockBagFromTrade() end)
+end
+
 local function buildBagPopup()
   if bagPop then return bagPop end
   bagPop = CreateFrame("Frame", ADDON .. "BagLootFrame", UIParent)
   bagPop:SetFrameStrata("DIALOG")
+  bagPop:SetFrameLevel(60)
   bagPop:EnableMouse(true)
   bagPop:SetMovable(true)
   if bagPop.SetClampedToScreen then bagPop:SetClampedToScreen(true) end
   bagPop:RegisterForDrag("LeftButton")
-  bagPop:SetScript("OnDragStart", bagPop.StartMoving)
+  bagPop:SetScript("OnDragStart", function(self)
+    bagDockedToTrade = false
+    bagSavedPoint = nil
+    self:StartMoving()
+  end)
   bagPop:SetScript("OnDragStop", bagPop.StopMovingOrSizing)
   bagPop:SetSize(BW, 120)
   bagPop:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
   bagPop:Hide()
-  bagPop:SetScript("OnHide", function() K.closeMenu() ensureTicker() end)
+  bagPop:SetScript("OnHide", function() K.closeMenu() undockBagFromTrade() ensureTicker() end)
   bagPop.c = K.canvas(bagPop)
   bagPop.dlg = CreateFrame("Frame", nil, bagPop)
   bagPop.dlg:SetAllPoints(bagPop)
@@ -796,10 +850,8 @@ local function drawBagDecide(c, pending, decided, y, iw)
         y = drawBankDE(c, st, y, iw, ctx)
       end
     else
-      local _, h = c:banner("noRow", 12, y, iw, "info", "Held in your bags.", "Open the loot tracker to assign a destination or mark it traded.")
+      local _, h = c:banner("noRow", 12, y, iw, "info", "Held in your bags.", "Open the loot tracker to assign a destination.")
       y = y + h + 12
-      local entryId = cur.id
-      c:button("bagMarkDone", 12, y, "Mark traded", { variant = "ghost", sm = true, onClick = function() api("loot", "markBagTraded", entryId, "manual") UI.drawBagQueue() end })
       c:button("tracker", BW - 12, y, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = function() UI.show("loot") end })
       y = y + 32
     end
@@ -923,25 +975,12 @@ local function drawBagTrade(c, y, iw)
       c:hline(ikey .. "Line", cardX + 1, ry, cardW - 2)
       ry = ry + 1
       c:icon(ikey .. "Ic", ix, ry + 6, 18, e.icon or e.texture or K.TEX.question)
-      local eid = e.id
-      local doneBtn, dw = c:button(ikey .. "Done", ix + cardIw, ry, "Mark traded", {
-        variant = "ghost",
-        sm = true,
-        right = true,
-        mid = 30,
-        onClick = function()
-          api("loot", "markBagTraded", eid, "manual")
-          UI.drawBagQueue()
-        end,
-      })
-      K.tip(doneBtn, function(tt) tt:SetText("Mark traded", 1, 1, 1) K.tipLine(tt, "Remove this item from the Ready to trade queue if already traded or removed.", "ink2", true) end)
-      local decX = ix + cardIw - dw - 8
       local decW = 0
       if e.decisionLabel and e.decisionLabel ~= "" then
-        local dfs = c:text(ikey .. "Dec", e.decisionLabel, decX, ry, { size = 11.5, color = "ink3", right = true, mid = 30 })
+        local dfs = c:text(ikey .. "Dec", e.decisionLabel, ix + cardIw, ry, { size = 11.5, color = "ink3", right = true, mid = 30 })
         decW = math.ceil(dfs:GetStringWidth()) + 10
       end
-      local nameW = math.max(60, decX - decW - (ix + 24))
+      local nameW = math.max(60, cardIw - decW - 24)
       c:text(ikey .. "N", "[" .. (e.itemName or "?") .. "]", ix + 24, ry, { size = 12.5, color = K.qualityHex(e.quality), mid = 30, w = nameW })
       ry = ry + 30
     end
@@ -954,12 +993,20 @@ end
 
 function UI.drawBagQueue()
   if not bagPop or not bagPop:IsShown() then return end
+  local pending = api("loot", "bagQueue", "pending") or {}
+  local decided = api("loot", "bagQueue", "decided") or {}
+  if #pending + #decided > 0 then
+    bagPopHadItems = true
+  elseif bagPopHadItems then
+    bagPopHadItems = false
+    bagOvr = nil
+    bagPop:Hide()
+    return
+  end
   scale(bagPop)
   local c = bagPop.c
   c:begin()
   local iw = BW - 24
-  local pending = api("loot", "bagQueue", "pending") or {}
-  local decided = api("loot", "bagQueue", "decided") or {}
   if #pending > 0 then
     manualEmptyDecide = false
   elseif #decided > 0 and bagTab == "decide" and not manualEmptyDecide then
@@ -1027,6 +1074,7 @@ end
 function UI.showBagQueue(tab)
   buildBagPopup()
   local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
+  bagPopHadItems = ((counts.pending or 0) + (counts.decided or 0)) > 0
   if tab == "decide" or tab == "trade" then
     bagTab = tab
     manualEmptyDecide = (tab == "decide" and (counts.pending or 0) == 0 and (counts.decided or 0) > 0)
@@ -1035,7 +1083,10 @@ function UI.showBagQueue(tab)
     manualEmptyDecide = false
   end
   bagOvr = nil
+  msosErr = nil
   bagPop:Show()
+  hookTradeFrame()
+  dockBagToTrade()
   UI.drawBagQueue()
   ensureTicker()
   return bagPop
@@ -1047,8 +1098,14 @@ function UI.bagSelect(id) bagSel = id bagTab = "decide" bagOvr = nil UI.drawBagQ
 local function buildPrompt()
   if rp then return rp end
   rp = CreateFrame("Frame", ADDON .. "RollPrompt", UIParent)
-  rp:SetFrameStrata("DIALOG")
+  rp:SetFrameStrata("FULLSCREEN_DIALOG")
+  rp:SetFrameLevel(20)
   rp:EnableMouse(true)
+  rp:SetMovable(true)
+  if rp.SetClampedToScreen then rp:SetClampedToScreen(true) end
+  rp:RegisterForDrag("LeftButton")
+  rp:SetScript("OnDragStart", function(self) rpMoved = true self:StartMoving() end)
+  rp:SetScript("OnDragStop", rp.StopMovingOrSizing)
   rp:SetSize(RW, 100)
   rp:Hide()
   rp.c = K.canvas(rp)
@@ -1160,8 +1217,10 @@ function UI.drawPrompt()
     c:box("outer", -1, -1, rp:GetWidth() + 2, h + 2, nil, "black", { layer = "OVERLAY", sub = 1 })
     c:finish()
     rp:SetHeight(h)
-    rp:ClearAllPoints()
-    rp:SetPoint("TOP", UIParent, "TOP", 0, -top)
+    if not rpMoved then
+      rp:ClearAllPoints()
+      rp:SetPoint("TOP", UIParent, "TOP", 0, -top)
+    end
     rp:Show()
   elseif rp then
     rp:Hide()
@@ -1173,7 +1232,8 @@ end
 local function buildToast()
   if toast then return toast end
   toast = CreateFrame("Frame", ADDON .. "LootToast", UIParent)
-  toast:SetFrameStrata("DIALOG")
+  toast:SetFrameStrata("FULLSCREEN_DIALOG")
+  toast:SetFrameLevel(60)
   toast:SetSize(360, 36)
   toast:Hide()
   toast.c = K.canvas(toast)
@@ -1287,10 +1347,22 @@ if ns.commands then
   end
 end
 if ns.on then
-  ns.on("PLAYER_LOGIN", hook)
+  ns.on("PLAYER_LOGIN", function() hook() hookTradeFrame() end)
+  ns.on("TRADE_SHOW", function()
+    hookTradeFrame()
+    if bagPop and bagPop:IsShown() then
+      dockBagToTrade()
+      if not bagDockedToTrade and C_Timer and C_Timer.After then
+        C_Timer.After(0, function() dockBagToTrade() end)
+      end
+    end
+  end)
+  ns.on("TRADE_CLOSED", function()
+    undockBagFromTrade()
+  end)
   ns.on("LOOT_OPENED", function()
     hook()
-    sel, ovr = nil, nil
+    sel, ovr, msosErr = nil, nil, nil
     pendingAutoOpenAfterClose = nil
     lootPopWasOpen = false
     UI.showPopup()
@@ -1302,10 +1374,10 @@ if ns.on then
   ns.on("LOOT_CLOSED", function()
     if pop then pop:Hide() end
     K.closeMenu()
-    local wasLootVisit = lootPopWasOpen or (api("loot", "hadSelfLootInVisit") == true)
+    local wasSelfLoot = (api("loot", "hadSelfLootInVisit") == true)
     lootPopWasOpen = false
     api("loot", "clearSelfLootVisit")
-    if wasLootVisit then
+    if wasSelfLoot then
       local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
       if (counts.pending or 0) > 0 then
         UI.showBagQueue("decide")

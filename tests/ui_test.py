@@ -980,12 +980,29 @@ def t_review_send(label):
     r = ev(lua, "function(ns) local s = ns.loot.current() for _, r in ipairs(s.rows) do if r.name == 'Crown of Destruction' then return r.wname, r.method, ns.loot.status(r, s) end end end", ns)
     check(tuple(r) == ("Teststorm", "MS", "pending"), label, "row edited", tuple(r))
     ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    check(foot(ns, "back") is None, label, "Review & send has no Back button")
     mr = foot(ns, "markReady")
     check(mr.IsEnabled(mr), label, "Mark ready enabled once every row has a winner")
     click(mr)
     e = ns.db().outbox["loot:s1"]
     check(e is not None and e.state == "Pending" and e.s.startswith("!BF:loot:v2:"), label, "loot list in the outbox", e and e.state)
     check(shown(body(ns, "marked")), label, "ready banner")
+    check(foot(ns, "markReady") is None or not shown(foot(ns, "markReady")), label, "Mark ready replaced once ready")
+    sync_btn = foot(ns, "sync")
+    check(sync_btn is not None and shown(sync_btn) and text(sync_btn.label) == "Sync now (reloads UI)" and sync_btn.IsEnabled(sync_btn),
+          label, "Sync now (reloads UI) button shown after marking ready", sync_btn and text(sync_btn.label))
+    # Swapping tabs and returning preserves Ready to send banner and Sync now button (no duplicate Mark ready)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    check(shown(body(ns, "marked")), label, "ready banner persists across tab switches")
+    check((foot(ns, "markReady") is None or not shown(foot(ns, "markReady"))) and shown(foot(ns, "sync")),
+          label, "Sync now persists across tab switches when nothing new needs marking ready")
+    # Adding a new item or editing an existing row unlocks Mark ready to send again
+    ev(lua, "function(ns) local s = ns.loot.current() ns.loot.edit(s.rows[1].k, { note = 'updated' }) end", ns)
+    ns.ui.redraw()
+    check(body(ns, "marked") is None or not shown(body(ns, "marked")), label, "ready banner clears after an edit")
+    mr2 = foot(ns, "markReady")
+    check(mr2 is not None and shown(mr2) and mr2.IsEnabled(mr2), label, "Mark ready returns when an item is edited")
 
 
 def t_popup_toast(label):
@@ -4975,12 +4992,19 @@ def t_ml_bag_loot_popup_and_dialog(label):
     lua.globals().E2E_FIRE("TRADE_CLOSED")
     ns.ui.redraw()
     check(text(bagw(ns, "tabTrade")) == "Ready to trade · 1", label, "bag-ui completed trade drops count to 1", text(bagw(ns, "tabTrade")))
+    check(bagw(ns, "tr1I1Done") is None, label, "bag-ui Mark traded button removed in favor of dynamic detection")
     check(text(body(ns, "bagBannerText")) == "1 item in your bags · 0 to decide · 1 ready to trade · or type /ga loot",
           label, "bag-ui singular banner text", text(body(ns, "bagBannerText")))
-    # Manual Mark traded fallback clears the remaining item and hides the Loot tab banner
-    click(bagw(ns, "tr1I1Done"))
+    # Dynamic bag-removal detection clears the remaining item, auto-closes the empty bag dialog and hides the Loot tab banner
+    ev(lua, """function()
+      E2E_BAGS[0][3] = { itemID = 16799, hyperlink = "|cffa335ee|Hitem:16799::::::::60:::::|h[Arcanist Bindings]|h|r", stackCount = 1, isLocked = false }
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+      E2E_BAGS[0][3] = nil
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+    end""")
     ns.ui.redraw()
-    check(text(bagw(ns, "tabTrade")) == "Ready to trade · 0", label, "bag-ui Mark traded clears last item")
+    check(not shown(bp) and ev(lua, "function(ns) return ns.loot.bagCounts().total end", ns) == 0,
+          label, "bag-ui dynamic bag removal clears last item and auto-closes empty dialog")
     check(body(ns, "bagBanner") is None or not shown(body(ns, "bagBanner")), label, "bag-ui banner hidden when queue empty")
 
     # BoP expired badge check ("Trade window expired")
@@ -5058,8 +5082,12 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
           label, "space-winner council: Trade button visible and enabled for Testwinner Two", text(bagw(ns, "tr1Name")))
     check(not text_problems(lua, ns), label, "space-winner council Ready to trade text_problems", text_problems(lua, ns))
 
+    def clear_decided():
+        ev(lua, "function(ns) for _, e in ipairs(ns.loot.bagQueue('decided')) do ns.loot.markBagTraded(e.id, 'test') end end", ns)
+
     # Clear first item, then test MS/OS roll winner with space in name -> auto-switches to Ready to trade!
-    click(bagw(ns, "tr1I1Done"))
+    check(bagw(ns, "tr1I1Done") is None, label, "space-winner council: no Mark traded button rendered")
+    clear_decided()
     ns.ui.hideBagQueue()
     ev(lua, """function()
       E2E_LOOT = { { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 } }
@@ -5078,7 +5106,7 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
     check(not text_problems(lua, ns), label, "roll-winner Ready to trade text_problems", text_problems(lua, ns))
 
     # Clear, then test Bank (space-named banker) -> auto-switches to Ready to trade!
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
     ev(lua, """function()
       E2E_LOOT = { { item = 16799, name = "Arcanist Bindings", quality = 4, icon = 132609 } }
@@ -5093,7 +5121,7 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
     check(not text_problems(lua, ns), label, "bank space-named Ready to trade text_problems", text_problems(lua, ns))
 
     # Clear, then test Disenchant (space-named enchanter) -> auto-switches to Ready to trade!
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
     ev(lua, """function()
       E2E_LOOT = { { item = 18842, name = "Staff of Dominance", quality = 4, icon = 133044 } }
@@ -5108,7 +5136,7 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
     check(not text_problems(lua, ns), label, "disenchant space-named Ready to trade text_problems", text_problems(lua, ns))
 
     # 4. If bagPopup is closed when a held item is decided (e.g. via Edit panel or finished roll), it opens on Ready to trade!
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
     ev(lua, """function(ns)
       E2E_LOOT = { { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 } }
@@ -5130,7 +5158,7 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
     check(shown(bp) and shown(bagw(ns, "tabTradeBar")),
           label, "reopen via slash loot opens on Ready to trade when Decide == 0 and Ready to trade > 0")
     # Clear before next subtest
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
 
     # 5. Root-cause UI regression: ML clicks Loot to me on corpse popup (async GiveMasterLoot), immediately picks
@@ -5157,6 +5185,82 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
     check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "root-cause UI: Trade button visible for Testwinner Two", text(bagw(ns, "tr1Name")))
     check(not text_problems(lua, ns), label, "root-cause UI text_problems", text_problems(lua, ns))
+
+    # 6. Closing a mob loot window WITHOUT clicking Loot to me / Loot all to me must NOT auto-open bagPopup
+    # even when the corpse popup was open and an earlier item sits in Ready to trade.
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT = { { item = 18842, name = "Staff of Dominance", quality = 4, icon = 133044 } }
+      E2E_FIRE("LOOT_OPENED")
+      E2E_FIRE("LOOT_CLOSED")
+    end""")
+    check(not shown(bp), label, "auto-open: LOOT_CLOSED without clicking Loot to me / Loot all to me keeps bagPopup closed")
+
+    # 7. Dialog strata & frame levels: RollPrompt sits above BagLootFrame and LootPopup without interleaving
+    clear_decided()
+    ev(lua, """function()
+      GiveMasterLoot = function(slot, i) E2E_FIRE("LOOT_SLOT_CLEARED", slot) end
+      E2E_LOOT = { { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootSelf"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    click(bagw(ns, "msos"))
+    rp = ns.ui.rollPrompt
+    check(shown(bp) and rp is not None and shown(rp), label, "strata: bagPopup and rollPrompt both shown")
+    check(rp.GetFrameStrata(rp) == "FULLSCREEN_DIALOG" and bp.GetFrameStrata(bp) == "DIALOG"
+          and ns.ui.popup.GetFrameStrata(ns.ui.popup) == "DIALOG"
+          and bp.GetFrameLevel(bp) > ns.ui.popup.GetFrameLevel(ns.ui.popup),
+          label, "strata: rollPrompt renders above bagPopup and loot popup without interleaving",
+          rp.GetFrameStrata(rp), bp.GetFrameStrata(bp), bp.GetFrameLevel(bp), ns.ui.popup.GetFrameLevel(ns.ui.popup))
+
+    # 8. Docking beside TradeFrame: bagPopup docks to TradeFrame TOPRIGHT (+16) on TRADE_SHOW and restores on TRADE_CLOSED
+    ev(lua, """function(ns)
+      local tf = CreateFrame("Frame", "TradeFrame", UIParent)
+      tf:SetSize(344, 440)
+      tf:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 16, -116)
+      tf:Show()
+      TradeFrame = tf
+      E2E_FIRE("TRADE_SHOW")
+    end""", ns)
+    r_tf = rect(lua, lua.globals().TradeFrame)
+    r_bp = rect(lua, bp)
+    check(not rects_overlap(r_tf, r_bp) and r_bp[0] >= r_tf[2] + 15,
+          label, "trade dock: bagPopup docks to right of TradeFrame without overlapping", r_tf, r_bp)
+    ev(lua, """function()
+      TradeFrame:Hide()
+      E2E_FIRE("TRADE_CLOSED")
+      TradeFrame = nil
+    end""")
+    pt_after = ev(lua, "function(ns) return (ns.ui.bagPopup:GetPoint(1)) end", ns)
+    check(pt_after == "CENTER", label, "trade dock: bagPopup restores prior position after TRADE_CLOSED", pt_after)
+
+    # 9. Completing trade of the last item via loot.onChange auto-closes bagPopup; manual /cmd loot when empty still opens it
+    ev(lua, """function(ns)
+      local k = ns.loot.bagQueue("pending")[1].rowKey
+      ns.ml.record(k, { decision = "ms-roll", name = "Testwinner Two", roll = 99 })
+      E2E_BAGS = { [0] = { [1] = { itemID = 19137, hyperlink = "|cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r", stackCount = 1, isLocked = false } } }
+      E2E_TRADE_SLOTS, E2E_CURSOR = {}, nil
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+        PickupContainerItem = function(b, s) E2E_CURSOR = E2E_BAGS[b] and E2E_BAGS[b][s] end,
+      }
+      GetTradePlayerItemLink = function(s) return E2E_TRADE_SLOTS[s] end
+      ClickTradeButton = function(s) if E2E_CURSOR then E2E_TRADE_SLOTS[s] = E2E_CURSOR.hyperlink E2E_CURSOR = nil end end
+      CursorHasItem = function() return E2E_CURSOR ~= nil end
+      ClearCursor = function() E2E_CURSOR = nil end
+      local origUN = UnitName
+      UnitName = function(u) if u == "npc" then return "Testwinner Two" end return origUN(u) end
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("UI_INFO_MESSAGE", 1, "Trade complete.")
+      E2E_FIRE("TRADE_CLOSED")
+      UnitName = origUN
+    end""", ns)
+    check(not shown(bp), label, "auto-close: completing trade of last item via loot.onChange hides bagPopup")
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
+    check(shown(bp), label, "auto-close: manual /cmd loot still opens empty bagPopup")
     check(not errors(ns), label, "auto-open and space-winner zero errors", errors(ns))
 
 
@@ -5216,7 +5320,9 @@ def t_ml_bag_msos_award_and_recipe(label):
     check(text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "A-repro: Ready to trade shows Testbank Two with enabled Trade button", text(bagw(ns, "tr1Name")))
     check(not text_problems(lua, ns), label, "A-repro Ready to trade text_problems", text_problems(lua, ns))
-    click(bagw(ns, "tr1I1Done"))
+    def clear_decided():
+        ev(lua, "function(ns) for _, e in ipairs(ns.loot.bagQueue('decided')) do ns.loot.markBagTraded(e.id, 'test') end end", ns)
+    clear_decided()
     ns.ui.hideBagQueue()
 
     # 2. Open MS/OS roll with 3rd online raider waiting: Award button shown on rolled rows, busy feedback on recipe,
@@ -5288,8 +5394,7 @@ def t_ml_bag_msos_award_and_recipe(label):
           and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "B-recipe: both items grouped under Testbank Two with enabled Trade button")
     check(not text_problems(lua, ns), label, "B-recipe Ready to trade text_problems", text_problems(lua, ns))
-    click(bagw(ns, "tr1I1Done"))
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
 
     # 3. In-bag Direct award… (BoP) and Bank · give to Testbank Two (BoE/pattern) both move to Ready to trade with Trade button
@@ -5306,7 +5411,7 @@ def t_ml_bag_msos_award_and_recipe(label):
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "bank-in-bag: Bank moves item to Ready to trade with Trade button visible")
     check(not text_problems(lua, ns), label, "bank-in-bag text_problems", text_problems(lua, ns))
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
 
     ev(lua, """function(ns)
@@ -5331,7 +5436,7 @@ def t_ml_bag_msos_award_and_recipe(label):
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "direct-award: Save only moves in-bag item to Ready to trade with Trade button visible")
     check(not text_problems(lua, ns), label, "direct-award text_problems", text_problems(lua, ns))
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
     ns.ui.hide()
 
@@ -5404,7 +5509,9 @@ def t_ml_bag_timer_expiry(label):
           and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "timer-expiry-1: Ready to trade shows Testbank Two + Trade button", text(bagw(ns, "tr1Name")))
     check(not text_problems(lua, ns), label, "timer-expiry-1 text_problems", text_problems(lua, ns))
-    click(bagw(ns, "tr1I1Done"))
+    def clear_decided():
+        ev(lua, "function(ns) for _, e in ipairs(ns.loot.bagQueue('decided')) do ns.loot.markBagTraded(e.id, 'test') end end", ns)
+    clear_decided()
     ns.ui.hideBagQueue()
 
     # 1b. Closed dialog before timer expiry -> timer expiry auto-opens Ready to trade · 1
@@ -5425,7 +5532,7 @@ def t_ml_bag_timer_expiry(label):
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "timer-expiry-1b: timer expiry auto-opens Ready to trade · 1")
     check(not text_problems(lua, ns), label, "timer-expiry-1b text_problems", text_problems(lua, ns))
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
 
     # 2. Delayed C_Timer.After (ticker expires overdue prompt via expirePrompts before drawBagQueue -> no canvas corruption)
@@ -5449,7 +5556,7 @@ def t_ml_bag_timer_expiry(label):
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "timer-expiry-2: ticker expiry cleanly switches to Ready to trade · 1 without corruption")
     check(not text_problems(lua, ns), label, "timer-expiry-2 text_problems", text_problems(lua, ns))
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
 
     # 3. Root-cause UI test: secret raid member names on WoW Forever -> non-ML MS 67 + ML MS 10 -> timer expires -> Ready to trade · 1!
@@ -5493,7 +5600,7 @@ def t_ml_bag_timer_expiry(label):
       issecretvalue = nil
       canaccessvalue = nil
     end""")
-    click(bagw(ns, "tr1I1Done"))
+    clear_decided()
     ns.ui.hideBagQueue()
 
     # 4. Timer expiry with NO rolls -> item stays in Decide · 1 (unresolved) so ML can still decide it
@@ -5522,14 +5629,18 @@ def t_ml_bag_timer_expiry(label):
           label, "timer-expiry-4: Nobody rolled banner and decision actions stay available")
     check(not text_problems(lua, ns), label, "timer-expiry-4 text_problems", text_problems(lua, ns))
 
-    # 5. Timer expiry where ML is the top roller -> completes without a trade (Decide · 0, Ready to trade · 0)
+    # 5. Timer expiry where ML is the top roller -> completes without a trade (queue empty -> auto-closes dialog)
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 84 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 12 (1-100)")
     lua.globals().E2E_ADVANCE(181)
+    counts5 = F._py(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
+    check(not shown(bp) and counts5 == {"total": 0, "pending": 0, "decided": 0},
+          label, "timer-expiry-5: ML winning completes without trade and auto-closes empty dialog", counts5)
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
     check(shown(bp) and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0"
           and shown(bagw(ns, "bagEmpty")),
-          label, "timer-expiry-5: ML winning completes without trade",
+          label, "timer-expiry-5: manual /cmd loot still opens empty bagPopup",
           text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
     check(not text_problems(lua, ns), label, "timer-expiry-5 text_problems", text_problems(lua, ns))
     ns.ui.hideBagQueue()

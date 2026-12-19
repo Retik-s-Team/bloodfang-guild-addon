@@ -250,7 +250,7 @@ KNOWN_EVENTS = ["ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER
                 # Test-raid boss kill and subzone detection (gated behind ns.TEST_RAIDS)
                 "BOSS_KILL", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "ZONE_CHANGED_NEW_AREA",
                 # In-bag loot handoff and auto-trade (Classic Era 1.15 API names)
-                "TRADE_SHOW", "TRADE_ACCEPT_UPDATE", "TRADE_CLOSED", "TRADE_REQUEST_CANCEL",
+                "TRADE_SHOW", "TRADE_PLAYER_ITEM_CHANGED", "TRADE_ACCEPT_UPDATE", "TRADE_CLOSED", "TRADE_REQUEST_CANCEL",
                 "UI_INFO_MESSAGE", "BAG_UPDATE", "BAG_UPDATE_DELAYED"]
 
 

@@ -658,7 +658,7 @@ end
 function loot.remove(k)
   local r, s, i = loot.row(k)
   if not r then return nil end
-  if r.sentAt then r.gone, r.ed = true, math.max(now(), r.at or 0) else table.remove(s.rows, i) end
+  if r.sentAt then r.gone, r.edited, r.ed = true, true, math.max(now(), r.at or 0) else table.remove(s.rows, i) end
   if ns.ml and ns.ml.closePrompt then ns.ml.closePrompt(k) end
   if clearBagEntriesForRow then clearBagEntriesForRow(k) end
   changed()
@@ -794,11 +794,42 @@ function loot.markReady(s)
   ns.outbox.put("loot:" .. s.id, "loot", str, { label = ("Loot · %s, %s"):format(s.instance or s.raid or "Raid", date("%b %d", s.startedAt or t)),
     sub = ("%d items · ready %s"):format(#p.items, date("%H:%M", t)), group = s.group, id = id })
   for _, r in ipairs(s.rows) do
-    if not loot.rowBelowThreshold(r) then r.sentAt, r.edited = t, false end
+    if not loot.rowBelowThreshold(r) then r.sentAt, r.edited = math.max(t, r.ed or 0), false end
   end
   s.ready, s.sentAt = true, t
   changed()
   return true
+end
+
+-- Whether a loot session has unsent changes ("needs"), is waiting in the outbox ("ready"),
+-- was accepted by the site with no newer changes ("uploaded"), or has nothing recorded ("empty").
+function loot.readyState(s)
+  s = s or loot.current() or loot.sessions()[1]
+  if not s then return "empty" end
+  local anyRow, unsent = false, false
+  for _, r in ipairs(s.rows or {}) do
+    if not loot.rowBelowThreshold(r) then
+      if not r.gone then anyRow = true end
+      if not r.sentAt then
+        if not r.gone then unsent = true end
+      elseif r.edited or (r.ed or 0) > r.sentAt then
+        unsent = true
+      end
+    end
+  end
+  local e = ns.outbox and ns.outbox.get and ns.outbox.get("loot:" .. s.id)
+  if not anyRow and not unsent then
+    if s.ready and s.sentAt then
+      if e and e.state == "Accepted" then return "uploaded" end
+      if e and (e.state == "Refused" or e.state == "Conflict" or e.state == "Expired") then return "needs" end
+      return "ready"
+    end
+    return "empty"
+  end
+  if unsent or not s.ready or not s.sentAt then return "needs" end
+  if e and e.state == "Accepted" then return "uploaded" end
+  if e and (e.state == "Refused" or e.state == "Conflict" or e.state == "Expired") then return "needs" end
+  return "ready"
 end
 
 -- ---------- client events ----------
@@ -1260,9 +1291,11 @@ do
   local BOP_WINDOW = 2 * 3600 -- 2-hour Classic BoP raid trade window
   local MAX_TRADE_SLOTS = 6
   local scanTip
-  local tradeState = { open = false, partnerName = nil, partnerKey = nil, slotted = {}, playerAccepted = false,
+  local tradeState = { open = false, partnerName = nil, partnerKey = nil, partnerGuid = nil, slotted = {}, manualSlotted = {}, playerAccepted = false,
     targetAccepted = false, bothAccepted = false, completed = false, cancelled = false, statusText = nil, preTradeCounts = {} }
   local pendingBagVerify = nil
+  local recentTradeIntent = nil
+  local markSeenInBags, reconcileBagQueue
 
   local function clock() return GetTime and GetTime() or now() end
   local function myName() return usable(call(UnitName, "player")) end
@@ -1468,6 +1501,7 @@ do
       destinationKind = nil,
       decisionLabel = nil,
       tradeMeta = {},
+      seenInBags = (itemId and countItemInBags and countItemInBags(itemId) > 0) and true or false,
     }
     q[#q + 1] = entry
     bumpPendingBagCounts(itemId)
@@ -1548,7 +1582,7 @@ do
     end
   end
 
-  local function recordPendingSelfLoot(slot, r, sess)
+  local function recordPendingSelfLoot(slot, r, sess, fromButton)
     local link = usable(call(GetLootSlotLink, slot)) or r.link
     local info = {
       slot = slot,
@@ -1564,7 +1598,7 @@ do
       sessionId = sess and sess.id or nil,
     }
     pendingSelfLoot[slot] = info
-    hadSelfLootInVisit = true
+    if fromButton then hadSelfLootInVisit = true end
     return info
   end
 
@@ -1576,7 +1610,7 @@ do
     if not r or r.gone or loot.rowBelowThreshold(r) then return false, "slot" end
     local idx = loot.selfCandidateIndex(slot)
     if not idx then return false, "candidate" end
-    recordPendingSelfLoot(slot, r, sess)
+    recordPendingSelfLoot(slot, r, sess, true)
     call(GiveMasterLoot, slot, idx)
     return true
   end
@@ -1594,7 +1628,7 @@ do
       if not r or r.gone or loot.rowBelowThreshold(r) or r.decision or r.winner then return end
       local cand = usable(call(GetMasterLootCandidate, slot, idx))
       if cand and isSelfCandidateName(cand) then
-        recordPendingSelfLoot(slot, r, sess)
+        recordPendingSelfLoot(slot, r, sess, false)
       end
     end)
   end
@@ -1688,7 +1722,7 @@ do
     if ns.group and ns.group.members then
       for _, m in ipairs(ns.group.members()) do
         if type(m.name) == "string" and fullNameKey(m.name) == rf then
-          if m.unit == "player" or (m.unit and call(UnitIsUnit, m.unit, "player") == true) or (myg and m.guid and m.guid == myg) then
+          if m.isMe or m.unit == "player" or (m.unit and call(UnitIsUnit, m.unit, "player") == true) or (myg and m.guid and m.guid == myg) then
             return true
           end
           return false
@@ -1735,6 +1769,7 @@ do
         e.tradeMeta = e.tradeMeta or {}
         local sameRowWinner = (not recipName) or (not r.wname) or (fullNameKey(recipName) == fullNameKey(r.wname))
         local effGuid = recipGuid or (sameRowWinner and r.winner or nil)
+        e.recipientGuid = effGuid
         local isSelf = isSelfRecipient(effGuid, recipName)
         if isSelf then
           e.state = "traded"
@@ -1749,6 +1784,7 @@ do
       end
     end
     if movedToDecided then bagDecidedSeq = bagDecidedSeq + 1 end
+    if markSeenInBags then markSeenInBags() end
   end
 
   -- Group Ready-to-trade entries by recipient (preserving full names with spaces and order).
@@ -1881,6 +1917,13 @@ do
     local st = loot.tradeStatus(recipientName)
     if not (st.canTrade and st.unit) then return false, st.reason end
     if type(InitiateTrade) ~= "function" then return false, "no-api" end
+    recentTradeIntent = {
+      name = recipientName,
+      key = fullNameKey(recipientName),
+      unit = st.unit,
+      guid = usable(call(UnitGUID, st.unit)),
+      at = clock(),
+    }
     local ok = pcall(InitiateTrade, st.unit)
     return ok == true
   end
@@ -1983,12 +2026,110 @@ do
     return true
   end
 
+  local function totalBagSlots()
+    local total = 0
+    for bag = 0, bagCount() do
+      total = total + getContainerNumSlots(bag)
+    end
+    return total
+  end
+
+  local function hasAnyItemInBags()
+    for bag = 0, bagCount() do
+      for slot = 1, getContainerNumSlots(bag) do
+        if getContainerSlotData(bag, slot) then return true end
+      end
+    end
+    return false
+  end
+
+  markSeenInBags = function()
+    if totalBagSlots() == 0 then return end
+    for _, e in ipairs(bagList()) do
+      if belongsToMe(e) and (e.state == "pending" or e.state == "decided") and not e.seenInBags and e.itemId then
+        if countItemInBags(e.itemId) > 0 then e.seenInBags = true end
+      end
+    end
+  end
+
+  -- Automatically clear bag-queue entries whose items have left the player's bags (traded, mailed, disenchanted, etc.).
+  reconcileBagQueue = function()
+    if tradeState.open then return false end
+    if type(CursorHasItem) == "function" and call(CursorHasItem) == true then return false end
+    if totalBagSlots() == 0 then return false end
+    local byItem = {}
+    for _, e in ipairs(bagList()) do
+      if belongsToMe(e) and (e.state == "pending" or e.state == "decided") and e.itemId then
+        byItem[e.itemId] = byItem[e.itemId] or {}
+        byItem[e.itemId][#byItem[e.itemId] + 1] = e
+      end
+    end
+    if next(byItem) == nil then return false end
+    local anyInBags = nil
+    local cleared = false
+    local t = now()
+    for itemId, entries in pairs(byItem) do
+      local inBags = countItemInBags(itemId)
+      if inBags > 0 then
+        local seen = 0
+        for _, e in ipairs(entries) do if e.seenInBags then seen = seen + 1 end end
+        for _, e in ipairs(entries) do
+          if seen >= inBags then break end
+          if not e.seenInBags then e.seenInBags = true seen = seen + 1 end
+        end
+      end
+      local seenDecided, seenPending, staleDecided = {}, {}, {}
+      for _, e in ipairs(entries) do
+        if e.seenInBags then
+          if e.state == "decided" then seenDecided[#seenDecided + 1] = e
+          else seenPending[#seenPending + 1] = e end
+        elseif e.state == "decided" and inBags == 0 and (t - (e.lootedAt or 0)) >= 60 then
+          staleDecided[#staleDecided + 1] = e
+        end
+      end
+      local deficit = (#seenDecided + #seenPending) - inBags
+      if deficit > 0 then
+        for _, e in ipairs(seenDecided) do
+          if deficit <= 0 then break end
+          e.state = "traded"
+          e.tradeMeta = e.tradeMeta or {}
+          e.tradeMeta.tradedAt = t
+          e.tradeMeta.reason = "left-bags"
+          deficit = deficit - 1
+          cleared = true
+        end
+        for _, e in ipairs(seenPending) do
+          if deficit <= 0 then break end
+          e.state = "traded"
+          e.tradeMeta = e.tradeMeta or {}
+          e.tradeMeta.tradedAt = t
+          e.tradeMeta.reason = "left-bags"
+          deficit = deficit - 1
+          cleared = true
+        end
+      elseif #staleDecided > 0 then
+        if anyInBags == nil then anyInBags = hasAnyItemInBags() end
+        if anyInBags then
+          for _, e in ipairs(staleDecided) do
+            e.state = "traded"
+            e.tradeMeta = e.tradeMeta or {}
+            e.tradeMeta.tradedAt = t
+            e.tradeMeta.reason = "left-bags"
+            cleared = true
+          end
+        end
+      end
+    end
+    if cleared then changed() end
+    return cleared
+  end
+
   local function finalizeSlottedTrade(slotted, partnerName)
     if not slotted or #slotted == 0 then return false end
     local any = false
     for _, item in ipairs(slotted) do
       local e = loot.bagEntry(item.entryId)
-      if e and e.state == "decided" then
+      if e and (e.state == "decided" or e.state == "pending") then
         e.state = "traded"
         e.tradeMeta = e.tradeMeta or {}
         e.tradeMeta.tradedAt = now()
@@ -1997,9 +2138,77 @@ do
       end
     end
     tradeState.slotted = {}
+    tradeState.manualSlotted = {}
     pendingBagVerify = nil
     if any then changed() end
     return any
+  end
+
+  local function combinedTradeSlotted()
+    local out, seen = {}, {}
+    for _, it in ipairs(tradeState.slotted or {}) do
+      if it.entryId and not seen[it.entryId] then seen[it.entryId] = true out[#out + 1] = it end
+    end
+    for _, it in ipairs(tradeState.manualSlotted or {}) do
+      if it.entryId and not seen[it.entryId] then seen[it.entryId] = true out[#out + 1] = it end
+    end
+    return out
+  end
+
+  -- Snapshot items currently placed in player trade slots 1..6 (handles manual drag-to-trade too).
+  local function snapshotTradePlayerItems()
+    if not tradeState.open or tradeState.completed or tradeState.cancelled then return end
+    local usedEntry, usedTradeSlot = {}, {}
+    for _, it in ipairs(tradeState.slotted or {}) do
+      if it.entryId then usedEntry[it.entryId] = true end
+      if it.tradeSlot and it.itemId then usedTradeSlot[it.tradeSlot] = it.itemId end
+    end
+    local manual = {}
+    local pkey, pguid = tradeState.partnerKey, tradeState.partnerGuid
+    for tSlot = 1, MAX_TRADE_SLOTS do
+      local lnk = usable(call(GetTradePlayerItemLink, tSlot))
+      local iid = lnk and tonumber(lnk:match("item:(%d+)")) or nil
+      if iid and usedTradeSlot[tSlot] ~= iid then
+        local chosen = nil
+        -- Pass 1: decided entry matching this trade partner (exact link first, then itemId)
+        for pass = 1, 2 do
+          for _, e in ipairs(bagList()) do
+            if belongsToMe(e) and e.state == "decided" and not usedEntry[e.id] then
+              local partnerMatch = (pguid and e.recipientGuid and e.recipientGuid == pguid)
+                or (pkey and e.recipientName and fullNameKey(e.recipientName) == pkey)
+              local itemMatch = (pass == 1 and lnk and e.itemLink == lnk) or (pass == 2 and e.itemId == iid)
+              if partnerMatch and itemMatch then chosen = e break end
+            end
+          end
+          if chosen then break end
+        end
+        -- Pass 2: any other decided/pending entry matching this link/itemId (e.g. traded directly to someone else)
+        if not chosen then
+          for pass = 1, 2 do
+            for _, e in ipairs(bagList()) do
+              if belongsToMe(e) and (e.state == "decided" or e.state == "pending") and not usedEntry[e.id] then
+                local itemMatch = (pass == 1 and lnk and e.itemLink == lnk) or (pass == 2 and e.itemId == iid)
+                if itemMatch then chosen = e break end
+              end
+            end
+            if chosen then break end
+          end
+        end
+        if chosen then
+          usedEntry[chosen.id] = true
+          if tradeState.preTradeCounts[iid] == nil and totalBagSlots() > 0 then
+            tradeState.preTradeCounts[iid] = countItemInBags(iid)
+          end
+          manual[#manual + 1] = {
+            entryId = chosen.id,
+            tradeSlot = tSlot,
+            itemId = iid,
+            itemLink = lnk,
+          }
+        end
+      end
+    end
+    tradeState.manualSlotted = manual
   end
 
   local function itemsLeftBags(slotted, preCounts)
@@ -2019,13 +2228,81 @@ do
     return checkedAny
   end
 
-  local function autoSlotForPartner(partnerName)
-    local pkey = fullNameKey(partnerName)
-    if not pkey then return 0 end
+  -- Resolve the trade partner's full name (handling WoW Forever where UnitName("npc") omits surnames or is secret).
+  local function resolveTradePartner(rawName, npcGuid)
+    local members = (ns.group and ns.group.members) and ns.group.members() or {}
+    -- 1. UnitIsUnit("npc", unit) works even when unit names/GUIDs are secret or lack surnames.
+    if type(UnitIsUnit) == "function" then
+      for _, m in ipairs(members) do
+        if m.unit and call(UnitIsUnit, "npc", m.unit) == true and type(m.name) == "string" then
+          return m.name
+        end
+      end
+    end
+    -- 2. Exact GUID match against raid/party roster, decided bag entries, or recent Trade button intent.
+    if npcGuid then
+      for _, m in ipairs(members) do
+        if m.guid and m.guid == npcGuid and type(m.name) == "string" then return m.name end
+      end
+      for _, e in ipairs(bagList()) do
+        if belongsToMe(e) and e.state == "decided" and e.recipientGuid == npcGuid and e.recipientName then
+          return e.recipientName
+        end
+      end
+      if recentTradeIntent and (clock() - (recentTradeIntent.at or 0)) <= 15 and recentTradeIntent.guid == npcGuid and recentTradeIntent.name then
+        return recentTradeIntent.name
+      end
+    end
+    -- 3. Name matching: exact full name first; unambiguous given-name fallback when rawName has no space.
+    local rf = rawName and fullNameKey(rawName)
+    if rf then
+      for _, e in ipairs(bagList()) do
+        if belongsToMe(e) and e.state == "decided" and e.recipientName and fullNameKey(e.recipientName) == rf then
+          return e.recipientName
+        end
+      end
+      for _, m in ipairs(members) do
+        if type(m.name) == "string" and fullNameKey(m.name) == rf then return m.name end
+      end
+      if not rf:find("%s") then
+        local rfirst = nkey(rawName)
+        if rfirst then
+          if recentTradeIntent and (clock() - (recentTradeIntent.at or 0)) <= 15 and recentTradeIntent.name and nkey(recentTradeIntent.name) == rfirst then
+            return recentTradeIntent.name
+          end
+          local seen, match, count = {}, nil, 0
+          for _, e in ipairs(bagList()) do
+            if belongsToMe(e) and e.state == "decided" and e.recipientName and nkey(e.recipientName) == rfirst then
+              local ek = fullNameKey(e.recipientName)
+              if ek and not seen[ek] then seen[ek] = true match = e.recipientName count = count + 1 end
+            end
+          end
+          if count == 1 and match then return match end
+          seen, match, count = {}, nil, 0
+          for _, m in ipairs(members) do
+            if type(m.name) == "string" and nkey(m.name) == rfirst then
+              local mk = fullNameKey(m.name)
+              if mk and not seen[mk] then seen[mk] = true match = m.name count = count + 1 end
+            end
+          end
+          if count == 1 and match then return match end
+        end
+      end
+      return cleanWinnerName(rawName) or rawName
+    end
+    return nil
+  end
+
+  local function autoSlotForPartner(partnerName, partnerGuid)
+    local pkey = partnerName and fullNameKey(partnerName)
+    if not pkey and not partnerGuid then return 0 end
+    if type(CursorHasItem) == "function" and call(CursorHasItem) == true then return 0 end
     local matches = {}
     for _, e in ipairs(bagList()) do
-      if belongsToMe(e) and e.state == "decided" and e.recipientName and fullNameKey(e.recipientName) == pkey then
-        matches[#matches + 1] = e
+      if belongsToMe(e) and e.state == "decided" then
+        local byGuid = partnerGuid and e.recipientGuid and e.recipientGuid == partnerGuid
+        local byName = pkey and e.recipientName and fullNameKey(e.recipientName) == pkey
+        if byGuid or byName then matches[#matches + 1] = e end
       end
     end
     if #matches == 0 then return 0 end
@@ -2075,16 +2352,26 @@ do
   function loot.tradeState() return tradeState end
   function loot.clearTradeStatus() tradeState.statusText = nil changed() end
 
-  ns.on("TRADE_SHOW", function()
-    local partner = usable(call(UnitName, "npc"))
-    if not partner and _G.TradeFrameRecipientNameText and _G.TradeFrameRecipientNameText.GetText then
-      partner = usable(call(_G.TradeFrameRecipientNameText.GetText, _G.TradeFrameRecipientNameText))
+  local function readTradePartner()
+    local raw = usable(call(UnitName, "npc"))
+    local tfName = _G.TradeFrameRecipientNameText and _G.TradeFrameRecipientNameText.GetText
+      and usable(call(_G.TradeFrameRecipientNameText.GetText, _G.TradeFrameRecipientNameText)) or nil
+    if tfName and (not raw or (not raw:find("%s") and tfName:find("%s"))) then
+      raw = tfName
     end
+    local guid = usable(call(UnitGUID, "npc"))
+    return resolveTradePartner(raw, guid), guid
+  end
+
+  ns.on("TRADE_SHOW", function()
+    local partner, npcGuid = readTradePartner()
     tradeState = {
       open = true,
       partnerName = partner,
       partnerKey = partner and fullNameKey(partner) or nil,
+      partnerGuid = npcGuid,
       slotted = {},
+      manualSlotted = {},
       playerAccepted = false,
       targetAccepted = false,
       bothAccepted = false,
@@ -2094,12 +2381,34 @@ do
       preTradeCounts = {},
     }
     pendingBagVerify = nil
-    if partner then autoSlotForPartner(partner) end
+    if markSeenInBags then markSeenInBags() end
+    local placed = (partner or npcGuid) and autoSlotForPartner(partner, npcGuid) or 0
+    if placed == 0 and C_Timer and C_Timer.After then
+      local curTrade = tradeState
+      C_Timer.After(0.05, function()
+        if tradeState ~= curTrade or not tradeState.open or #tradeState.slotted > 0 then return end
+        local p2, g2 = readTradePartner()
+        if p2 then
+          tradeState.partnerName = p2
+          tradeState.partnerKey = fullNameKey(p2)
+        end
+        if g2 and not tradeState.partnerGuid then tradeState.partnerGuid = g2 end
+        if (tradeState.partnerName or tradeState.partnerGuid) and autoSlotForPartner(tradeState.partnerName, tradeState.partnerGuid) > 0 then
+          changed()
+        end
+      end)
+    end
     changed()
+  end)
+
+  ns.on("TRADE_PLAYER_ITEM_CHANGED", function()
+    if not tradeState.open then return end
+    snapshotTradePlayerItems()
   end)
 
   ns.on("TRADE_ACCEPT_UPDATE", function(playerAccepted, targetAccepted)
     if not tradeState.open then return end
+    snapshotTradePlayerItems()
     local pa = (not ns.unusable(playerAccepted)) and (playerAccepted == 1 or playerAccepted == true) or false
     local ta = (not ns.unusable(targetAccepted)) and (targetAccepted == 1 or targetAccepted == true) or false
     tradeState.playerAccepted = pa
@@ -2110,6 +2419,7 @@ do
   ns.on("TRADE_REQUEST_CANCEL", function()
     tradeState.cancelled = true
     tradeState.statusText = nil
+    tradeState.manualSlotted = {}
     pendingBagVerify = nil
     changed()
   end)
@@ -2123,7 +2433,8 @@ do
     if low == completeStr or low == "trade complete." or low == "trade complete" then
       tradeState.completed = true
       tradeState.statusText = nil
-      local slotted = (tradeState.slotted and #tradeState.slotted > 0 and tradeState.slotted)
+      local comb = combinedTradeSlotted()
+      local slotted = (#comb > 0 and comb)
         or (pendingBagVerify and pendingBagVerify.slotted)
       local partner = tradeState.partnerName or (pendingBagVerify and pendingBagVerify.partnerName)
       if slotted and #slotted > 0 then
@@ -2134,6 +2445,7 @@ do
     elseif low == cancelStr or low == "trade cancelled." or low == "trade cancelled" then
       tradeState.cancelled = true
       tradeState.statusText = nil
+      tradeState.manualSlotted = {}
       pendingBagVerify = nil
       changed()
     end
@@ -2141,11 +2453,13 @@ do
 
   ns.on("TRADE_CLOSED", function()
     if not tradeState.open then return end
+    snapshotTradePlayerItems()
     tradeState.open = false
-    local slotted = tradeState.slotted
+    local slotted = combinedTradeSlotted()
     local partner = tradeState.partnerName
     if tradeState.cancelled then
       tradeState.slotted = {}
+      tradeState.manualSlotted = {}
       tradeState.statusText = nil
       pendingBagVerify = nil
       changed()
@@ -2170,6 +2484,7 @@ do
         at = clock(),
       }
       tradeState.slotted = {}
+      tradeState.manualSlotted = {}
       tradeState.statusText = nil
     end
     changed()
@@ -2207,13 +2522,20 @@ do
       if clock() - (pendingBagVerify.at or 0) <= 3 then
         if itemsLeftBags(pendingBagVerify.slotted, pendingBagVerify.preTradeCounts) then
           finalizeSlottedTrade(pendingBagVerify.slotted, pendingBagVerify.partnerName)
+          reconcileBagQueue()
           return
         end
+        return
       else
         pendingBagVerify = nil
       end
     end
+    reconcileBagQueue()
   end
   ns.on("BAG_UPDATE_DELAYED", onBagUpdate)
   ns.on("BAG_UPDATE", onBagUpdate)
+  ns.on("PLAYER_ENTERING_WORLD", function()
+    markSeenInBags()
+    reconcileBagQueue()
+  end)
 end

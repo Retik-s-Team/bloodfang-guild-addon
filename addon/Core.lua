@@ -460,64 +460,69 @@ function group.members()
     local pg = gUnitGuid("player")
     local pn = gShort(gUnitName("player"))
     local pnKey = ns.fullNameKey(pn)
+    local pnFirst = ns.nameKey and ns.nameKey(pn)
+    local pnHasSpace = pnKey and pnKey:find("%s") ~= nil
     local hasMe = false
+    local surnameMeIdx, surnameMeCount = nil, 0
     for i = 1, limit do
       local unit = "raid" .. i
       local rname, _, _, _, _, rclass, rzone, ronline, _, _, isML = gCall(GetRaidRosterInfo, i)
       local name = (type(rname) == "string" and not ns.unusable(rname) and rname ~= "") and rname or nil
       local class = (type(rclass) == "string" and not ns.unusable(rclass) and rclass ~= "") and rclass or nil
-      local isMeUnit = gYes(UnitIsUnit, unit, "player") == true
+      local isMeVal
+      if type(UnitIsUnit) == "function" then
+        local okMe, rawMe = pcall(UnitIsUnit, unit, "player")
+        if okMe and type(rawMe) == "boolean" and not ns.unusable(rawMe) then isMeVal = rawMe end
+      end
+      local isMeUnit = isMeVal == true
       if not name then name = gUnitName(unit) end
       if not name and isMeUnit then name = gUnitName("player") end
       if name then
         if not class then class = gUnitClass(unit) or (isMeUnit and gUnitClass("player") or nil) end
         local sn = gShort(name)
         local ug = gUnitGuid(unit) or (isMeUnit and pg or nil)
-        local isMe = isMeUnit or (ug and pg and ug == pg) or (sn and pnKey and ns.fullNameKey(sn) == pnKey)
-        if isMe then hasMe = true end
+        local isMeEntry = isMeUnit or (ug and pg and ug == pg) or (sn and pnKey and ns.fullNameKey(sn) == pnKey)
+        if isMeEntry then hasMe = true end
+        local notMe = (isMeVal == false) or (ug ~= nil and pg ~= nil and ug ~= pg)
+        if not isMeEntry and not notMe and pnFirst and sn then
+          local snKey = ns.fullNameKey(sn)
+          local snHasSpace = snKey and snKey:find("%s") ~= nil
+          if ns.nameKey(sn) == pnFirst and not (pnHasSpace and snHasSpace) then
+            surnameMeIdx, surnameMeCount = #out + 1, surnameMeCount + 1
+          end
+        end
         local mlFlag = (not ns.unusable(isML)) and isML == true
         local online = true
-        if not isMe then
+        if not isMeEntry then
           if not ns.unusable(ronline) and ronline == false then online = false
           elseif gYes(UnitIsConnected, unit) == false then online = false
           elseif not ns.unusable(rzone) and type(rzone) == "string" and rzone:lower() == "offline" then online = false end
         end
-        out[#out + 1] = { name = sn, guid = ug, class = class, unit = unit, online = online,
+        out[#out + 1] = { name = sn, guid = ug, class = class, unit = unit, online = online, isMe = isMeEntry == true,
           isML = mlFlag or (method == "master" and mlRaidIdx == i) }
       elseif i > n then
         break
       end
     end
-    if not hasMe and pn then
-      -- Guard against surname differences between UnitName("player") and GetRaidRosterInfo(i) when GUID/UnitIsUnit are unavailable.
-      local pnFirst = ns.nameKey and ns.nameKey(pn)
-      local pnHasSpace = pnKey and pnKey:find("%s") ~= nil
-      if pnFirst then
-        local matchCount = 0
-        for _, m in ipairs(out) do
-          local mf = ns.fullNameKey(m.name)
-          local mHasSpace = mf and mf:find("%s") ~= nil
-          if ns.nameKey(m.name) == pnFirst and not (pnHasSpace and mHasSpace) then
-            matchCount = matchCount + 1
-          end
-        end
-        if matchCount == 1 then hasMe = true end
-      end
+    if not hasMe and surnameMeCount == 1 and surnameMeIdx then
+      out[surnameMeIdx].isMe = true
+      out[surnameMeIdx].online = true
+      hasMe = true
     end
     if not hasMe and pn then
       local _, _, meML = group.masterLooter()
-      out[#out + 1] = { name = pn, guid = pg, class = gUnitClass("player"), unit = "player", online = true, isML = meML == true }
+      out[#out + 1] = { name = pn, guid = pg, class = gUnitClass("player"), unit = "player", online = true, isMe = true, isML = meML == true }
     end
   else
     local pn = gUnitName("player")
-    out[1] = { name = gShort(pn), guid = gUnitGuid("player"), class = gUnitClass("player"), unit = "player", online = true,
+    out[1] = { name = gShort(pn), guid = gUnitGuid("player"), class = gUnitClass("player"), unit = "player", online = true, isMe = true,
       isML = (method == "master" and mlPartyIdx == 0) }
     for i = 1, 4 do
       local unit = "party" .. i
       local n = gUnitName(unit)
       if n then
         local conn = gYes(UnitIsConnected, unit)
-        out[#out + 1] = { name = gShort(n), guid = gUnitGuid(unit), class = gUnitClass(unit), unit = unit, online = (conn ~= false),
+        out[#out + 1] = { name = gShort(n), guid = gUnitGuid(unit), class = gUnitClass(unit), unit = unit, online = (conn ~= false), isMe = false,
           isML = (method == "master" and mlPartyIdx == i) }
       end
     end

@@ -820,6 +820,7 @@ local MARK_ERR = { perm = "Only the master looter, the raid leader or an officer
   ["no-raid"] = "No raid on the site matches this night, so the site can't take this list.",
   ["needs-winner"] = "Every item needs a decision first.", empty = "There is nothing to send yet." }
 local function review(s) return api("loot", "review", s) or { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, checks = {}, byBoss = {}, needs = {}, overrides = {} } end
+local function readyState(s) return api("loot", "readyState", s) or "empty" end
 local function sendBlocked(s, rv)
   if not s then return true end
   if not canSend() then return true end
@@ -854,12 +855,16 @@ end
 local function drawReview(c, st, bw, bh)
   local s = session()
   local rv = review(s)
+  local rstate = readyState(s)
   local y = 0
   if st.markErr then
     local _, h = c:banner("markErr", 0, 0, bw, "bad", "Not sent.", st.markErr)
     y = h + 10
-  elseif st.marked then
+  elseif rstate == "ready" then
     local _, h = c:banner("marked", 0, 0, bw, "ok", "Ready to send.", "The list is in the outbox; Sync now reloads so the uploader can post it.")
+    y = h + 10
+  elseif rstate == "uploaded" then
+    local _, h = c:banner("marked", 0, 0, bw, "ok", "Uploaded.", "The site has this loot list. New items or edits will unlock Mark ready to send again.")
     y = h + 10
   end
   for i, ch in ipairs(rv.checks or {}) do
@@ -976,17 +981,25 @@ function page.foot(st)
   if st.tab ~= "review" then return nil end
   local s = session()
   local rv = review(s)
-  local blocked = sendBlocked(s, rv)
-  return { text = ("Sends as one signed loot list from %s. Uploader on this PC, or a guildmate's relay."):format(UnitName("player") or "you"),
+  local rstate = readyState(s)
+  local combat = InCombatLockdown and InCombatLockdown() or false
+  local buttons
+  if rstate == "needs" then
+    local blocked = sendBlocked(s, rv)
     buttons = {
-      { "Back", "ghost", function() st.tab = "raid" UI.redraw() end, false, "back" },
       { "Mark ready to send", "pri", function()
         local ok, err = api("loot", "markReady", s)
         st.markErr = (not ok) and (MARK_ERR[err or ""] or ("Not sent (" .. tostring(err) .. ").")) or nil
-        st.marked = ok and true or nil
         UI.redraw()
       end, blocked, "markReady" },
-    } }
+    }
+  else
+    buttons = {
+      { "Sync now (reloads UI)", rstate == "ready" and "pri" or "ghost", function() UI.syncNow() end, combat, "sync" },
+    }
+  end
+  return { text = ("Sends as one signed loot list from %s. Uploader on this PC, or a guildmate's relay."):format(UnitName("player") or "you"),
+    buttons = buttons }
 end
 
 -- ---------------------------------------------------------------- history
@@ -1089,7 +1102,7 @@ local function drawHistory(c, st, bw, bh)
   end
 end
 
-function page.onTab(st) st.scroll, st.markErr, st.marked = 0, nil, nil end
+function page.onTab(st) st.scroll, st.markErr = 0, nil end
 function page.render(c, st, bw, bh, o, ow, oh)
   st.tab = st.tab or "raid"
   if st.tab == "review" then drawReview(c, st, bw, bh)

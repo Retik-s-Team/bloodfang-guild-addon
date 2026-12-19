@@ -243,6 +243,16 @@ local function yes(fn, ...)
   if not ok or (ns.unusable and ns.unusable(v)) then return nil end
   return v and true or false
 end
+local function selfRosterName()
+  local pg = call(UnitGUID, "player")
+  if type(pg) ~= "string" or (ns.unusable and ns.unusable(pg)) then pg = nil end
+  for _, m in ipairs(ml.roster()) do
+    if m.isMe or m.unit == "player" or (m.unit and yes(UnitIsUnit, m.unit, "player") == true) or (pg and m.guid and m.guid == pg) then
+      if m.name then return m.name end
+    end
+  end
+  return me()
+end
 local function usableStr(v)
   if ns.usableStr then return ns.usableStr(v) end
   if type(v) ~= "string" or (ns.unusable and ns.unusable(v)) or v == "" then return nil end
@@ -689,7 +699,7 @@ end
 ml.hello = hello
 function ml.hasAddon(name)
   local k = nkey(name)
-  return k ~= nil and (hasAddon[k] or k == nkey(me())) or false
+  return k ~= nil and (hasAddon[k] or sameName(name, selfRosterName() or me())) or false
 end
 
 local function itemText(p)
@@ -727,8 +737,10 @@ local function sendPrompt(p)
     end
     flush()
   end
-  local myk = fkey(me())
-  if p.all or (myk and p.set[myk]) or (promptKey(p, me()) ~= nil) then receive(p) end
+  local my = selfRosterName() or me()
+  local myk = fkey(my)
+  local rawMe = me()
+  if p.all or (myk and p.set[myk]) or (promptKey(p, my) ~= nil) or (rawMe and promptKey(p, rawMe) ~= nil) then receive(p) end
   -- Raiders without the addon: one raid-chat line for this round, naming them and what to type.
   local noAddon = {}
   for _, n in ipairs(p.names) do if not ml.hasAddon(n) then noAddon[#noAddon + 1] = n end end
@@ -766,20 +778,25 @@ local function open(k, kind, names, f)
     end
   end
   if f.all then
-    local my = me()
+    local my = selfRosterName() or me()
     local myk = fkey(my)
     if myk and not p.set[myk] then
       local already = false
       local myg = call(UnitGUID, "player")
+      if type(myg) ~= "string" or (ns.unusable and ns.unusable(myg)) then myg = nil end
       for _, m in ipairs(ml.roster()) do
-        if m.unit == "player" or (m.unit and yes(UnitIsUnit, m.unit, "player")) or (myg and m.guid and m.guid == myg) then
+        if m.isMe or m.unit == "player" or (m.unit and yes(UnitIsUnit, m.unit, "player") == true) or (myg and m.guid and m.guid == myg) then
           local mf = fkey(m.name)
           if mf and p.set[mf] then already = true break end
         end
       end
-      if not already then
+      if not already and not myk:find("%s") then
         local matches = 0
-        for _, n in ipairs(p.names) do if sameName(n, my) then matches = matches + 1 end end
+        for _, m in ipairs(ml.roster()) do
+          local mf = fkey(m.name)
+          local notMe = (m.unit and yes(UnitIsUnit, m.unit, "player") == false) or (myg and m.guid and m.guid ~= myg)
+          if mf and p.set[mf] and not notMe and sameName(m.name, my) then matches = matches + 1 end
+        end
         if matches == 1 then already = true end
       end
       if not already then
@@ -1009,7 +1026,7 @@ end
 function ml.onRoll(who, roll, lo, hi)
   -- this raider's own roll: dismiss their local prompt immediately when it matches a valid range for the round
   local mine = ml.myPrompt and ml.myPrompt()
-  if mine and not mine.myRoll and sameName(who, me()) and lo == 1 and (hi == 100 or hi == 99) then
+  if mine and not mine.myRoll and sameName(who, selfRosterName()) and lo == 1 and (hi == 100 or hi == 99) then
     local valid = (mine.kind == "R" and hi == 100)
       or (mine.kind == "B" and (hi == 100 or hi == 99))
       or (mine.kind == "M" and hi == 100)
@@ -1118,7 +1135,7 @@ end
 -- prompts with the same id add names.
 function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
   local mine = names == "*"
-  local my = me()
+  local my = selfRosterName() or me()
   local list = {}
   for n in tostring(names):gmatch("[^,]+") do list[#list + 1] = n if my and sameName(n, my) then mine = true end end
   local p = inbox[pid]
@@ -1156,7 +1173,8 @@ function ml.answer(pid, what)
   p.dismissed = true
   if what == "pass" then
     local m = ml.mlName()
-    if m and sameName(m, me()) then ml.onPass(me()) end
+    local my = selfRosterName() or me()
+    if m and my and sameName(m, my) then ml.onPass(my) end
   else
     local hi = (what == "os") and 99 or 100
     p.rolled = hi
@@ -1200,7 +1218,7 @@ local function onChat(msg, sender)
   if ns.unusable(msg) or ns.unusable(sender) or type(msg) ~= "string" then return end
   if msg:lower():gsub("^%s+", ""):gsub("%s+$", "") ~= "pass" then return end
   local mine = ml.myPrompt and ml.myPrompt()
-  if mine and sameName(sender, me()) then
+  if mine and sameName(sender, selfRosterName()) then
     mine.answered = mine.answered or "pass"
     mine.dismissed = true
     changed()

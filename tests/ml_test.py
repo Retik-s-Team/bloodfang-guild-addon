@@ -2099,13 +2099,297 @@ def r30_in_bag_timer_expiry(label):
           label, "R30 8b wishlist rank timer expiry with no rolls stays in Decide · 1", counts8b)
 
 
+def r31_msos_surname_trade_and_reconcile(label):
+    """Surname ML roll completion, shared-first-name prompt isolation, TRADE_SHOW surname/UnitIsUnit/deferred auto-slotting,
+    manual drag-to-trade without duplicate double-counting, and dynamic bag reconciliation."""
+    lua, ns, _ = rt(label)
+    ev(lua, """function(ns)
+      E2E_NAME = "Testalpha"
+      E2E_RAID = {
+        { "Testalpha Surname", "PRIEST", E2E_GUID, 2, true },
+        { "Testbeta Surname", "WARLOCK", "Player-4395-00000021", 0, false },
+      }
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = {
+        { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 },
+        { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootAllToSelf()
+      E2E_FIRE("LOOT_CLOSED")
+    end""", ns)
+    pending = L(ev(lua, "function(ns) return ns.loot.bagQueue('pending') end", ns))
+    by_id = {e["itemId"]: e["rowKey"] for e in pending}
+
+    # 1. ML wins MS/OS roll from in-bag dialog: no phantom given-name entry, finishes immediately on last roll
+    k1 = by_id[19137]
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k1)
+    pnames = L(ev(lua, "function(ns) return ns.ml.openPrompt().names end", ns))
+    check(pnames == ["Testalpha Surname", "Testbeta Surname"],
+          label, "R31 MS/OS prompt does not append duplicate given-name entry for surname ML", pnames)
+    sys_roll(lua, "Testalpha Surname", 63)
+    sys_roll(lua, "Testbeta Surname", 1)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None,
+          label, "R31 MS/OS prompt closes immediately once all raiders roll (no waiting for timer)")
+    r1 = row(lua, ns, k1)
+    check((r1.get("decision"), r1.get("wname"), r1.get("roll")) == ("ms-roll", "Testalpha Surname", 63),
+          label, "R31 MS/OS immediately awards to ML winner", r1)
+
+    # 2. Other raider wins MS/OS roll: finishes immediately and transitions bag entry to Ready to trade
+    k2 = by_id[19138]
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k2)
+    sys_roll(lua, "Testalpha Surname", 22)
+    sys_roll(lua, "Testbeta Surname", 88)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None,
+          label, "R31 MS/OS closes immediately when non-ML raider wins")
+    e2 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k2))
+    check(e2 is not None and e2["state"] == "decided" and e2["recipientName"] == "Testbeta Surname",
+          label, "R31 non-ML MS/OS winner immediately moves to Ready to trade", e2)
+
+    # 3. Offline raider in raid does not stall MS/OS prompt completion
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testalpha Surname", "PRIEST", E2E_GUID, 2, true },
+        { "Testbeta Surname", "WARLOCK", "Player-4395-00000021", 0, false },
+        { "Testoffline Raider", "MAGE", "Player-4395-00000022", 0, false },
+      }
+      local origGRRI = GetRaidRosterInfo
+      GetRaidRosterInfo = function(i)
+        local a, b, c, d, e, f, g, on, dead, role, isML = origGRRI(i)
+        if i == 3 then on = false end
+        return a, b, c, d, e, f, g, on, dead, role, isML
+      end
+      E2E_LOOT = { { item = 19139, name = "Flameguard Gauntlets", quality = 4, icon = 132960 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+    end""", ns)
+    k3 = L(ev(lua, "function(ns) return ns.loot.bagQueue('pending') end", ns))[0]["rowKey"]
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k3)
+    pnames3 = L(ev(lua, "function(ns) return ns.ml.openPrompt().names end", ns))
+    check(pnames3 == ["Testalpha Surname", "Testbeta Surname"],
+          label, "R31 MS/OS prompt excludes offline raid members", pnames3)
+    sys_roll(lua, "Testalpha Surname", 15)
+    sys_roll(lua, "Testbeta Surname", 74)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None,
+          label, "R31 MS/OS finishes immediately without waiting on offline raider")
+
+    # 4. Two raiders sharing ML's given name:
+    #    4a. Other raider rolling or typing 'pass' in chat must NOT dismiss ML's own roll prompt!
+    #    4b. ML passing via ml.answer() + other rolling -> immediate award to Ready to trade (not selfWon).
+    lua2, ns2, _ = rt(label)
+    ev(lua2, """function(ns)
+      E2E_NAME = "Testalpha"
+      E2E_RAID = {
+        { "Testalpha Surname", "PRIEST", E2E_GUID, 2, true },
+        { "Testalpha Other", "ROGUE", "Player-4395-00000031", 0, false },
+      }
+      GiveMasterLoot = function(slot, i) E2E_FIRE("LOOT_SLOT_CLEARED", slot) end
+      E2E_LOOT = { { item = 19140, name = "Cauterizing Band", quality = 4, icon = 133345 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+    end""", ns2)
+    k4 = L(ev(lua2, "function(ns) return ns.loot.bagQueue('pending') end", ns2))[0]["rowKey"]
+    ev(lua2, "function(ns, k) ns.ml.msosStart(k) end", ns2, k4)
+    pnames4 = L(ev(lua2, "function(ns) return ns.ml.openPrompt().names end", ns2))
+    check(pnames4 == ["Testalpha Surname", "Testalpha Other"],
+          label, "R31 MS/OS with shared first name has exact 2 raiders", pnames4)
+    sys_roll(lua2, "Testalpha Other", 52)
+    check(ev(lua2, "function(ns) return ns.ml.myPrompt() ~= nil end", ns2) is True,
+          label, "R31 shared first name: other raider rolling must NOT dismiss ML's own roll prompt")
+    pid4 = ev(lua2, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns2)
+    ev(lua2, "function(ns, pid) ns.ml.answer(pid, 'pass') end", ns2, pid4)
+    check(ev(lua2, "function(ns) return ns.ml.openPrompt() end", ns2) is None,
+          label, "R31 shared first name ML pass + other roll finishes immediately")
+    e4 = L(ev(lua2, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns2, k4))
+    check(e4 is not None and e4["state"] == "decided" and e4["recipientName"] == "Testalpha Other",
+          label, "R31 shared first name winner lands in Ready to trade (not selfWon)", e4)
+
+    # 5. Missing/secret UnitIsUnit & UnitGUID on raid1 still deduplicates surname ML in group.members()
+    mems5 = L(ev(lua2, """function(ns)
+      E2E_RAID = {
+        { "Testalpha Surname", "PRIEST", nil, 2, true },
+        { "Testbeta Surname", "WARLOCK", nil, 0, false },
+      }
+      local origUIU = UnitIsUnit
+      UnitIsUnit = function() return nil end
+      local out = ns.group.members()
+      UnitIsUnit = origUIU
+      return out
+    end""", ns2))
+    check([m["name"] for m in mems5] == ["Testalpha Surname", "Testbeta Surname"] and mems5[0].get("isMe") is True,
+          label, "R31 group.members deduplicates surname ML when UnitIsUnit/GUID unavailable", mems5)
+
+    # 6. TRADE_SHOW auto-slotting when UnitName("npc") omits WoW Forever surname (and via UnitIsUnit / deferred retry)
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testalpha Surname", "PRIEST", E2E_GUID, 2, true },
+        { "Testbeta Surname", "WARLOCK", "Player-4395-00000021", 0, false },
+        { "Testbeta Other", "MAGE", "Player-4395-00000029", 0, false },
+      }
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 19138, hyperlink = "|cffa335ee|Hitem:19138::::::::60:::::|h[Band of Sulfuras]|h|r", stackCount = 1, isLocked = false },
+          [2] = { itemID = 19139, hyperlink = "|cffa335ee|Hitem:19139::::::::60:::::|h[Flameguard Gauntlets]|h|r", stackCount = 1, isLocked = false },
+        },
+      }
+      E2E_TRADE_SLOTS, E2E_PICKUPS, E2E_CLICKS, E2E_CURSOR = {}, {}, {}, nil
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+        PickupContainerItem = function(b, s) E2E_PICKUPS[#E2E_PICKUPS + 1] = { bag = b, slot = s } E2E_CURSOR = E2E_BAGS[b] and E2E_BAGS[b][s] end,
+      }
+      GetTradePlayerItemLink = function(s) return E2E_TRADE_SLOTS[s] end
+      ClickTradeButton = function(s) E2E_CLICKS[#E2E_CLICKS + 1] = s if E2E_CURSOR then E2E_TRADE_SLOTS[s] = E2E_CURSOR.hyperlink E2E_CURSOR = nil end end
+      CursorHasItem = function() return E2E_CURSOR ~= nil end
+      ClearCursor = function() E2E_CURSOR = nil end
+      -- 6a. UnitName("npc") returns given name only ("Testbeta"), UnitGUID("npc") nil, unambiguous decided recipient "Testbeta Surname"
+      local origUN = UnitName
+      UnitName = function(u) if u == "npc" then return "Testbeta" end return origUN(u) end
+      E2E_FIRE("TRADE_SHOW")
+      UnitName = origUN
+    end""", ns)
+    p6a = L(lua.globals().E2E_PICKUPS)
+    ts6a = L(ev(lua, "function(ns) return ns.loot.tradeStatus('Testbeta Surname') end", ns))
+    check([(p["bag"], p["slot"]) for p in p6a] == [(0, 1), (0, 2)] and ts6a.get("reason") == "trading",
+          label, "R31 TRADE_SHOW auto-slots when UnitName('npc') omits surname", p6a, ts6a)
+    lua.globals().E2E_FIRE("TRADE_REQUEST_CANCEL")
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+
+    # 6b. Shared first-word recipients + UnitIsUnit("npc", "raid2") resolves exact partner even if UnitName("npc") is secret/nil
+    ev(lua, """function(ns)
+      E2E_TRADE_SLOTS, E2E_PICKUPS, E2E_CLICKS, E2E_CURSOR = {}, {}, {}, nil
+      local origUN, origUIU = UnitName, UnitIsUnit
+      UnitName = function(u) if u == "npc" then return nil end return origUN(u) end
+      UnitIsUnit = function(a, b) if (a == "npc" and b == "raid2") or (b == "npc" and a == "raid2") then return true end return origUIU(a, b) end
+      E2E_FIRE("TRADE_SHOW")
+      UnitName, UnitIsUnit = origUN, origUIU
+    end""", ns)
+    p6b = L(lua.globals().E2E_PICKUPS)
+    check([(p["bag"], p["slot"]) for p in p6b] == [(0, 1), (0, 2)],
+          label, "R31 TRADE_SHOW auto-slots via UnitIsUnit('npc', unit) even when UnitName('npc') is nil", p6b)
+    lua.globals().E2E_FIRE("TRADE_REQUEST_CANCEL")
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+
+    # 6c. Deferred retry when TradeFrameRecipientNameText populates right after TRADE_SHOW
+    ev(lua, """function(ns)
+      E2E_TRADE_SLOTS, E2E_PICKUPS, E2E_CLICKS, E2E_CURSOR = {}, {}, {}, nil
+      local tfText = nil
+      TradeFrameRecipientNameText = { GetText = function() return tfText end }
+      local origUN = UnitName
+      UnitName = function(u) if u == "npc" then return nil end return origUN(u) end
+      E2E_FIRE("TRADE_SHOW")
+      tfText = "Testbeta Surname"
+      E2E_ADVANCE(1)
+      UnitName = origUN
+      TradeFrameRecipientNameText = nil
+    end""", ns)
+    p6c = L(lua.globals().E2E_PICKUPS)
+    check([(p["bag"], p["slot"]) for p in p6c] == [(0, 1), (0, 2)],
+          label, "R31 TRADE_SHOW deferred retry auto-slots once TradeFrameRecipientNameText populates", p6c)
+    lua.globals().E2E_FIRE("TRADE_REQUEST_CANCEL")
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+
+    # 6d. Manual drag-to-trade (TRADE_PLAYER_ITEM_CHANGED) auto-marks traded on completion and preserves on cancel
+    ev(lua, """function(ns)
+      E2E_TRADE_SLOTS, E2E_PICKUPS, E2E_CLICKS, E2E_CURSOR = {}, {}, {}, nil
+      local origUN = UnitName
+      UnitName = function(u) if u == "npc" then return "Someoneelse" end return origUN(u) end
+      E2E_FIRE("TRADE_SHOW")
+      E2E_TRADE_SLOTS[1] = E2E_BAGS[0][1].hyperlink
+      E2E_FIRE("TRADE_PLAYER_ITEM_CHANGED", 1)
+      E2E_FIRE("TRADE_REQUEST_CANCEL")
+      E2E_FIRE("TRADE_CLOSED")
+      UnitName = origUN
+    end""", ns)
+    check(len(L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))) == 2,
+          label, "R31 manual drag-to-trade cancel keeps both items in Ready to trade")
+    ev(lua, """function(ns)
+      E2E_TRADE_SLOTS = {}
+      local origUN = UnitName
+      UnitName = function(u) if u == "npc" then return "Someoneelse" end return origUN(u) end
+      E2E_FIRE("TRADE_SHOW")
+      E2E_TRADE_SLOTS[1] = E2E_BAGS[0][1].hyperlink
+      E2E_FIRE("TRADE_PLAYER_ITEM_CHANGED", 1)
+      E2E_FIRE("UI_INFO_MESSAGE", 1, "Trade complete.")
+      E2E_FIRE("TRADE_CLOSED")
+      E2E_BAGS[0][1] = nil
+      UnitName = origUN
+    end""", ns)
+    rem6d = L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))
+    check(len(rem6d) == 1 and rem6d[0]["itemId"] == 19139,
+          label, "R31 manual drag-to-trade completion auto-marks item traded", rem6d)
+
+    # 6e. Out-of-band bag removal: cursor pickup must NOT clear; leaving bags on BAG_UPDATE_DELAYED auto-marks traded
+    ev(lua, """function()
+      E2E_CURSOR = E2E_BAGS[0][2]
+      E2E_BAGS[0][2] = nil
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+    end""")
+    check(len(L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))) == 1,
+          label, "R31 item held on cursor is NOT falsely cleared by bag reconciliation")
+    ev(lua, """function()
+      E2E_CURSOR = nil
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+    end""")
+    check(len(L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))) == 0,
+          label, "R31 item leaving bags automatically marks it traded on BAG_UPDATE_DELAYED")
+
+    # 7. Duplicate item copies for TWO different recipients: auto-slotting 1 copy for recipient A + TRADE_PLAYER_ITEM_CHANGED
+    #    must NOT double-count recipient B's copy into manualSlotted!
+    ev(lua, """function(ns)
+      local origGRRI = GetRaidRosterInfo
+      GetRaidRosterInfo = function(i)
+        local m = E2E_RAID[i]
+        if not m then return nil end
+        return m[1], m[4] or 0, 1, 60, m[2], m[2], "Molten Core", true, false, nil, m[5] and true or false
+      end
+      E2E_LOOT = {
+        { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 },
+        { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootAllToSelf()
+      E2E_FIRE("LOOT_CLOSED")
+      local pend = ns.loot.bagQueue("pending")
+      ns.ml.record(pend[1].rowKey, { decision = "ms-roll", name = "Testbeta Surname", roll = 90 })
+      ns.ml.record(pend[2].rowKey, { decision = "ms-roll", name = "Testbeta Other", roll = 85 })
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 19138, hyperlink = "|cffa335ee|Hitem:19138::::::::60:::::|h[Band of Sulfuras]|h|r", stackCount = 1, isLocked = false },
+          [2] = { itemID = 19138, hyperlink = "|cffa335ee|Hitem:19138::::::::60:::::|h[Band of Sulfuras]|h|r", stackCount = 1, isLocked = false },
+        },
+      }
+      E2E_TRADE_SLOTS, E2E_PICKUPS, E2E_CLICKS, E2E_CURSOR = {}, {}, {}, nil
+      local origUN = UnitName
+      UnitName = function(u) if u == "npc" then return "Testbeta Surname" end return origUN(u) end
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_PLAYER_ITEM_CHANGED", 1)
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("UI_INFO_MESSAGE", 1, "Trade complete.")
+      E2E_FIRE("TRADE_CLOSED")
+      E2E_BAGS[0][1] = nil
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+      UnitName = origUN
+    end""", ns)
+    rem7 = L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))
+    check(len(rem7) == 1 and rem7[0]["recipientName"] == "Testbeta Other",
+          label, "R31 duplicate auto-slotted item does not double-count second recipient's copy on trade complete", rem7)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
          r21_forever_surnames, r22_bind_types, r23_dismiss_prompt_on_answer,
          r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
          r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
-         r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry]
+         r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
+         r31_msos_surname_trade_and_reconcile]
 
 
 def main():
