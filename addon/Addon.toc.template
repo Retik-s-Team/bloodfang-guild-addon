@@ -20,10 +20,12 @@ Specs.lua
 Outbox.lua
 Sync.lua
 Signup.lua
+TestRaids.lua
 Loot.lua
 MasterLoot.lua
 Relay.lua
 UI\Kit.lua
+UI\Confirm.lua
 UI\Window.lua
 UI\Home.lua
 UI\Characters.lua

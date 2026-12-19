@@ -6,6 +6,7 @@ S2  LOOT_OPENED with a secret GetLootSourceInfo GUID and secret target GUID/name
     after the boss from ENCOUNTER_END.
 S3  Secret chat messages (CHAT_MSG_LOOT / CHAT_MSG_SYSTEM) are ignored without error; usable values behave as before
     (the target GUID is kept as the boss source when the target name matches the encounter).
+Runs with the test-raid flag off (release behaviour) and on.
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -71,8 +72,8 @@ UnitName = function(u) if u == 'target' then return E2E_TARGET_NAME end return o
 ''' % (DUO_GUID, SECRET_GUID, SECRET_NAME)
 
 
-def setup(label):
-    lua, ns = harness.new(label, t0=T_BASE + 60, feed_lua=make_feed())
+def setup(label, flag):
+    lua, ns = harness.new(label, t0=T_BASE + 60, feed_lua=make_feed(), test_raids=flag)
     harness.login(lua)
     lua.execute(SECRETS)
     lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
@@ -100,32 +101,32 @@ def saved_has_secret(lua):
     end''')()
 
 
-def s1_encounter_end_secret_target(label):
-    lua, ns = setup(label)
+def s1_encounter_end_secret_target(label, flag):
+    lua, ns = setup(label, flag)
     err = fire(lua, "ENCOUNTER_END", 482, "Magistrate Barthilas", 1, 5, 1)
-    check(err is None, label, "S1 ENCOUNTER_END raised", err)
+    check(err is None, label, flag, "S1 ENCOUNTER_END raised", err)
     st = list(lua.eval("function(ns) local s = ns.loot.current() return s ~= nil, s and s.instance, s and s.bosses end")(ns))
-    check(st == [True, "Upper Blackrock Spire", 1], label, "S1 boss kill counted and session started", st)
-    check(not saved_has_secret(lua), label, "S1 secret stored in SavedVariables")
+    check(st == [True, "Upper Blackrock Spire", 1], label, flag, "S1 boss kill counted and session started", st)
+    check(not saved_has_secret(lua), label, flag, "S1 secret stored in SavedVariables")
     # A second kill still counts.
     lua.globals().E2E_ADVANCE(60)
     err = fire(lua, "ENCOUNTER_END", 483, "Ramstein the Gorger", 1, 5, 1)
-    check(err is None, label, "S1 second ENCOUNTER_END raised", err)
-    check(lua.eval("function(ns) return ns.loot.current().bosses end")(ns) == 2, label, "S1 second kill counted")
+    check(err is None, label, flag, "S1 second ENCOUNTER_END raised", err)
+    check(lua.eval("function(ns) return ns.loot.current().bosses end")(ns) == 2, label, flag, "S1 second kill counted")
 
 
-def s2_loot_open_secret_source(label):
-    lua, ns = setup(label)
-    check(fire(lua, "ENCOUNTER_END", 482, "Magistrate Barthilas", 1, 5, 1) is None, label, "S2 setup")
+def s2_loot_open_secret_source(label, flag):
+    lua, ns = setup(label, flag)
+    check(fire(lua, "ENCOUNTER_END", 482, "Magistrate Barthilas", 1, 5, 1) is None, label, flag, "S2 setup")
     lua.execute("""
       E2E_SECRET_SRC = E2E_SECRET('%s')
       GetLootSourceInfo = function() return E2E_SECRET_SRC end
       E2E_LOOT = { { item = 13359, name = 'Crown of Tyranny', quality = 4, link = '|cffa335ee|Hitem:13359::::::::60:::::|h[Crown of Tyranny]|h|r' } }
     """ % SECRET_GUID)
     err = fire(lua, "LOOT_OPENED")
-    check(err is None, label, "S2 LOOT_OPENED raised", err)
+    check(err is None, label, flag, "S2 LOOT_OPENED raised", err)
     st = list(lua.eval("function(ns) local s = ns.loot.current() return s and #s.rows, s and s.rows[1] and s.rows[1].boss, s and s.rows[1] and s.rows[1].item end")(ns))
-    check(st == [1, "Magistrate Barthilas", 13359], label, "S2 loot recorded with ENCOUNTER_END boss name", st)
+    check(st == [1, "Magistrate Barthilas", 13359], label, flag, "S2 loot recorded with ENCOUNTER_END boss name", st)
     lua.globals().E2E_FIRE("LOOT_CLOSED")
     # No loot source at all, secret target: target fallback must not raise either.
     lua.globals().E2E_ADVANCE(5)
@@ -134,30 +135,31 @@ def s2_loot_open_secret_source(label):
       E2E_LOOT = { { item = 13360, name = 'Gift of the Elven Magi', quality = 4, link = '|cffa335ee|Hitem:13360::::::::60:::::|h[Gift of the Elven Magi]|h|r' } }
     """)
     err = fire(lua, "LOOT_OPENED")
-    check(err is None, label, "S2 LOOT_OPENED without source raised", err)
+    check(err is None, label, flag, "S2 LOOT_OPENED without source raised", err)
     lua.globals().E2E_FIRE("LOOT_CLOSED")
-    check(not saved_has_secret(lua), label, "S2 secret stored in SavedVariables")
+    check(not saved_has_secret(lua), label, flag, "S2 secret stored in SavedVariables")
 
 
-def s3_secret_chat_and_usable_target(label):
-    lua, ns = setup(label)
-    check(fire(lua, "ENCOUNTER_END", 482, "Magistrate Barthilas", 1, 5, 1) is None, label, "S3 setup")
+def s3_secret_chat_and_usable_target(label, flag):
+    lua, ns = setup(label, flag)
+    check(fire(lua, "ENCOUNTER_END", 482, "Magistrate Barthilas", 1, 5, 1) is None, label, flag, "S3 setup")
     err1 = fire(lua, "CHAT_MSG_LOOT", lua.eval("function() return E2E_SECRET('DruidDuo receives loot: secret.') end")())
     err2 = fire(lua, "CHAT_MSG_SYSTEM", lua.eval("function() return E2E_SECRET('DruidDuo rolls 55 (1-100)') end")())
-    check(err1 is None and err2 is None, label, "S3 secret chat raised", err1, err2)
+    check(err1 is None and err2 is None, label, flag, "S3 secret chat raised", err1, err2)
     # Usable target whose name matches the encounter: unchanged behaviour, kill counted.
     lua.globals().E2E_ADVANCE(60)
     lua.execute("E2E_TARGET_GUID = 'Creature-0-1-229-1-10435-00000078' E2E_TARGET_NAME = 'Magistrate Barthilas'")
     err = fire(lua, "ENCOUNTER_END", 482, "Magistrate Barthilas", 1, 5, 1)
-    check(err is None, label, "S3 usable ENCOUNTER_END raised", err)
-    check(lua.eval("function(ns) return ns.loot.current().bosses end")(ns) == 2, label, "S3 usable kill counted")
+    check(err is None, label, flag, "S3 usable ENCOUNTER_END raised", err)
+    check(lua.eval("function(ns) return ns.loot.current().bosses end")(ns) == 2, label, flag, "S3 usable kill counted")
 
 
 def main():
     for label in ("luajit", "lua51"):
-        for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target):
-            fn(label)
-    print("secret-value tests passed (3 x 2 runtimes)")
+        for flag in (False, True):
+            for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target):
+                fn(label, flag)
+    print("secret-value tests passed (3 x 2 flags x 2 runtimes)")
 
 
 if __name__ == "__main__":

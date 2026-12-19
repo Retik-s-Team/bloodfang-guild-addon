@@ -248,7 +248,7 @@ ns.commands.export = function(arg)
 end
 ns.commands.help = function()
   local c = ns.cmd
-  ns.print(("%s (window) · %s link <code> · %s import · %s export [gbank|recipes] · %s ranks · %s location on|off · %s where · %s version"):format(c, c, c, c, c, c, c, c)
+  ns.print(("%s (window) · %s loot · %s link <code> · %s import · %s export [gbank|recipes] · %s ranks · %s location on|off · %s where · %s version"):format(c, c, c, c, c, c, c, c, c)
     .. (#ns.slash > 1 and (" (or " .. table.concat(ns.slash, ", ", 2) .. ")") or ""))
 end
 -- One SlashCmdList key per addon (its folder name), with every configured command as SLASH_<KEY>1..n.
@@ -293,6 +293,23 @@ function ns.usableStr(v)
   if type(v) ~= "string" or ns.unusable(v) or v == "" then return nil end
   return v
 end
+-- Normalized character-name key for matching across WoW APIs: strips "-Realm" and any WoW Forever space-separated
+-- surname, returning the lowercased given name (or nil if unusable/empty).
+function ns.nameKey(name)
+  local s = ns.usableStr(name)
+  if not s then return nil end
+  local first = s:match("^%s*([^%-%s]+)")
+  return first and first:lower() or nil
+end
+-- Full character-name key preserving spaces: trims whitespace, strips "-Realm" suffix, and lowercases.
+function ns.fullNameKey(name)
+  local s = ns.usableStr(name)
+  if not s then return nil end
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  s = s:match("^([^%-]+)") or s
+  s = s:gsub("%s+$", "")
+  return s ~= "" and s:lower() or nil
+end
 
 -- Client API shims (WoW Forever / Midnight C_* namespaces with Classic Era global fallbacks).
 local function pass(ok, ...) if ok then return ... end end
@@ -300,17 +317,21 @@ function ns.getLootMethod()
   local fn = (C_PartyInfo and C_PartyInfo.GetLootMethod) or GetLootMethod
   if type(fn) ~= "function" then return nil end
   local ok, method, party, raid = pcall(fn)
-  if not ok then return nil end
+  if not ok or ns.unusable(method) then return nil end
   if method == "master" or (Enum and Enum.LootMethod and method == Enum.LootMethod.Masterlooter) or method == 2 then
     return "master", party, raid
   end
   return method, party, raid
 end
+-- The group's loot threshold (0 Poor .. 5 Legendary), or nil when the client doesn't give a usable number. Tries the
+-- C_PartyInfo function first, then the global, so a client that has the first but returns nothing still gets read.
 function ns.getLootThreshold()
-  local fn = (C_PartyInfo and C_PartyInfo.GetLootThreshold) or GetLootThreshold
-  if type(fn) ~= "function" then return nil end
-  local ok, th = pcall(fn)
-  if ok and type(th) == "number" then return th end
+  for _, fn in ipairs({ C_PartyInfo and C_PartyInfo.GetLootThreshold or false, GetLootThreshold or false }) do
+    if type(fn) == "function" then
+      local ok, th = pcall(fn)
+      if ok and type(th) == "number" and not ns.unusable(th) then return th end
+    end
+  end
   return nil
 end
 function ns.getItemInfo(...)
@@ -322,6 +343,191 @@ function ns.sendChat(msg, chatType, language, target)
   local fn = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
   if type(fn) ~= "function" then return false end
   return (pcall(fn, msg, chatType, language, target))
+end
+
+-- Unified raid/party group helper (returns the same record shape for both raid and 5-man party; every client API call is
+-- guarded so Classic Era and WoW Forever builds with missing globals never error).
+local group = {}
+ns.group = group
+local function gCall(fn, ...) if type(fn) ~= "function" then return nil end return pass(pcall(fn, ...)) end
+local function gNum(fn, ...)
+  if type(fn) ~= "function" then return 0 end
+  local ok, n = pcall(fn, ...)
+  if not ok or ns.unusable(n) then return 0 end
+  return tonumber(n) or 0
+end
+local function gYes(fn, ...)
+  if type(fn) ~= "function" then return nil end
+  local ok, v = pcall(fn, ...)
+  if not ok or ns.unusable(v) then return nil end
+  return v and true or false
+end
+local function gShort(name)
+  if name == nil or ns.unusable(name) or type(name) ~= "string" or name == "" then return nil end
+  return name:match("^([^%-]+)") or name
+end
+local function gUnitName(unit)
+  local n = gCall(UnitName, unit)
+  if type(n) == "string" and not ns.unusable(n) and n ~= "" and n ~= UNKNOWNOBJECT then return n end
+  return nil
+end
+local function gUnitClass(unit)
+  local _, c = gCall(UnitClass, unit)
+  if type(c) == "string" and not ns.unusable(c) and c ~= "" then return c end
+  return nil
+end
+local function gUnitGuid(unit)
+  local g = gCall(UnitGUID, unit)
+  if type(g) == "string" and not ns.unusable(g) and g ~= "" then return g end
+  return nil
+end
+function group.isInRaid()
+  local v = gYes(IsInRaid)
+  if v ~= nil then return v end
+  return gNum(GetNumRaidMembers) > 0
+end
+function group.isInGroup()
+  local v = gYes(IsInGroup)
+  if v ~= nil then return v end
+  return gNum(GetNumGroupMembers) > 0 or gNum(GetNumRaidMembers) > 0 or gNum(GetNumPartyMembers) > 0
+end
+-- Members in the party or raid, the player included (0 when solo).
+function group.size()
+  if type(GetNumGroupMembers) == "function" then return gNum(GetNumGroupMembers) end
+  local r = gNum(GetNumRaidMembers)
+  if r > 0 then return r end
+  local p = gNum(GetNumPartyMembers)
+  return p > 0 and p + 1 or 0
+end
+function group.chatChannel()
+  if group.isInRaid() then return "RAID" end
+  if group.isInGroup() then return "PARTY" end
+  return nil
+end
+-- Current master looter when loot method is "master": shortName, unit, isMe.
+-- In a raid (or whenever raid > 0), resolve the raid index before party == 0: on WoW Forever,
+-- C_PartyInfo.GetLootMethod() returns (2, 0, <raidIndex>) even on non-master-looter raid members.
+function group.masterLooter()
+  local method, party, raid = ns.getLootMethod()
+  if method ~= "master" then return nil end
+  local raidIdx = (type(raid) == "number" and not ns.unusable(raid) and raid > 0) and raid or nil
+  local partyIdx = (type(party) == "number" and not ns.unusable(party)) and party or nil
+  if raidIdx ~= nil then
+    local unit = "raid" .. raidIdx
+    local isMeVal = gYes(UnitIsUnit, unit, "player")
+    local n = gUnitName(unit)
+    if not n and type(GetRaidRosterInfo) == "function" then
+      local rn = gCall(GetRaidRosterInfo, raidIdx)
+      if type(rn) == "string" and not ns.unusable(rn) and rn ~= "" then n = rn end
+    end
+    local isMe
+    if isMeVal ~= nil then
+      isMe = isMeVal
+    else
+      local ug, pg = gUnitGuid(unit), gUnitGuid("player")
+      local pn = gUnitName("player")
+      if ug and pg then
+        isMe = (ug == pg)
+      elseif n and pn then
+        local nk, pk = ns.fullNameKey(n), ns.fullNameKey(pn)
+        isMe = (nk ~= nil and nk == pk)
+      else
+        isMe = false
+      end
+    end
+    if not n and isMe then n = gUnitName("player") end
+    return gShort(n), unit, isMe
+  end
+  if partyIdx == 0 then
+    return gShort(gUnitName("player")), "player", true
+  end
+  if partyIdx ~= nil and partyIdx > 0 then
+    local unit = "party" .. partyIdx
+    return gShort(gUnitName(unit)), unit, false
+  end
+  return nil
+end
+-- Members in the current raid or party: { { name, guid, class, unit, isML }, ... }.
+-- Raid path preserves GetRaidRosterInfo / raid1..N order and fields; party path reads player + party1..4.
+function group.members()
+  local out = {}
+  local method, mlParty, mlRaid = ns.getLootMethod()
+  local mlRaidIdx = (type(mlRaid) == "number" and not ns.unusable(mlRaid) and mlRaid > 0) and mlRaid or nil
+  local mlPartyIdx = (type(mlParty) == "number" and not ns.unusable(mlParty)) and mlParty or nil
+  if group.isInRaid() then
+    local n = group.size()
+    local limit = n > 0 and n or 40
+    local pg = gUnitGuid("player")
+    local pn = gShort(gUnitName("player"))
+    local pnKey = ns.fullNameKey(pn)
+    local pnFirst = ns.nameKey and ns.nameKey(pn)
+    local pnHasSpace = pnKey and pnKey:find("%s") ~= nil
+    local hasMe = false
+    local surnameMeIdx, surnameMeCount = nil, 0
+    for i = 1, limit do
+      local unit = "raid" .. i
+      local rname, _, _, _, _, rclass, rzone, ronline, _, _, isML = gCall(GetRaidRosterInfo, i)
+      local name = (type(rname) == "string" and not ns.unusable(rname) and rname ~= "") and rname or nil
+      local class = (type(rclass) == "string" and not ns.unusable(rclass) and rclass ~= "") and rclass or nil
+      local isMeVal
+      if type(UnitIsUnit) == "function" then
+        local okMe, rawMe = pcall(UnitIsUnit, unit, "player")
+        if okMe and type(rawMe) == "boolean" and not ns.unusable(rawMe) then isMeVal = rawMe end
+      end
+      local isMeUnit = isMeVal == true
+      if not name then name = gUnitName(unit) end
+      if not name and isMeUnit then name = gUnitName("player") end
+      if name then
+        if not class then class = gUnitClass(unit) or (isMeUnit and gUnitClass("player") or nil) end
+        local sn = gShort(name)
+        local ug = gUnitGuid(unit) or (isMeUnit and pg or nil)
+        local isMeEntry = isMeUnit or (ug and pg and ug == pg) or (sn and pnKey and ns.fullNameKey(sn) == pnKey)
+        if isMeEntry then hasMe = true end
+        local notMe = (isMeVal == false) or (ug ~= nil and pg ~= nil and ug ~= pg)
+        if not isMeEntry and not notMe and pnFirst and sn then
+          local snKey = ns.fullNameKey(sn)
+          local snHasSpace = snKey and snKey:find("%s") ~= nil
+          if ns.nameKey(sn) == pnFirst and not (pnHasSpace and snHasSpace) then
+            surnameMeIdx, surnameMeCount = #out + 1, surnameMeCount + 1
+          end
+        end
+        local mlFlag = (not ns.unusable(isML)) and isML == true
+        local online = true
+        if not isMeEntry then
+          if not ns.unusable(ronline) and ronline == false then online = false
+          elseif gYes(UnitIsConnected, unit) == false then online = false
+          elseif not ns.unusable(rzone) and type(rzone) == "string" and rzone:lower() == "offline" then online = false end
+        end
+        out[#out + 1] = { name = sn, guid = ug, class = class, unit = unit, online = online, isMe = isMeEntry == true,
+          isML = mlFlag or (method == "master" and mlRaidIdx == i) }
+      elseif i > n then
+        break
+      end
+    end
+    if not hasMe and surnameMeCount == 1 and surnameMeIdx then
+      out[surnameMeIdx].isMe = true
+      out[surnameMeIdx].online = true
+      hasMe = true
+    end
+    if not hasMe and pn then
+      local _, _, meML = group.masterLooter()
+      out[#out + 1] = { name = pn, guid = pg, class = gUnitClass("player"), unit = "player", online = true, isMe = true, isML = meML == true }
+    end
+  else
+    local pn = gUnitName("player")
+    out[1] = { name = gShort(pn), guid = gUnitGuid("player"), class = gUnitClass("player"), unit = "player", online = true, isMe = true,
+      isML = (method == "master" and mlPartyIdx == 0) }
+    for i = 1, 4 do
+      local unit = "party" .. i
+      local n = gUnitName(unit)
+      if n then
+        local conn = gYes(UnitIsConnected, unit)
+        out[#out + 1] = { name = gShort(n), guid = gUnitGuid(unit), class = gUnitClass(unit), unit = unit, online = (conn ~= false), isMe = false,
+          isML = (method == "master" and mlPartyIdx == i) }
+      end
+    end
+  end
+  return out
 end
 ev:SetScript("OnEvent", function(_, event, ...) for _, fn in ipairs(ns.events[event]) do fn(...) end end)
 -- This WoW account's id: random, made once, kept in the account-wide SavedVariables. It doesn't use math.random, so the
@@ -342,7 +548,8 @@ ns.on("ADDON_LOADED", function(name)
   d.chars, d.outbox, d.settings = d.chars or {}, d.outbox or {}, d.settings or {}
   d.toons, d.relay, d.verified = d.toons or {}, d.relay or {}, d.verified or {}
   d.feedCache = d.feedCache or { guild = {}, chars = {} }
-  d.loot = d.loot or { sessions = {} }
+  d.loot = d.loot or { sessions = {}, bagQueue = {} }
+  d.loot.bagQueue = d.loot.bagQueue or {}
   d.repairWarn = d.repairWarn or {}
   if type(d.account) ~= "string" or not d.account:match("^%x+$") then d.account = newAccountId() end
   if d.settings.location == nil then d.settings.location = true end -- on by default, opt-out (SPEC §18)

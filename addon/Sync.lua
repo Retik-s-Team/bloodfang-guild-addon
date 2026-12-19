@@ -75,23 +75,6 @@ local function store(s, from)
   d.verified[vkey(s)] = { scope = s.scope, t = s.t, sig = s.sig }
 end
 
--- Whether `playerGuid` is listed in the `wishlists` section's `viewers` array (SPEC 3.8.5 / C2).
--- An old site feed without `viewers` treats it as empty (no relay).
-function feed.wishlistViewer(s, playerGuid)
-  if type(playerGuid) ~= "string" or playerGuid == "" then return false end
-  local data
-  if type(s) == "table" and type(s.body) == "string" then
-    if s == sections.wishlists then data = feed.get("wishlists") else data = ns.jsonDecode(s.body) end
-  elseif s == nil then
-    data = feed.get("wishlists")
-  end
-  if type(data) ~= "table" or type(data.viewers) ~= "table" then return false end
-  for _, g in ipairs(data.viewers) do
-    if g == playerGuid then return true end
-  end
-  return false
-end
-
 -- Offers a section from Feed.lua ("file") or a relay ("relay:<sender>"). Returns "queued", "used" or why it was dropped.
 function feed.offer(s, from)
   if not feed.available() then return "nokey" end
@@ -99,8 +82,6 @@ function feed.offer(s, from)
   local relayed = from and from:sub(1, 6) == "relay:"
   local list = scopeGuids(s.scope)
   if list and (relayed or not list[guid()]) then return "scope" end
-  -- Relayed wishlists are accepted only when this character's GUID is listed in `viewers` (SPEC 3.8.5 / C2).
-  if relayed and s.name == "wishlists" and not feed.wishlistViewer(s, guid()) then return "scope" end
   local have = sections[s.name]
   if have and (have.t > s.t or (have.t == s.t and have.rev == s.rev)) then return "older" end
   if ns.toHex(ns.sha256(s.body)):sub(1, 16) ~= s.rev:lower() then return "rev" end
@@ -173,18 +154,33 @@ function feed.load()
     local fetched = tonumber(F.fetched)
     feed.file = { fetched = fetched, kid = F.kid }
     if feed.available() and F.kid == feed.kid() then
-      -- Evict cached chars: sections omitted by a newer Feed.lua snapshot (A19: e.g. demoted officer or unlinked char).
+      -- Evict cached guild and chars: sections omitted by a newer Feed.lua snapshot (A19: e.g. demoted officer, unlinked
+      -- char, or a guild section like wishlists no longer served by the site). Keep any cached guild section whose own
+      -- timestamp is newer than this file's `fetched` (e.g. received via relay after Feed.lua was written).
       local prevFetched = tonumber(d.feedCache.fileFetched) or 0
       local g = guid()
-      if fetched and fetched >= prevFetched and g then
-        local presentChars = {}
+      if fetched and fetched >= prevFetched then
+        local presentGuild, presentChars = {}, {}
         for _, s in ipairs(F.sections) do
           if type(s) == "table" and type(s.name) == "string" and type(s.scope) == "string" then
-            local sg = scopeGuids(s.scope)
-            if sg and sg[g] then presentChars[s.name] = true end
+            if s.scope == "guild" then
+              presentGuild[s.name] = true
+            elseif g then
+              local sg = scopeGuids(s.scope)
+              if sg and sg[g] then presentChars[s.name] = true end
+            end
           end
         end
-        if type(d.feedCache.chars[g]) == "table" then
+        if type(d.feedCache.guild) == "table" then
+          for name, s in pairs(d.feedCache.guild) do
+            local st = type(s) == "table" and tonumber(s.t) or 0
+            if not presentGuild[name] and st <= fetched then
+              d.feedCache.guild[name] = nil
+              if sections[name] and sections[name].scope == "guild" then sections[name] = nil end
+            end
+          end
+        end
+        if g and type(d.feedCache.chars[g]) == "table" then
           for name in pairs(d.feedCache.chars[g]) do
             if not presentChars[name] then
               d.feedCache.chars[g][name] = nil
@@ -349,31 +345,38 @@ function feed.upcoming(n, at)
   while n and #out > n do table.remove(out) end
   return out
 end
--- The raid night a loot list belongs to (SPEC 3.6.3: [start - 1 h, end + 4 h]): raid, event id.
+-- The raid night a loot list belongs to (SPEC 3.6.3: [start - 1 h, end + 4 h]): raid, event id, occurrence.
 -- When multiple raids overlap, prefer one matching the current instance and the player's roster membership.
-function feed.raidAt(at, instanceName, playerGuid)
+-- opts (all optional) make the match strict, for "is this group a scheduled guild raid?":
+--   instance: only a raid whose instance is instanceName (the name must be given);
+--   member: only a raid the player is signed up for or is on the roster of (playerGuid).
+function feed.raidAt(at, instanceName, playerGuid, opts)
+  opts = opts or {}
   local inst = type(instanceName) == "string" and instanceName:gsub("\226\128\153", "'"):lower() or nil
-  local bestRaid, bestEv, bestScore, bestDist
+  local bestRaid, bestEv, bestOcc, bestScore, bestDist
   for _, r in ipairs(feed.raids()) do
     for _, e in ipairs(r.next or {}) do
       if not e.cancelled and at >= (e.start or 0) - 3600 and at <= (e["end"] or 0) + 4 * 3600 then
         local score = 0
-        if inst and type(r.instance) == "string" and r.instance:gsub("\226\128\153", "'"):lower() == inst then
-          score = score + 2
-        end
+        local sameInstance = inst and type(r.instance) == "string" and r.instance:gsub("\226\128\153", "'"):lower() == inst
+        if sameInstance then score = score + 2 end
+        local onRoster = false
         if playerGuid then
           for _, m in ipairs(feed.roster(r.group)) do
-            if m.guid == playerGuid then score = score + 1 break end
+            if m.guid == playerGuid then onRoster = true score = score + 1 break end
           end
         end
-        local dist = math.abs(at - (e.start or 0))
-        if not bestRaid or score > bestScore or (score == bestScore and dist < bestDist) then
-          bestRaid, bestEv, bestScore, bestDist = r, e.event, score, dist
+        local member = onRoster or feed.mySignup(r.group) ~= nil
+        if (not opts.instance or sameInstance) and (not opts.member or member) then
+          local dist = math.abs(at - (e.start or 0))
+          if not bestRaid or score > bestScore or (score == bestScore and dist < bestDist) then
+            bestRaid, bestEv, bestOcc, bestScore, bestDist = r, e.event, e, score, dist
+          end
         end
       end
     end
   end
-  return bestRaid, bestEv
+  return bestRaid, bestEv, bestOcc
 end
 
 ns.on("PLAYER_LOGIN", function() feed.load() end)
