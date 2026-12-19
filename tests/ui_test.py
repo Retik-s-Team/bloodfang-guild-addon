@@ -5354,11 +5354,213 @@ def t_ml_bag_msos_award_and_recipe(label):
     check(not errors(ns), label, "bag-msos-award-and-recipe zero errors", errors(ns))
 
 
+def t_ml_bag_timer_expiry(label):
+    """Regression UI test for roll timer expiry on in-bag items: non-ML top roller moves to Ready to trade with Trade
+    button (open dialog auto-switch, closed dialog auto-open, delayed C_Timer ticker expiry, and secret raid names
+    root cause), no rolls stays in Decide, ML top roller completes without trade, and in-bag recipe moves to Ready to trade."""
+    lua, ns = F.build(label, "ml-e")
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml One"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testafk Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 } -- BoP
+      E2E_ITEMS[13495] = { "Recipe: Flask of Titans", 4, 134939, 0 } -- non-BoP recipe
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testml One"
+      E2E_FIRE("START_LOOT_ROLL", 1, 180000) -- 3-minute roll timer
+      E2E_IN_RANGE = { raid2 = true }
+      CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
+      InitiateTrade = function(u) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = u end
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+
+    # 1. In-bag BoP item, MS/OS roll with two rollers (non-ML MS 67 vs ML MS 10), 3rd AFK -> timer expires
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    bp = ns.ui.bagPopup
+    check(shown(bp) and text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "timer-expiry-1: Decide · 1 before roll")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    check(text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "timer-expiry-1: still open waiting for timer")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "timer-expiry-1: timer expiry switches to Ready to trade · 1",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testbank Two" and text(bagw(ns, "tr1I1N")) == "[Chasm Walkers]"
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "timer-expiry-1: Ready to trade shows Testbank Two + Trade button", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "timer-expiry-1 text_problems", text_problems(lua, ns))
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+
+    # 1b. Closed dialog before timer expiry -> timer expiry auto-opens Ready to trade · 1
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    ns.ui.hideBagQueue()
+    check(not shown(bp), label, "timer-expiry-1b: dialog closed before expiry")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "timer-expiry-1b: timer expiry auto-opens Ready to trade · 1")
+    check(not text_problems(lua, ns), label, "timer-expiry-1b text_problems", text_problems(lua, ns))
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+
+    # 2. Delayed C_Timer.After (ticker expires overdue prompt via expirePrompts before drawBagQueue -> no canvas corruption)
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    ev(lua, """function(ns)
+      local origAfter = C_Timer.After
+      C_Timer.After = function() end -- simulate missed/delayed C_Timer.After
+      ns.ml.msosStart(ns.loot.bagQueue("pending")[1].rowKey)
+      C_Timer.After = origAfter
+    end""", ns)
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    lua.globals().E2E_ADVANCE(183)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "timer-expiry-2: ticker expiry cleanly switches to Ready to trade · 1 without corruption")
+    check(not text_problems(lua, ns), label, "timer-expiry-2 text_problems", text_problems(lua, ns))
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+
+    # 3. Root-cause UI test: secret raid member names on WoW Forever -> non-ML MS 67 + ML MS 10 -> timer expires -> Ready to trade · 1!
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, """function()
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+      E2E_ORIG_UN_T30 = UnitName
+      E2E_ORIG_GRI_T30 = GetRaidRosterInfo
+      local SECRET = setmetatable({}, { __index = function() error("secret") end })
+      issecretvalue = function(v) return rawequal(v, SECRET) end
+      canaccessvalue = function(v) return not rawequal(v, SECRET) end
+      UnitName = function(u) if u == "player" or u == "raid1" then return E2E_ORIG_UN_T30(u) end return SECRET end
+      GetRaidRosterInfo = function(i)
+        if i == 1 then return E2E_ORIG_GRI_T30(1) end
+        if i == 2 then return SECRET, 0, 1, 60, "Warrior", "WARRIOR", "Zone", true, false, nil, false end
+      end
+    end""")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two",
+          label, "timer-expiry-3: secret raid names still award non-ML MS 67 to Ready to trade · 1 (never vanishes)",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(not text_problems(lua, ns), label, "timer-expiry-3 text_problems", text_problems(lua, ns))
+    ev(lua, """function()
+      UnitName = E2E_ORIG_UN_T30
+      GetRaidRosterInfo = E2E_ORIG_GRI_T30
+      issecretvalue = nil
+      canaccessvalue = nil
+    end""")
+    click(bagw(ns, "tr1I1Done"))
+    ns.ui.hideBagQueue()
+
+    # 4. Timer expiry with NO rolls -> item stays in Decide · 1 (unresolved) so ML can still decide it
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testafk Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabDecideBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "timer-expiry-4: no rolls keeps item in Decide · 1",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(shown(bagw(ns, "noLine")) and "Nobody rolled." in text(bagw(ns, "noLine").label)
+          and bagw(ns, "msos").IsEnabled(bagw(ns, "msos"))
+          and bagw(ns, "de").IsEnabled(bagw(ns, "de"))
+          and shown(bagw(ns, "tracker")),
+          label, "timer-expiry-4: Nobody rolled banner and decision actions stay available")
+    check(not text_problems(lua, ns), label, "timer-expiry-4 text_problems", text_problems(lua, ns))
+
+    # 5. Timer expiry where ML is the top roller -> completes without a trade (Decide · 0, Ready to trade · 0)
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 84 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 12 (1-100)")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0"
+          and shown(bagw(ns, "bagEmpty")),
+          label, "timer-expiry-5: ML winning completes without trade",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(not text_problems(lua, ns), label, "timer-expiry-5 text_problems", text_problems(lua, ns))
+    ns.ui.hideBagQueue()
+
+    # 6. Recipe/pattern held in bags -> MS/OS timer expiry moves to Ready to trade · 1 with Trade button
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 13495, name = "Recipe: Flask of Titans", quality = 4, icon = 134939 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    check(text(bagw(ns, "bagBadge").label) == "In your bags", label, "timer-expiry-6: recipe has no BoP timer")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 73 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 19 (1-100)")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and text(bagw(ns, "tr1I1N")) == "[Recipe: Flask of Titans]"
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "timer-expiry-6: in-bag recipe timer expiry moves to Ready to trade · 1 with Trade button")
+    check(not text_problems(lua, ns), label, "timer-expiry-6 text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "bag-timer-expiry zero errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

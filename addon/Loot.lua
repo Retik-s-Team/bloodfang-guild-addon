@@ -624,6 +624,10 @@ function loot.edit(k, f)
     r.wname = cleanWinnerName(cleanW or n)
     if not r.wname then local c = ns.feed.linkedChar(f.winner) r.wname = c and cleanWinnerName(c.name) end
   elseif cleanW and cleanW ~= r.wname then
+    if r.wname and fullNameKey(cleanW) ~= fullNameKey(r.wname) then
+      if r.winner and r.sentAt and not r.was then r.was = r.winner end
+      r.winner = nil
+    end
     r.wname = cleanW
   end
   if f.boss ~= nil and f.boss ~= r.boss then
@@ -1672,13 +1676,34 @@ do
     return math.max(0, (entry.lootedAt or 0) + BOP_WINDOW - now())
   end
 
+  local function isSelfRecipient(recipGuid, recipName)
+    local myg = myGuid()
+    if recipGuid and myg then
+      return recipGuid == myg
+    end
+    local rf = recipName and fullNameKey(recipName) or nil
+    if not rf then return false end
+    local myFull = myFullKey()
+    if myFull and rf == myFull then return true end
+    if ns.group and ns.group.members then
+      for _, m in ipairs(ns.group.members()) do
+        if type(m.name) == "string" and fullNameKey(m.name) == rf then
+          if m.unit == "player" or (m.unit and call(UnitIsUnit, m.unit, "player") == true) or (myg and m.guid and m.guid == myg) then
+            return true
+          end
+          return false
+        end
+      end
+    end
+    return false
+  end
+
   -- Called whenever a loot row is decided or edited: updates any matching bag-queue entry.
   function loot.onRowDecided(k)
     if not k then return end
     local r = loot.row(k)
     if not r or not (r.decision or r.winner or r.wname) then return end
     if ns.ml and ns.ml.closePrompt then ns.ml.closePrompt(k) end
-    local myFull, myg = myFullKey(), myGuid()
     local movedToDecided = false
     for _, e in ipairs(bagList()) do
       local editable = e.state ~= "traded" or (e.tradeMeta and e.tradeMeta.selfWon)
@@ -1708,13 +1733,9 @@ do
         e.destinationKind = destKind
         e.decisionLabel = formatDecisionLabel(r)
         e.tradeMeta = e.tradeMeta or {}
-        local effGuid = recipGuid or r.winner
-        local isSelf = false
-        if effGuid and myg then
-          isSelf = (effGuid == myg)
-        elseif recipName and myFull then
-          isSelf = (fullNameKey(recipName) == myFull)
-        end
+        local sameRowWinner = (not recipName) or (not r.wname) or (fullNameKey(recipName) == fullNameKey(r.wname))
+        local effGuid = recipGuid or (sameRowWinner and r.winner or nil)
+        local isSelf = isSelfRecipient(effGuid, recipName)
         if isSelf then
           e.state = "traded"
           e.tradeMeta.selfWon = true

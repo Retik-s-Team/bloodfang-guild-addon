@@ -688,6 +688,7 @@ local function ensureTicker()
   local any = api("ml", "myPrompt") ~= nil or api("ml", "openPrompt") ~= nil or (bagPop ~= nil and bagPop:IsShown())
   if any and not ticker and C_Timer and C_Timer.NewTicker then
     ticker = C_Timer.NewTicker(1, function()
+      api("ml", "expirePrompts")
       UI.drawPrompt()
       if pop and pop:IsShown() then UI.drawPopup() end
       if bagPop and bagPop:IsShown() then UI.drawBagQueue() end

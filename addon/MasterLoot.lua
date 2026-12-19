@@ -425,18 +425,30 @@ function ml.closePrompt(k)
     p.open = false
     it.last = p.id
     if send then send(table.concat({ ml.MSG.ended, V, p.id }, ":")) end
-    if ml.endPrompt then ml.endPrompt(p.id) end
+    if ml.endPrompt then ml.endPrompt(p.id, true) end
   end
 end
-function ml.openPrompt()
+function ml.expirePrompts()
+  local toClose, toFinish = {}, {}
   for pid, p in pairs(prompts) do
     if p.open then
       local r = loot.row(p.k)
       if not r or r.gone or r.decision or r.winner then
-        ml.closePrompt(p.k)
+        toClose[#toClose + 1] = p.k
       elseif p.endsAt and clock() > p.endsAt + 1 and finish then
-        finish(pid)
-      else
+        toFinish[#toFinish + 1] = pid
+      end
+    end
+  end
+  for _, k in ipairs(toClose) do ml.closePrompt(k) end
+  for _, pid in ipairs(toFinish) do finish(pid) end
+  if #toClose > 0 and #toFinish == 0 then changed() end
+end
+function ml.openPrompt()
+  for _, p in pairs(prompts) do
+    if p.open then
+      local r = loot.row(p.k)
+      if r and not r.gone and not r.decision and not r.winner and not (p.endsAt and clock() > p.endsAt + 1) then
         return p
       end
     end
@@ -744,7 +756,8 @@ local function open(k, kind, names, f)
   local r = loot.row(k)
   local it = itemOf(k)
   local p = { id = ns.randomHex(3), k = k, item = r.item, iname = r.name, kind = kind, names = {}, set = {}, answers = {}, rolls = {},
-    secs = ml.rollTime(), rank = f.rank, tied = f.tied, round = f.round or 1, all = f.all, open = true, link = slotLink(k) }
+    secs = ml.rollTime(), rank = f.rank, tied = f.tied, round = f.round or 1, all = f.all, incompleteRoster = f.incompleteRoster and true or false,
+    open = true, link = slotLink(k) }
   for _, n in ipairs(names) do
     local fk = fkey(n)
     if fk and not p.set[fk] then
@@ -816,6 +829,7 @@ local function nextRank(k)
   return true, "prompt"
 end
 function ml.rankStart(k)
+  ml.expirePrompts()
   local r = loot.row(k)
   if not r then return nil, "row" end
   if r.decision then return nil, "decided" end
@@ -830,6 +844,7 @@ end
 -- MS / OS for every raider present. Locked while a present listed raider with priority hasn't passed, unless a reason is
 -- given (the override, rules 9). Returns true, or nil and "decided", "council", "busy", "locked" or "reason".
 function ml.msosStart(k, reason)
+  ml.expirePrompts()
   local r = loot.row(k)
   if not r then return nil, "row" end
   if r.decision then return nil, "decided" end
@@ -847,12 +862,14 @@ function ml.msosStart(k, reason)
     busy.open = false
     itemOf(k).prompt = nil
     send(table.concat({ ml.MSG.ended, V, busy.id }, ":"))
-    ml.endPrompt(busy.id)
+    ml.endPrompt(busy.id, true)
   end
   hello()
   local it = itemOf(k)
   it.early = early
-  open(k, "B", onlineNamesOf(ml.roster()), { all = true })
+  local roster = ml.roster()
+  local groupSize = (ns.group and ns.group.size and ns.group.size()) or #roster
+  open(k, "B", onlineNamesOf(roster), { all = true, incompleteRoster = groupSize > #roster })
   return true
 end
 
@@ -876,7 +893,7 @@ finish = function(pid)
   p.open = false
   for _, n in ipairs(p.names) do local fk = fkey(n) if fk and not p.answers[fk] then p.answers[fk] = "timeout" end end
   send(table.concat({ ml.MSG.ended, V, p.id }, ":"))
-  ml.endPrompt(p.id)
+  ml.endPrompt(p.id, true)
   local it = itemOf(p.k)
   if it.prompt == p.id then it.prompt = nil end
   it.last = p.id
@@ -928,8 +945,39 @@ end
 ml.finish = finish
 
 local function allAnswered(p)
+  if p.incompleteRoster then return false end
   for _, n in ipairs(p.names) do local fk = fkey(n) if fk and not p.answers[fk] then return false end end
   return true
+end
+local function ensurePromptMember(p, who)
+  local n = promptKey(p, who)
+  if n and p.set[n] then return n end
+  if not p.all then return nil end
+  local m = ml.inRaid(who)
+  if m and m.name then
+    local fk = fkey(m.name)
+    if fk then
+      if not p.set[fk] then
+        p.names[#p.names + 1] = m.name
+        p.set[fk] = m.name
+      end
+      return fk
+    end
+  end
+  local roster = ml.roster()
+  local groupSize = (ns.group and ns.group.size and ns.group.size()) or #roster
+  if p.incompleteRoster or groupSize > #roster then
+    local s = short(who)
+    local fk = fkey(s)
+    if fk then
+      if not p.set[fk] then
+        p.names[#p.names + 1] = s
+        p.set[fk] = s
+      end
+      return fk
+    end
+  end
+  return nil
 end
 local ROLL_RANK = { MS = 4, OS = 3, Roll = 2, Pass = 1 }
 local function rollBetter(a, b)
@@ -973,22 +1021,10 @@ function ml.onRoll(who, roll, lo, hi)
       changed()
     end
   end
+  ml.expirePrompts()
   local p = ml.openPrompt()
   if not p then return false end
-  local n = promptKey(p, who)
-  if not (n and p.set[n]) and p.all then
-    local m = ml.inRaid(who)
-    if m and m.name then
-      local fk = fkey(m.name)
-      if fk then
-        if not p.set[fk] then
-          p.names[#p.names + 1] = m.name
-          p.set[fk] = m.name
-        end
-        n = fk
-      end
-    end
-  end
+  local n = ensurePromptMember(p, who)
   if not (n and p.set[n]) then return false end
   if p.answers[n] then return true end
   local kind
@@ -1004,9 +1040,10 @@ function ml.onRoll(who, roll, lo, hi)
 end
 -- Pass: the raider's addon (MLA) or "pass" in raid chat.
 function ml.onPass(who)
+  ml.expirePrompts()
   local p = ml.openPrompt()
   if not p then return false end
-  local n = promptKey(p, who)
+  local n = ensurePromptMember(p, who)
   if not (n and p.set[n]) or p.answers[n] then return false end
   p.answers[n] = "pass"
   addRoll(p, n, { name = p.set[n], kind = "Pass", at = now(), round = p.round })
@@ -1032,7 +1069,7 @@ function ml.awardRoll(k, who)
   if p.open then
     p.open = false
     send(table.concat({ ml.MSG.ended, V, p.id }, ":"))
-    ml.endPrompt(p.id)
+    ml.endPrompt(p.id, true)
     if it.prompt == p.id then it.prompt = nil end
     it.last = p.id
   end
@@ -1096,9 +1133,9 @@ function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
   changed()
   return p
 end
-function ml.endPrompt(pid)
+function ml.endPrompt(pid, quiet)
   local p = inbox[pid]
-  if p and not p.done then p.done = true changed() end
+  if p and not p.done then p.done = true if not quiet then changed() end end
 end
 -- The prompt this raider answers now (newest open one), or nil.
 function ml.myPrompt()

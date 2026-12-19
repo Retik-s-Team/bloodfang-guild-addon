@@ -1837,13 +1837,275 @@ def r29_in_bag_msos_award_and_recipes(label):
           label, "R29 1e 2-person party in-bag MS/OS moves to Ready to trade with party1 tradeable", e_pb, ts_pb)
 
 
+def r30_in_bag_timer_expiry(label):
+    """Timer-expiry handling for in-bag items: non-ML winner -> Ready to trade, secret raid names root cause,
+    no rolls / all pass -> stays in Decide, ML top roller -> completes without trade, wishlist rank roll expiry,
+    in-bag recipe expiry, loot.edit stale-GUID cleanup, and overdue expirePrompts outside openPrompt."""
+    lua, ns, _ = rt(label)
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml One"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testafk Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 } -- BoP
+      E2E_ITEMS[13495] = { "Recipe: Flask of Titans", 4, 134939, 0 } -- non-BoP recipe
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testml One"
+      E2E_FIRE("START_LOOT_ROLL", 1, 180000) -- 3-minute roll timer
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+    end""", ns)
+
+    # 1. In-bag BoP item, MS/OS roll with 2 rollers (non-ML MS 67 vs ML MS 10, 3rd member AFK) -> timer expires -> Ready to trade
+    k1 = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k1) is True, label, "R30 1 msosStart")
+    sys_roll(lua, "Testbank Two", 67)
+    sys_roll(lua, "Testml One", 10)
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True,
+          label, "R30 1 still open before 3m timer expiry")
+    lua.globals().E2E_ADVANCE(181)
+    r1 = row(lua, ns, k1)
+    e1 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k1))
+    counts1 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
+    check((r1["decision"], r1["wname"], r1["roll"]) == ("ms-roll", "Testbank Two", 67),
+          label, "R30 1 timer expiry records non-ML top roller", r1)
+    check(e1 is not None and e1["state"] == "decided" and e1["recipientName"] == "Testbank Two"
+          and counts1 == {"total": 1, "pending": 0, "decided": 1},
+          label, "R30 1 timer expiry moves item to Ready to trade · 1", e1, counts1)
+    ev(lua, "function(ns, id) ns.loot.markBagTraded(id, 'test') end", ns, e1["id"])
+
+    # 2. Root-cause: secret raid member names on WoW Forever (GetNumGroupMembers=2, raid2 name is secret)
+    # Non-ML rolls MS 67, ML rolls MS 10 -> non-ML roll MUST be recorded (not dropped), MUST NOT early-resolve on ML alone,
+    # and on timer expiry awards non-ML to Ready to trade · 1 (never self-awarded/vanishing)!
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+      E2E_ORIG_UN_R30 = UnitName
+      E2E_ORIG_GRI_R30 = GetRaidRosterInfo
+      local SECRET = setmetatable({}, { __index = function() error("secret") end })
+      issecretvalue = function(v) return rawequal(v, SECRET) end
+      canaccessvalue = function(v) return not rawequal(v, SECRET) end
+      UnitName = function(u) if u == "player" or u == "raid1" then return E2E_ORIG_UN_R30(u) end return SECRET end
+      GetRaidRosterInfo = function(i)
+        if i == 1 then return E2E_ORIG_GRI_R30(1) end
+        if i == 2 then return SECRET, 0, 1, 60, "Warrior", "WARRIOR", "Zone", true, false, nil, false end
+      end
+    end""", ns)
+    k2 = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k2) is True, label, "R30 2 secret-roster msosStart")
+    sys_roll(lua, "Testml One", 10)
+    # Must NOT auto-finish early on ML's roll alone while incompleteRoster is true!
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True,
+          label, "R30 2 incomplete secret roster does not prematurely self-award on ML roll alone")
+    sys_roll(lua, "Testbank Two", 67)
+    lua.globals().E2E_ADVANCE(181)
+    r2 = row(lua, ns, k2)
+    e2 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k2))
+    check((r2["decision"], r2["wname"], r2["roll"]) == ("ms-roll", "Testbank Two", 67),
+          label, "R30 2 secret-roster non-ML MS 67 recorded and awarded on timer expiry", r2)
+    check(e2 is not None and e2["state"] == "decided" and e2["recipientName"] == "Testbank Two",
+          label, "R30 2 secret-roster winner moves to Ready to trade · 1", e2)
+    ev(lua, """function(ns, id)
+      UnitName = E2E_ORIG_UN_R30
+      GetRaidRosterInfo = E2E_ORIG_GRI_R30
+      issecretvalue = nil
+      canaccessvalue = nil
+      ns.loot.markBagTraded(id, "test")
+    end""", ns, e2["id"])
+
+    # 3. Timer expiry with NO rolls (and with everyone passing) -> item stays in Decide · 1 (never vanishes)
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testafk Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+    end""", ns)
+    k3 = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k3)
+    lua.globals().E2E_ADVANCE(181)
+    r3 = row(lua, ns, k3)
+    e3 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k3))
+    counts3 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
+    check(r3.get("decision") is None and r3.get("winner") is None
+          and e3 is not None and e3["state"] == "pending" and counts3 == {"total": 1, "pending": 1, "decided": 0},
+          label, "R30 3 no-rolls timer expiry keeps item in Decide · 1", r3, e3, counts3)
+    # Everyone passing also keeps item in Decide · 1
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k3)
+    lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testml One")
+    lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testbank Two")
+    lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testafk Three")
+    counts3b = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
+    check(counts3b == {"total": 1, "pending": 1, "decided": 0},
+          label, "R30 3b all-pass keeps item in Decide · 1", counts3b)
+
+    # 4. Timer expiry where ML is the top roller -> completes without a trade (Decide · 0, Ready to trade · 0)
+    # Also test when UnitName("player") omits surname and UnitGUID is secret!
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k3)
+    sys_roll(lua, "Testml One", 88)
+    sys_roll(lua, "Testbank Two", 22)
+    ev(lua, """function()
+      E2E_ORIG_UN_R30B = UnitName
+      E2E_ORIG_UG_R30B = UnitGUID
+      E2E_ORIG_UIU_R30B = UnitIsUnit
+      UnitName = function(u) if u == "player" then return "Testml" end return E2E_ORIG_UN_R30B(u) end
+      UnitGUID = function() return nil end
+      UnitIsUnit = function(a, b) return (a == "raid1" and b == "player") or (a == "player" and b == "raid1") or a == b end
+    end""")
+    lua.globals().E2E_ADVANCE(181)
+    ev(lua, "function() UnitName = E2E_ORIG_UN_R30B UnitGUID = E2E_ORIG_UG_R30B UnitIsUnit = E2E_ORIG_UIU_R30B end")
+    r4 = row(lua, ns, k3)
+    counts4 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
+    traded4 = L(ev(lua, "function(ns) return ns.loot.bagQueue('traded') end", ns))
+    check((r4["decision"], r4["wname"], r4["roll"]) == ("ms-roll", "Testml One", 88),
+          label, "R30 4 ML top roller recorded", r4)
+    check(counts4 == {"total": 0, "pending": 0, "decided": 0}
+          and any(e["rowKey"] == k3 and e["tradeMeta"].get("selfWon") is True for e in traded4),
+          label, "R30 4 ML self-win completes without trade even with surname mismatch + nil GUID", counts4, traded4)
+
+    # 5. loot.edit reassigning a self-won row to a non-ML winner whose GUID is nil/secret clears stale r.winner
+    ev(lua, """function()
+      E2E_ORIG_UG_R30C = UnitGUID
+      UnitGUID = function(u) if u == "player" then return E2E_GUID end return nil end
+    end""")
+    ev(lua, "function(ns, k) ns.loot.edit(k, { wname = 'Testbank Two' }) end", ns, k3)
+    ev(lua, "function() UnitGUID = E2E_ORIG_UG_R30C end")
+    r5 = row(lua, ns, k3)
+    e5 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k3))
+    check(r5.get("winner") != ev(lua, "function() return E2E_GUID end")
+          and e5 is not None and e5["state"] == "decided" and e5["recipientName"] == "Testbank Two",
+          label, "R30 5 loot.edit clears stale ML GUID and moves item to Ready to trade", r5, e5)
+    ev(lua, "function(ns, id) ns.loot.markBagTraded(id, 'test') end", ns, e5["id"])
+
+    # 6. In-bag recipe (bindType 0) timer expiry -> Ready to trade · 1, and no-rolls keeps in Decide with Bank allowed
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 13495, name = "Recipe: Flask of Titans", quality = 4, icon = 134939 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+    end""", ns)
+    k_rec = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_rec)
+    lua.globals().E2E_ADVANCE(181)
+    check(L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns)) == {"total": 1, "pending": 1, "decided": 0},
+          label, "R30 6a recipe no-rolls stays in Decide · 1")
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_rec)
+    sys_roll(lua, "Testbank Two", 73)
+    sys_roll(lua, "Testml One", 19)
+    lua.globals().E2E_ADVANCE(181)
+    e_rec = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_rec))
+    check(e_rec is not None and e_rec["state"] == "decided" and e_rec["recipientName"] == "Testbank Two"
+          and e_rec["isBoP"] is False,
+          label, "R30 6b in-bag recipe timer expiry moves to Ready to trade · 1", e_rec)
+    ev(lua, "function(ns, id) ns.loot.markBagTraded(id, 'test') end", ns, e_rec["id"])
+
+    # 7. Overdue prompt expiry via ml.expirePrompts() (delayed C_Timer.After) resolves cleanly; openPrompt stays read-only
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+    end""", ns)
+    k7 = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    ev(lua, """function(ns, k)
+      local origAfter = C_Timer.After
+      C_Timer.After = function() end
+      ns.ml.msosStart(k)
+      C_Timer.After = origAfter
+    end""", ns, k7)
+    sys_roll(lua, "Testbank Two", 67)
+    sys_roll(lua, "Testml One", 10)
+    # Advance clock past endsAt + 1 without firing timers/tickers to verify openPrompt is read-only before expirePrompts runs
+    ev(lua, "function() E2E_ADV = E2E_ADV + 183 end")
+    check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None
+          and row(lua, ns, k7).get("decision") is None,
+          label, "R30 7 openPrompt is read-only for overdue prompt")
+    ev(lua, "function(ns) ns.ml.expirePrompts() end", ns)
+    e7 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k7))
+    check(e7 is not None and e7["state"] == "decided" and e7["recipientName"] == "Testbank Two",
+          label, "R30 7 expirePrompts awards non-ML top roller to Ready to trade · 1", e7)
+    ev(lua, "function(ns, id) ns.loot.markBagTraded(id, 'test') end", ns, e7["id"])
+
+    # 8. In-bag wishlist rank roll timer expiry: non-ML top roller moves to Ready to trade; nobody rolling stays in Decide
+    ev(lua, """function(ns)
+      E2E_ITEMS[19145] = { "Test Wishlist Boots", 4, 132541, 1 }
+      local w = ns.feed.get("wishlists")
+      w.lists[#w.lists + 1] = { guid = "Player-4395-00000031", name = "Testbank Two", class = "WARRIOR", priority = true,
+        entries = { { 19145, 1, 1, 0 } } }
+      w.lists[#w.lists + 1] = { guid = "Player-4395-00000032", name = "Testafk Three", class = "MAGE", priority = true,
+        entries = { { 19145, 1, 1, 0 } } }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = {
+        { item = 19145, name = "Test Wishlist Boots", quality = 4, icon = 132541 },
+        { item = 19145, name = "Test Wishlist Boots", quality = 4, icon = 132541 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootAllToSelf()
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+    end""", ns)
+    pend8 = L(ev(lua, "function(ns) return ns.loot.bagQueue('pending') end", ns))
+    k8a, k8b = pend8[0]["rowKey"], pend8[1]["rowKey"]
+    # 8a: only Testbank Two rolls, Testafk Three times out -> timer expires -> Ready to trade for Testbank Two
+    check(list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k8a)) == [True, "prompt"],
+          label, "R30 8a wishlist rankStart prompts tied raiders")
+    sys_roll(lua, "Testbank Two", 55)
+    lua.globals().E2E_ADVANCE(181)
+    e8a = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k8a))
+    check(e8a is not None and e8a["state"] == "decided" and e8a["recipientName"] == "Testbank Two",
+          label, "R30 8a wishlist rank timer expiry moves item to Ready to trade · 1", e8a)
+    ev(lua, "function(ns, id) ns.loot.markBagTraded(id, 'test') end", ns, e8a["id"])
+    # 8b: second copy (only Testafk Three left on wishlist, add a second rank-1 candidate so it prompts, nobody rolls)
+    ev(lua, """function(ns)
+      local w = ns.feed.get("wishlists")
+      w.lists[#w.lists + 1] = { guid = E2E_GUID, name = "Testml One", class = "WARLOCK", priority = true,
+        entries = { { 19145, 1, 1, 0 } } }
+    end""", ns)
+    check(list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k8b)) == [True, "prompt"],
+          label, "R30 8b wishlist rankStart prompts second copy")
+    lua.globals().E2E_ADVANCE(181)
+    counts8b = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
+    check(counts8b == {"total": 1, "pending": 1, "decided": 0}
+          and ev(lua, "function(ns, k) return ns.ml.state(k).allPassed end", ns, k8b) is True,
+          label, "R30 8b wishlist rank timer expiry with no rolls stays in Decide · 1", counts8b)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
          r21_forever_surnames, r22_bind_types, r23_dismiss_prompt_on_answer,
          r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
          r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
-         r29_in_bag_msos_award_and_recipes]
+         r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry]
 
 
 def main():
