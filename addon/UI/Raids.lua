@@ -37,13 +37,13 @@ end
 local FRESH = { fresh = { "ok", "Fresh", true }, aging = { "warn", "Aging" }, stale = { "bad", "Stale" } }
 function page.right(c, x, y, st)
   if st.view == "roster" then
-    local status = K.signupStatus(st.group)
+    local status, d = K.signupStatus(st.group)
     local r = raidOf(st.group)
     local label = (status == "signed" or status == "pending") and "Edit my signup" or "Sign up"
     local w
     if K.isStatic(r) and status ~= "pending" and status ~= "bench" then
-      -- officers set a static roster: no Sign up (nor Edit); an On roster chip when you are placed, else nothing
-      local _, lw = K.staticLabel(c, "rStatic", x, y, status, { right = true, mid = 26 })
+      -- officers set a static roster: no Sign up (nor Edit); a character-name chip (or On roster) when you are placed, else nothing
+      local _, lw = K.staticLabel(c, "rStatic", x, y, status, { right = true, mid = 26, name = K.charName(d.guid) })
       w = lw or 0
     elseif K.isStatic(r) and status == "bench" then
       local _, cw = c:chip("rBench", x, y, "mute", "On Bench", { right = true, mid = 26 })
@@ -55,8 +55,8 @@ function page.right(c, x, y, st)
     local bx = x - w - (w > 0 and 8 or 0)
     local _, bw2 = c:button("rBack", bx, y, "Back to raids", { variant = "ghost", sm = true, right = true, mid = 26,
       onClick = function() st.view, st.tab, st.group = nil, "raids", nil UI.redraw() end })
-    -- Invite all: officers who can invite (UI.canInviteAll); hidden for everyone else. While it runs for this raid the
-    -- button shows the progress and stops the run.
+    -- Invite all: raid leaders and assistants, or solo/party-leader officers (UI.canInviteAll); hidden for everyone else.
+    -- While it runs for this raid the button shows the progress and stops the run.
     if UI.canInviteAll() then
       local g = st.group
       local run = UI.inviteState(g)
@@ -91,25 +91,30 @@ end
 local function num(f, ...)
   if type(f) ~= "function" then return 0 end
   local ok, n = pcall(f, ...)
-  return ok and tonumber(n) or 0
+  if not ok or ns.unusable(n) then return 0 end
+  return tonumber(n) or 0
 end
 local function yes(f, ...)
   if type(f) ~= "function" then return nil end
   local ok, v = pcall(f, ...)
-  return ok and v and true or false
+  if not ok or ns.unusable(v) then return nil end
+  return v and true or false
 end
 local function inRaid()
+  if ns.group and ns.group.isInRaid then return ns.group.isInRaid() end
   local v = yes(IsInRaid)
   if v ~= nil then return v end
   return num(GetNumRaidMembers) > 0
 end
 local function inGroup()
+  if ns.group and ns.group.isInGroup then return ns.group.isInGroup() end
   local v = yes(IsInGroup)
   if v ~= nil then return v end
   return num(GetNumGroupMembers) > 0 or num(GetNumRaidMembers) > 0 or num(GetNumPartyMembers) > 0
 end
 -- Members in the party or raid, the player included (0 when solo).
 local function members()
+  if ns.group and ns.group.size then return ns.group.size() end
   if type(GetNumGroupMembers) == "function" then return num(GetNumGroupMembers) end
   local r = num(GetNumRaidMembers)
   if r > 0 then return r end
@@ -117,19 +122,7 @@ local function members()
   return p > 0 and p + 1 or 0
 end
 local function groupSize() return math.max(1, members()) end
-local function isLeader() return yes(UnitIsGroupLeader, "player") or false end
-local function isAssist() return yes(UnitIsGroupAssistant, "player") or false end
 local function inCombat() return yes(InCombatLockdown) or false end
-
--- Shown only to guild officers (the site's officer section, feed.isOfficer) who can invite: not in a group, the party or
--- raid leader, or a raid assistant. Everyone else doesn't see the button.
-function UI.canInviteAll()
-  if not api("feed", "isOfficer") then return false end
-  if not inGroup() then return true end
-  if isLeader() then return true end
-  if inRaid() and isAssist() then return true end
-  return false
-end
 
 local PARTY_MAX, RAID_MAX = 5, 40
 local INVITE_WAIT = 120 -- seconds a solo player's first invites have to be accepted before the rest are dropped
@@ -148,11 +141,48 @@ local function unitName(unit)
   local ok, n = pcall(UnitName, unit)
   if ok and n and not ns.unusable(n) and n ~= "" and n ~= UNKNOWNOBJECT then return n end
 end
+-- Raid roster rank for the player (2 = leader, 1 = assistant, 0 = member) as a fallback when UnitIsGroupLeader or
+-- UnitIsGroupAssistant is unavailable, errors, or returns a secret value on the Forever client.
+local function myRaidRank()
+  if not inRaid() or type(GetRaidRosterInfo) ~= "function" then return nil end
+  local me = short(unitName("player"))
+  if not me then return nil end
+  for i = 1, RAID_MAX do
+    local ok, name, rank = pcall(GetRaidRosterInfo, i)
+    if ok and name ~= nil and short(name) == me then
+      if not ns.unusable(rank) and type(rank) == "number" then return rank end
+      return nil
+    end
+  end
+  return nil
+end
+local function isLeader()
+  local v = yes(UnitIsGroupLeader, "player")
+  if v ~= nil then return v end
+  return myRaidRank() == 2
+end
+local function isAssist()
+  local v = yes(UnitIsGroupAssistant, "player")
+  if v ~= nil then return v end
+  return myRaidRank() == 1
+end
+
+-- In a raid: visible to anyone who is the raid leader or a raid assistant (regardless of the site officer section).
+-- Outside a raid: visible only to guild officers (feed.isOfficer) who are solo or the party leader.
+function UI.canInviteAll()
+  if inRaid() then return isLeader() or isAssist() end
+  if not api("feed", "isOfficer") then return false end
+  if not inGroup() then return true end
+  return isLeader()
+end
 -- Short, lower-case names of everyone in the player's party or raid (the player included): player, party1..4 and
 -- raid1..40, plus the raid roster where the client has it.
 local function groupNames()
   local out = {}
   local function add(n) local k = short(n) if k then out[k] = true end end
+  if ns.group and ns.group.members then
+    for _, m in ipairs(ns.group.members()) do add(m.name) end
+  end
   add(unitName("player"))
   for i = 1, 4 do add(unitName("party" .. i)) end
   for i = 1, RAID_MAX do add(unitName("raid" .. i)) end
@@ -661,6 +691,7 @@ local function card(c, key, x, y, w, u, h)
     cy = cy + 16
   end
   local by = cy + 26
+  if h then by = math.max(cy + 26, y + h - 32) end
   if h then
     c:box(key, x, y, w, h, "171211", "edge2")
     local status, d = K.signupStatus(r.group)
@@ -685,7 +716,7 @@ local function card(c, key, x, y, w, u, h)
       if not tip then c.w[key .. "StTip"]:Hide() end
     end
     if static and (status == "signed" or status == "none") then
-      K.staticLabel(c, key .. "St", x + 12, by, status, { mid = 22 })
+      K.staticLabel(c, key .. "St", x + 12, by, status, { mid = 22, name = who, maxW = room })
     elseif status == "signed" then
       chip("ok", (who or "Signed up") .. (d.spec and (" · " .. d.spec) or ""), who or "Signed up", { check = true, mid = 22 })
     elseif status == "pending" then
@@ -707,7 +738,7 @@ local function nights(r)
   return table.concat(out, ", ")
 end
 
-local function drawTable(c, st, y, bw, bh, list, upcomingSet)
+local function drawTable(c, st, y, bw, bh, list)
   local xs, ws = K.cols(bw, { "fr", 70, 70, 64, 150, 64 })
   c:hline("tTop", 0, y, bw)
   local hd = { "Raid", "Nights", "Mode", "Signed", "You" }
@@ -726,11 +757,11 @@ local function drawTable(c, st, y, bw, bh, list, upcomingSet)
     c:text(key .. "Nights", nights(r), xs[2], ry, { size = 12, color = "ink3", mid = 32, w = ws[2] })
     c:text(key .. "Mode", r.mode == "static" and "Static" or "Open", xs[3], ry, { size = 12, color = "ink3", mid = 32 })
     c:text(key .. "Signed", ("%d/%s"):format(r.counts and r.counts.total or 0, tostring(r.size or "?")), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 32 })
-    local status = K.signupStatus(r.group)
+    local status, d = K.signupStatus(r.group)
     if K.isStatic(r) and (status == "none" or status == "signed") then
-      K.staticLabel(c, key .. "You", xs[5], ry, status, { mid = 32 })
+      K.staticLabel(c, key .. "You", xs[5], ry, status, { mid = 32, name = K.charName(d.guid), maxW = ws[5] })
     elseif status == "none" then
-      K.raidStatusCell(c, key .. "You", xs[5], ry, r, { mid = 32, primary = upcomingSet[r.group] })
+      K.raidStatusCell(c, key .. "You", xs[5], ry, r, { mid = 32, primary = true })
       local b = c.w[key .. "YouBtn"]
       if b then b:ClearAllPoints() b:SetPoint("TOPLEFT", c.frame, "TOPLEFT", xs[5], -(ry + 5)) end
     else
@@ -769,8 +800,6 @@ local function drawList(c, st, bw, bh)
   local raids = api("feed", "raids") or {}
   local last = api("feed", "lastUpdate")
   local up = K.upcoming(3)
-  local upcomingSet = {}
-  for _, u in ipairs(up) do if not K.isStatic(u.raid) and K.signupStatus(u.raid.group) == "none" then upcomingSet[u.raid.group] = true break end end
   if st.tab ~= "mine" then
     y = c:sec("upSec", 0, y, bw, "Upcoming raids", last and ("from the site, " .. K.when(last)) or nil)
     local cw = math.floor((bw - 20) / 3)
@@ -785,7 +814,7 @@ local function drawList(c, st, bw, bh)
     if st.tab ~= "mine" or K.signupStatus(r.group) ~= "none" then list[#list + 1] = r end
   end
   y = c:sec("allSec", 0, y, bw, st.tab == "mine" and "My signups" or "All raids", #list .. " active")
-  drawTable(c, st, y, bw, bh, list, upcomingSet)
+  drawTable(c, st, y, bw, bh, list)
 end
 
 -- ---------------------------------------------------------------- c3: roster
@@ -805,23 +834,17 @@ local function selfFrame(c, key, x, y, w, h)
   c:rect(key .. "SelfL", x, y, e, h, "redHi", 1, "BORDER", 3)
   c:rect(key .. "SelfR", x + w - e, y, e, h, "redHi", 1, "BORDER", 3)
 end
--- One member in a group box or the pool. o.chipW: room kept at the right for the pool's chip; o.mine: one of your own
--- characters: the red frame and a red You chip in the role icon's place (the Signups tab still shows the role), so you
--- see at once that you're in.
+-- One member in a group box or the pool. o.mine: one of your own characters, marked by the red frame.
 local function memberRow(c, key, x, y, w, h, m, o)
   o = o or {}
-  local chipW = o.chipW or 0
-  local keep = chipW > 0 and (chipW + 4) or 0
-  if o.inGroup and not o.mine then inGroupMark(c, key, x + 1, y, w - 2, h) end
-  c:classIcon(key .. "I", x + 8, y, 14, m.class, { mid = h })
   if o.mine then
     selfFrame(c, key, x + 1, y, w - 2, h)
-    local _, cw = c:chip(key .. "You", x + w - 8 - keep, y, "red", "You", { right = true, mid = h, h = 16 })
-    c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 8 - keep - cw - 4 })
-  else
-    c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 - chipW })
-    c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, ns.raidRole(m.role), { mid = h })
+  elseif o.inGroup then
+    inGroupMark(c, key, x + 1, y, w - 2, h)
   end
+  c:classIcon(key .. "I", x + 8, y, 14, m.class, { mid = h })
+  c:text(key .. "N", m.name or "?", x + 28, y, { size = 12, color = K.classHex(m.class), mid = h, w = w - 28 - 30 })
+  c:roleIcon(key .. "R", x + w - 8 - 13, y, 13, K.memberRoleIcon(m), { mid = h })
 end
 
 local function drawRoster(c, st, bw, bh)
@@ -856,10 +879,9 @@ local function drawRoster(c, st, bw, bh)
       local own = mine[m.guid]
       if own then selfFrame(c, "s" .. i, 0, ry, bw, 28) elseif here(m) then inGroupMark(c, "s" .. i, 0, ry, bw, 28) end
       c:classIcon("s" .. i .. "I", xs[1], ry, 14, m.class, { mid = 28 })
-      local nm = c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = K.classHex(m.class), mid = 28 })
-      if own then c:chip("s" .. i .. "You", xs[1] + 21 + math.ceil(nm:GetStringWidth()) + 8, ry, "red", "You", { mid = 28, h = 16 }) end
+      c:text("s" .. i .. "N", m.name or "?", xs[1] + 21, ry, { size = 12, color = K.classHex(m.class), mid = 28 })
       c:text("s" .. i .. "S", m.spec or "-", xs[2], ry, { size = 12, color = "ink2", mid = 28 })
-      c:roleIcon("s" .. i .. "R", xs[3], ry, 13, ns.raidRole(m.role), { mid = 28 })
+      c:roleIcon("s" .. i .. "R", xs[3], ry, 13, K.memberRoleIcon(m), { mid = 28 })
       c:text("s" .. i .. "G", m.party and ("Group " .. m.party) or "not placed", xs[4], ry, { size = 12, color = "ink3", mid = 28 })
       c:hline("s" .. i .. "L", 0, ry + 28, bw)
     end
@@ -909,8 +931,7 @@ local function drawRoster(c, st, bw, bh)
   for i = 1, shown do
     local m = pool[i]
     local ry = y + 26 + (i - 1) * 24
-    memberRow(c, "p" .. i, px, ry, poolW, 24, m, { chipW = m.signed and 62 or 0, mine = mine[m.guid], inGroup = here(m) })
-    if m.signed then c:chip("p" .. i .. "C", px + poolW - 8 - (mine[m.guid] and 0 or (13 + 6)), ry, "gold", "Signed up", { right = true, mid = 24, h = 16 }) end
+    memberRow(c, "p" .. i, px, ry, poolW, 24, m, { mine = mine[m.guid], inGroup = here(m) })
   end
   if not officer then
     c:text("poolNote", NOTE, px + 8, y + 26 + shown * 24 + 8, { size = 11.5, color = "ink3", w = poolW - 16, wrap = true })

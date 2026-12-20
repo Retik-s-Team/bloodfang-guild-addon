@@ -481,11 +481,13 @@ RAID = [["Testchar", "PRIEST", "Player-4395-0ABCDEF1", 2, True], ["Testwin", "WA
         ["Testbench", "MAGE", "Player-4395-0ABCDEF3", 0], ["Testpug", "ROGUE", "Player-4395-0ABCDEF4", 0]]
 
 
-def loot_feed(officer=False):
-    secs = [signing.section("raids", "guild", T9, {"raids": [{"group": 2, "name": "Example raid", "instance": "Molten Core", "size": 40,
-                            "mode": "open", "kind": "recurring", "oneOff": None, "nights": [],
-                            "next": [{"event": "ev1", "start": T9 - 1800, "end": T9 + 9000, "cancelled": False}],
-                            "counts": {"TANK": 0, "HEALER": 0, "MELEE": 0, "RANGED": 0, "none": 0, "total": 0}}]}),
+def loot_feed(officer=False, instances=("Molten Core",)):
+    # One scheduled raid night per instance (group 2 for the first), all on now: loot is only recorded in a guild raid.
+    raids = [{"group": 2 + i, "name": "Example raid", "instance": inst, "size": 40,
+              "mode": "open", "kind": "recurring", "oneOff": None, "nights": [],
+              "next": [{"event": "ev1" if i == 0 else "ev%d" % (i + 1), "start": T9 - 1800, "end": T9 + 9000, "cancelled": False}],
+              "counts": {"TANK": 0, "HEALER": 0, "MELEE": 0, "RANGED": 0, "none": 0, "total": 0}} for i, inst in enumerate(instances)]
+    secs = [signing.section("raids", "guild", T9, {"raids": raids}),
             signing.section("chars", "guild", T9, {"chars": [{"guid": "Player-4395-0ABCDEF2", "name": "Testwin", "class": "WARRIOR", "level": 60},
                                                             {"guid": "Player-4395-0ABCDEF1", "name": "Testchar", "class": "PRIEST", "level": 60}]})]
     if officer:
@@ -493,8 +495,8 @@ def loot_feed(officer=False):
     return golden.feed_lua(signing.feed(secs), fetched=T9)
 
 
-def loot_runtime(label, officer=False, ml=False, leader=False):
-    lua, ns = harness.new(label, t0=T9 + 60, feed_lua=loot_feed(officer))
+def loot_runtime(label, officer=False, ml=False, leader=False, instances=("Molten Core",)):
+    lua, ns = harness.new(label, t0=T9 + 60, feed_lua=loot_feed(officer, instances))
     harness.login(lua)
     lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
     g = lua.globals()
@@ -539,14 +541,19 @@ def r9_loot(label):
     fire("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(17204, "Eye of Sulfuras", "ff8000"))
     r = lua.eval("function(ns) local r = ns.loot.current().rows[1] return r.winner, r.wname, r.method, r.boss, r.enc, #ns.loot.current().rows end")(ns)
     check(list(r) == ["Player-4395-0ABCDEF2", "Testwin", "MS", "Ragnaros", 672, 1], label, "R9 award", r)
-    # A raider's chat line adds a row; an OS roll sets OS; rare items are ignored; another locale parses with its strings.
+    # Chat lines for loot the loot window didn't make add no row (owner decision Dec 15, 2026: only the master looter's loot
+    # window makes rows), in any locale; the rows below are added by hand, as the Loot page's Add an item does.
     fire("CHAT_MSG_SYSTEM", "Testpug rolls 55 (1-99)")
     fire("CHAT_MSG_LOOT", "Testpug receives loot: %s." % link(16922, "Leggings of Transcendence"))
     fire("CHAT_MSG_LOOT", "Testpug receives loot: %s." % link(9999, "Plain Ring", "0070dd"))
     lua.execute('LOOT_ITEM = "%s bekommt Beute: %s."')
     fire("CHAT_MSG_LOOT", "Testbench bekommt Beute: %s." % link(18814, "Choker of the Fire Lord"))
     lua.execute("LOOT_ITEM = '%s receives loot: %s.'")
-    got = lua.eval("function(ns) local t = {} for _, r in ipairs(ns.loot.current().rows) do t[#t+1] = r.item .. ':' .. tostring(r.wname) .. ':' .. tostring(r.method) end return table.concat(t, ',') end")(ns)
+    rows_src = "function(ns) local t = {} for _, r in ipairs(ns.loot.current().rows) do t[#t+1] = r.item .. ':' .. tostring(r.wname) .. ':' .. tostring(r.method) end return table.concat(t, ',') end"
+    got = lua.eval(rows_src)(ns)
+    check(got == "17204:Testwin:MS", label, "R9 chat lines add no rows", got)
+    lua.eval("function(ns) ns.loot.addRow({ item = 16922, name = 'Leggings of Transcendence', quality = 4, wname = 'Testpug', method = 'OS' }) ns.loot.addRow({ item = 18814, name = 'Choker of the Fire Lord', quality = 4, wname = 'Testbench' }) end")(ns)
+    got = lua.eval(rows_src)(ns)
     check(got == "17204:Testwin:MS,16922:Testpug:OS,18814:Testbench:nil", label, "R9 rows", got)
     # A row without a winner blocks sending; the review lists it, and winners not linked on the site.
     lua.eval("function(ns) ns.loot.addRow({ item = 17063, name = 'Band of Accuria' }) end")(ns)
@@ -578,11 +585,14 @@ def r9_loot(label):
         check(can is want and toast is want, label, "R9 who may send / toast default", kw, can, toast)
     lua3.execute("GuildaddonDB.settings.toast = false")
     check(lua3.eval("function(ns) return ns.loot.toastEnabled() end")(ns3) is False, label, "R9 toast setting")
-    lua4, ns4 = loot_runtime(label)
-    lua4.eval("function(ns) ns.loot.start(true) ns.loot.addRow({ item = 1, name = 'x', wname = 'Testwin' }) end")(ns4)
+    # A raider has no list of their own now, so the list is made while the player is the master looter, then the role is lost
+    # (and not remembered on the list): the player can't send it.
+    lua4, ns4 = loot_runtime(label, ml=True)
+    lua4.eval("function(ns) local s = ns.loot.start(true) ns.loot.addRow({ item = 1, name = 'x', wname = 'Testwin' }) s.ml = nil end")(ns4)
+    lua4.execute("E2E_LOOT_METHOD = 'group' E2E_ML_PARTY = nil")
     check(list(lua4.eval("function(ns) return ns.loot.markReady() end")(ns4)) == [None, "perm"], label, "R9 raider can't send")
     # The toast fires for a sender with the item and winner.
-    toasts = lua.eval("function(ns) local t = {} ns.loot.onToast[#ns.loot.onToast+1] = function(x) t[#t+1] = x end E2E_FIRE('CHAT_MSG_LOOT', 'Testwin receives loot: |cffa335ee|Hitem:19137::|h[Onslaught Girdle]|h|r.') return t[1] end")(ns)
+    toasts = lua.eval("function(ns) local t = {} ns.loot.onToast[#ns.loot.onToast+1] = function(x) t[#t+1] = x end E2E_LOOT = { { item = 19137, name = 'Onslaught Girdle', quality = 4 } } E2E_FIRE('LOOT_OPENED') E2E_FIRE('CHAT_MSG_LOOT', 'Testwin receives loot: |cffa335ee|Hitem:19137::|h[Onslaught Girdle]|h|r.') return t[1] end")(ns)
     check(toasts and "Testwin" in toasts and "Onslaught Girdle" in toasts, label, "R9 toast", toasts)
 
 
@@ -796,7 +806,7 @@ def r12_account_storage(label):
     so several accounts' files merge without doubt; old settings migrate once."""
     toc = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addon", "Addon.toc.template"), encoding="utf-8").read()
     check("## SavedVariables: @ADDON_NAME@DB" in toc and "PerCharacter" not in toc, label, "R12 account-wide SavedVariables only")
-    lua, ns = harness.new(label, db="{ chars = { [E2E_GUID] = { secret = '%s' } }, outbox = {}, settings = { rollMS = 50, rollOS = 20 } }" % ("11" * 32))
+    lua, ns = harness.new(label, feed_lua=loot_feed(), db="{ chars = { [E2E_GUID] = { secret = '%s' } }, outbox = {}, settings = { rollMS = 50, rollOS = 20 } }" % ("11" * 32))
     harness.login(lua)
     acct = lua.eval("function() return GuildaddonDB.account end")()
     check(isinstance(acct, str) and re.fullmatch(r"[0-9a-f]{16}", acct), label, "R12 account id", acct)
@@ -809,6 +819,9 @@ def r12_account_storage(label):
         check(list(e) == [harness.GUID, acct], label, "R12 outbox entry identity", key, e)
     t = lua.eval("function() local t = GuildaddonDB.toons[E2E_GUID] return t and t.account end")()
     check(t == acct, label, "R12 toon carries the account", t)
+    # A list is only made by the master looter in a scheduled guild raid (the feed has Molten Core on now).
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
     harness.enter_raid(lua, "Molten Core", 409)
     s = lua.eval("function(ns) local s = ns.loot.start(true) return s.recorder, s.account end")(ns)
     check(list(s) == [harness.GUID, acct], label, "R12 loot recording identity", s)
@@ -1103,6 +1116,7 @@ def r17_loot_review_blockers(label):
     lua6, ns6 = harness.new(label, t0=T9 + 60, feed_lua=ov_feed)
     harness.login(lua6)
     lua6.eval("function(ns) ns.feed.verifyNow() end")(ns6)
+    lua6.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0")
     harness.enter_raid(lua6, "Upper Blackrock Spire", 229)
     a6 = lua6.eval("function(ns) local s = ns.loot.start(false) return s.group, s.event end")(ns6)
     check(list(a6) == [3, "ev-ubrs-b"], label, "A6 picks matching instance + roster raid", a6)
@@ -1111,6 +1125,8 @@ def r17_loot_review_blockers(label):
     lua7, ns7 = loot_runtime(label, ml=True, officer=False, leader=False)
     fire7 = lua7.eval("function(e, ...) E2E_FIRE(e, ...) end")
     fire7("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
+    lua7.execute("E2E_LOOT = { { item = 17204, name = 'Eye of Sulfuras', quality = 5 } }")
+    fire7("LOOT_OPENED")  # the row comes from the master looter's loot window; the chat line then names the winner
     fire7("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(17204, "Eye of Sulfuras", "ff8000"))
     # Disband raid: no longer ML or in raid.
     lua7.execute("E2E_LOOT_METHOD = 'group' E2E_ML_PARTY = nil E2E_RAID = nil")
@@ -1138,7 +1154,10 @@ def r17_loot_review_blockers(label):
     # Advance past 180s expiry with nil loot source -> Trash (no enc).
     lua8.globals().E2E_ADVANCE(240)
     lua8.execute("GetLootSourceInfo = nil")
-    fire8("CHAT_MSG_LOOT", "Testwin receives loot: %s." % link(19137, "Onslaught Girdle"))
+    # (a row now comes only from the loot window, so this one is opened there, not named by a chat line)
+    lua8.execute("E2E_LOOT = { { item = 19137, name = 'Onslaught Girdle', quality = 4 } }")
+    fire8("LOOT_OPENED")
+    fire8("LOOT_CLOSED")
     # Editing boss clears enc.
     lua8.eval("function(ns) ns.loot.edit(ns.loot.current().rows[1].k, { boss = 'Trash' }) end")(ns8)
     a8 = lua8.eval("""function(ns)
@@ -1150,7 +1169,7 @@ def r17_loot_review_blockers(label):
 
 def r18_loot_review_remaining(label):
     # A9: Hyjal Summit and Barrow Deeps survive syncPlace() and label properly.
-    lua, ns = loot_runtime(label, ml=True)
+    lua, ns = loot_runtime(label, ml=True, instances=("Hyjal Summit", "Barrow Deeps", "The Barrow Deeps"))
     for inst in ("Hyjal Summit", "Barrow Deeps", "The Barrow Deeps"):
         lua.execute("E2E_INSTANCE = { name = %r, typ = 'raid', mapId = 9999 }" % inst)
         a9 = lua.eval("function(ns) local s = ns.loot.start(false) ns.loot.syncPlace() return ns.loot.isRaidName(s.instance), ns.loot.instanceLabel(s), s.recording end")(ns)
@@ -1202,56 +1221,61 @@ def r18_loot_review_remaining(label):
     c1 = lua5.eval("function(ns) local l = ns.feed.lootHistory() return ns.feed.lootNote(l[1]), ns.feed.lootNote(l[2]) == nil end")(ns5)
     check(list(c1) == ["Public locked note", True], label, "C1 guild loot note shown to non-officer", c1)
 
-    # X1 / C2: wishlists section relayed only to GUIDs in `viewers`; Sync.lua rejects relayed wishlists if receiver not in `viewers` or missing `viewers`.
-    WL_ALLOWED = "Player-1234-0ABCDEF3"
-    WL_DENIED = "Player-1234-0ABCDEF4"
+    # BLO-71 (owner decision Dec 15, 2026): wishlists section is relayed to EVERY guild member regardless of `viewers`
+    # (deprecated/ignored); signature and `chars:` scope checks stay enforced; optional `window` field is accepted.
+    WL_LISTED = "Player-1234-0ABCDEF3"
+    WL_UNLISTED = "Player-1234-0ABCDEF4"
     wl_with_viewers = signing.section("wishlists", "guild", GOLD_T + 100, {
         "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": GOLD_T},
         "council": [], "items": [], "lists": [],
-        "viewers": [GOLD_GUID, WL_ALLOWED],
+        "viewers": [GOLD_GUID, WL_LISTED],
     })
-    wl_no_viewers = signing.section("wishlists", "guild", GOLD_T + 100, {
-        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": GOLD_T},
-        "council": [], "items": [], "lists": [],
+    wl_no_viewers_window = signing.section("wishlists", "guild", GOLD_T + 200, {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": GOLD_T + 86400},
+        "window": {"from": "2026-12-15T16:00:00Z", "until": "2026-12-16T01:00:00Z"},
+        "council": [], "items": [], "lists": [
+            {"guid": WL_UNLISTED, "name": "Testpug", "class": "ROGUE", "groups": [2], "lockedAt": GOLD_T, "priority": True, "entries": [[17107, 1, 1, 0]]},
+        ],
     })
     chars_s = signing.section("chars", "guild", GOLD_T + 100, {"chars": [
         {"guid": GOLD_GUID, "name": "Testchar", "class": "PRIEST", "level": 60},
-        {"guid": WL_ALLOWED, "name": "Testbench", "class": "MAGE", "level": 60},
-        {"guid": WL_DENIED, "name": "Testpug", "class": "ROGUE", "level": 60},
+        {"guid": WL_LISTED, "name": "Testbench", "class": "MAGE", "level": 60},
+        {"guid": WL_UNLISTED, "name": "Testpug", "class": "ROGUE", "level": 60},
     ]})
     relay_feed = golden.feed_lua(signing.feed([chars_s, wl_with_viewers]), fetched=GOLD_T + 100)
     ra, nsra = harness.new(label, guid=GOLD_GUID, t0=GOLD_T + 120, feed_lua=relay_feed)
     harness.login(ra)
     ra.eval("function(ns) ns.feed.verifyNow() end")(nsra)
-    # Denied requester asks relay -> gets chars, NOT wishlists.
-    rb_deny, nsrb_deny = harness.new(label, guid=WL_DENIED, t0=GOLD_T + 120)
-    rb_deny.execute("E2E_NAME = 'Testpug'")
-    harness.login(rb_deny)
+    # Requester NOT in deprecated `viewers` asks relay -> receives both chars AND wishlists.
+    rb_all, nsrb_all = harness.new(label, guid=WL_UNLISTED, t0=GOLD_T + 120)
+    rb_all.execute("E2E_NAME = 'Testpug'")
+    harness.login(rb_all)
     ra.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testpug-Example")
     for _ in range(40):
-        for x in (ra, rb_deny):
+        for x in (ra, rb_all):
             x.globals().E2E_ADVANCE(0.5)
-        wire(ra, rb_deny, "Testpug", "Testchar-Example")
-    rb_deny.eval("function(ns) ns.feed.verifyNow() end")(nsrb_deny)
-    check(rb_deny.eval("function(ns) return ns.feed.get('chars') ~= nil, ns.feed.get('wishlists') == nil end")(nsrb_deny) == (True, True),
-          label, "C2 relay skips wishlists for non-viewer")
-    # Even if a relay tries to force-send wishlists to a non-viewer, Sync.lua rejects it ("scope").
-    rej = rb_deny.eval("function(ns, s) return ns.feed.offer(s, 'relay:Testchar') end")(nsrb_deny, rb_deny.table_from(wl_with_viewers))
-    check(rej == "scope", label, "C2 Sync.lua rejects relayed wishlists for non-viewer", rej)
-    # Old site (no viewers field) -> Sync.lua treats viewers as empty (no relay).
-    rb_ok, nsrb_ok = harness.new(label, guid=WL_ALLOWED, t0=GOLD_T + 120)
-    rb_ok.execute("E2E_NAME = 'Testbench'")
-    harness.login(rb_ok)
-    rej_old = rb_ok.eval("function(ns, s) return ns.feed.offer(s, 'relay:Testchar') end")(nsrb_ok, rb_ok.table_from(wl_no_viewers))
-    check(rej_old == "scope", label, "C2 missing viewers field rejected on relay", rej_old)
-    # Allowed requester asks relay -> receives wishlists and Sync.lua accepts it.
-    ra.globals().E2E_DELIVER("GUILDADDON", "REQ -", "WHISPER", "Testbench-Example")
-    for _ in range(40):
-        for x in (ra, rb_ok):
-            x.globals().E2E_ADVANCE(0.5)
-        wire(ra, rb_ok, "Testbench", "Testchar-Example")
-    rb_ok.eval("function(ns) ns.feed.verifyNow() end")(nsrb_ok)
-    check(rb_ok.eval("function(ns) return ns.feed.get('wishlists') ~= nil end")(nsrb_ok) is True, label, "C2 allowed viewer receives relayed wishlists")
+        wire(ra, rb_all, "Testpug", "Testchar-Example")
+    rb_all.eval("function(ns) ns.feed.verifyNow() end")(nsrb_all)
+    check(rb_all.eval("function(ns) return ns.feed.get('chars') ~= nil, ns.feed.get('wishlists') ~= nil end")(nsrb_all) == (True, True),
+          label, "BLO-71 relay sends wishlists to every guild member regardless of viewers")
+    # Sync.lua accepts relayed wishlists with `window` and no `viewers` field.
+    acc = rb_all.eval("function(ns, s) local r = ns.feed.offer(s, 'relay:Testchar') ns.feed.verifyNow() return r end")(nsrb_all, rb_all.table_from(wl_no_viewers_window))
+    check(acc in ("queued", "used"), label, "BLO-71 Sync.lua accepts relayed wishlists with window and no viewers", acc)
+    win = rb_all.eval("function(ns) local w = ns.feed.get('wishlists') return w and w.window and w.window.from, w and w.window and w.window['until'] end")(nsrb_all)
+    check(win == ("2026-12-15T16:00:00Z", "2026-12-16T01:00:00Z"), label, "BLO-71 wishlists window fields preserved", win)
+    # Signature check still enforced on relayed wishlists.
+    bad_wl = dict(wl_no_viewers_window, sig="00" * 64, t=GOLD_T + 300)
+    rb_bad, nsrb_bad = harness.new(label, guid=WL_UNLISTED, t0=GOLD_T + 320)
+    harness.login(rb_bad)
+    rb_bad.eval("function(ns, s) ns.feed.offer(s, 'relay:Testchar') ns.feed.verifyNow() end")(nsrb_bad, rb_bad.table_from(bad_wl))
+    check(rb_bad.eval("function(ns) return ns.feed.get('wishlists') == nil end")(nsrb_bad) is True, label, "BLO-71 bad signature on relayed wishlists still rejected")
+    # Golden feed/wishlists.window.v1.json verifies and loads cleanly.
+    wl_win_golden = json.load(open(os.path.join(ROOT, "feed", "wishlists.window.v1.json"), encoding="utf-8"))["section"]
+    rb_g, nsrb_g = harness.new(label, guid=WL_UNLISTED, t0=GOLD_T + 120)
+    harness.login(rb_g)
+    rb_g.eval("function(ns, s) ns.feed.offer(s, 'relay:Testchar') ns.feed.verifyNow() end")(nsrb_g, rb_g.table_from(wl_win_golden))
+    check(rb_g.eval("function(ns) local w = ns.feed.get('wishlists') return w ~= nil and type(w.window) == 'table' and w.window['until'] ~= nil end")(nsrb_g) is True,
+          label, "BLO-71 golden wishlists.window.v1.json verifies via relay")
 
     # X4 / C4: wname strips -Realm and NFC-normalizes before signing.
     lua6, ns6 = loot_runtime(label, ml=True)
@@ -1264,9 +1288,85 @@ def r18_loot_review_remaining(label):
     check(c5[0] and "Tank" in c5[0] and c5[1] and "Melee" in c5[1], label, "C5 Outbox role & dpsType reasons", c5)
 
 
+def r19_guild_section_eviction(label):
+    """feed.load evicts stale cached guild sections (e.g. wishlists) omitted by a newer Feed.lua, while keeping older
+    snapshots and newer relayed sections safe."""
+    T = GOLD_T + 1000
+    chars_t0 = signing.section("chars", "guild", T, {"chars": [{"guid": harness.GUID, "name": "Testchar", "class": "PRIEST", "level": 60}]})
+    wl_t0 = signing.section("wishlists", "guild", T, {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": T},
+        "council": [], "items": [], "lists": [
+            {"guid": harness.GUID, "name": "Testchar", "class": "PRIEST", "groups": [2], "lockedAt": T, "priority": True, "entries": [[17107, 1, 1, 0]]},
+        ],
+    })
+    me_t0 = signing.section("me", "chars:" + harness.GUID, T, {"user": {"display": "Testchar"}, "chars": [], "signups": [], "links": []})
+
+    # 1. Newer Feed.lua omitting wishlists -> cached wishlists evicted from feedCache.guild and sections.
+    f_with_wl = golden.feed_lua(signing.feed([chars_t0, wl_t0, me_t0]), fetched=T)
+    lua, ns = harness.new(label, t0=T + 60, feed_lua=f_with_wl)
+    harness.login(lua)
+    lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
+    check(lua.eval("function(ns) return ns.feed.get('wishlists') ~= nil, ns.ml.wishlists() ~= nil end")(ns) == (True, True),
+          label, "R19 starts with cached wishlists")
+
+    f_no_wl = golden.feed_lua(signing.feed([
+        signing.section("chars", "guild", T + 120, {"chars": [{"guid": harness.GUID, "name": "Testchar", "class": "PRIEST", "level": 60}]}),
+        signing.section("me", "chars:" + harness.GUID, T + 120, {"user": {"display": "Testchar"}, "chars": [], "signups": [], "links": []}),
+    ]), fetched=T + 120)
+    lua.execute(f_no_wl)
+    lua.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns)
+    evicted = lua.eval("function(ns) return ns.feed.get('wishlists') == nil, ns.feed.section('wishlists') == nil, ns.db().feedCache.guild.wishlists == nil, ns.ml.wishlists() == nil, ns.feed.get('chars') ~= nil end")(ns)
+    check(list(evicted) == [True, True, True, True, True], label, "R19 newer Feed.lua evicts omitted wishlists and keeps chars", evicted)
+
+    # 2. Older/stale Feed.lua (fetched < prevFetched) omitting wishlists -> must NOT evict cached wishlists.
+    wl_t2 = signing.section("wishlists", "guild", T + 200, {
+        "phase": {"id": "p2", "name": "Phase 2", "raids": [2], "lockAt": T + 200},
+        "council": [], "items": [], "lists": [],
+    })
+    f_t2 = golden.feed_lua(signing.feed([chars_t0, wl_t2, me_t0]), fetched=T + 200)
+    lua.execute(f_t2)
+    lua.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns)
+    check(lua.eval("function(ns) return ns.feed.get('wishlists') ~= nil end")(ns) is True, label, "R19 reloaded wishlists at T+200")
+    f_older_no_wl = golden.feed_lua(signing.feed([chars_t0, me_t0]), fetched=T + 150)
+    lua.execute(f_older_no_wl)
+    lua.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns)
+    kept_old = lua.eval("function(ns) return ns.feed.get('wishlists') ~= nil, ns.db().feedCache.guild.wishlists ~= nil end")(ns)
+    check(list(kept_old) == [True, True], label, "R19 older Feed.lua does not evict cached wishlists", kept_old)
+
+    # 3. Relay safety: a relayed wishlists newer than Feed.lua survives /reload on the same Feed.lua,
+    #    and is evicted only once a newer Feed.lua (fetched >= relayed.t) omits it.
+    lua2, ns2 = harness.new(label, t0=T + 60, feed_lua=golden.feed_lua(signing.feed([chars_t0, me_t0]), fetched=T))
+    harness.login(lua2)
+    lua2.eval("function(ns) ns.feed.verifyNow() end")(ns2)
+    wl_relayed = signing.section("wishlists", "guild", T + 50, {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [2], "lockAt": T + 50},
+        "council": [], "items": [], "lists": [],
+    })
+    acc = lua2.eval("function(ns, s) local r = ns.feed.offer(s, 'relay:Guildmate') ns.feed.verifyNow() return r end")(ns2, lua2.table_from(wl_relayed))
+    check(acc in ("queued", "used"), label, "R19 relayed wishlists accepted", acc)
+    # Reload with the same older Feed.lua (fetched=T < relayed.t=T+50): must keep relayed wishlists.
+    lua2.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns2)
+    kept_relay = lua2.eval("function(ns) return ns.feed.get('wishlists') ~= nil, ns.db().feedCache.guild.wishlists ~= nil end")(ns2)
+    check(list(kept_relay) == [True, True], label, "R19 relayed wishlists newer than Feed.lua survives reload", kept_relay)
+    # Now a newer Feed.lua (fetched=T+100 >= T+50) omits wishlists -> evicts it.
+    lua2.execute(golden.feed_lua(signing.feed([chars_t0, me_t0]), fetched=T + 100))
+    lua2.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns2)
+    evicted_relay = lua2.eval("function(ns) return ns.feed.get('wishlists') == nil, ns.db().feedCache.guild.wishlists == nil end")(ns2)
+    check(list(evicted_relay) == [True, True], label, "R19 newer Feed.lua evicts stale relayed wishlists", evicted_relay)
+
+    # 4. No Feed.lua at all: relayed wishlists survives /reload untouched.
+    lua3, ns3 = harness.new(label, t0=T + 60)
+    harness.login(lua3)
+    lua3.eval("function(ns, s) ns.feed.offer(s, 'relay:Guildmate') ns.feed.verifyNow() end")(ns3, lua3.table_from(wl_relayed))
+    lua3.eval("function(ns) ns.feed.load() ns.feed.verifyNow() end")(ns3)
+    check(lua3.eval("function(ns) return ns.feed.get('wishlists') ~= nil end")(ns3) is True,
+          label, "R19 relayed wishlists survives reload without Feed.lua")
+
+
 TESTS = [r1_signup_golden, r2_loot_golden, r3_signup_rules, r4_feed_rules, r5_feed_slices_and_cache, r6_outbox, r7_imports,
          r8_link_outbox, r9_loot, r10_relay, throttle_check, r11_relay_retry, r12_account_storage, r13_signup_role,
-         r14_relay_bulk_lib, r15_secret_chat, r16_link_via_guild_chars, r17_loot_review_blockers, r18_loot_review_remaining]
+         r14_relay_bulk_lib, r15_secret_chat, r16_link_via_guild_chars, r17_loot_review_blockers, r18_loot_review_remaining,
+         r19_guild_section_eviction]
 
 
 def main():

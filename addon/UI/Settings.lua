@@ -102,12 +102,12 @@ local function picker(c, key, y, bw, label, help, field)
   if not cl then local _, c2 = api("loot", "member", who) cl = c2 end
   c:dropdown(key .. "DD", 0, y + 22, 340, 30, { class = who and cl, text = who or "Nobody: the button records the decision only", color = who and K.classHex(cl) or "ink3",
     extra = who and whereIs(who) or nil, onClick = function(self)
-      local items = { { text = "Nobody", value = "", on = who == nil } }
+      local items = { { text = "Nobody", searchText = "Nobody", value = "", on = who == nil } }
       for _, m in ipairs(members) do
-        items[#items + 1] = { text = m.name .. (m.online and "" or "  (offline)"), value = m.name, on = m.name == who }
+        items[#items + 1] = { text = m.name .. (m.online and "" or "  (offline)"), searchText = m.name, value = m.name, on = m.name == who }
       end
       if #members == 0 then items[#items + 1] = { text = "No guild roster yet: open the guild window once", disabled = true } end
-      K.openMenu(self, items, function(v) s[field] = (v ~= "" and v) or nil UI.redraw() end, { w = 340 })
+      K.openMenu(self, items, function(v) s[field] = (v ~= "" and v) or nil UI.redraw() end, { w = 340, searchable = true, searchPlaceholder = "Filter by name...", maxH = 240 })
     end })
   local fs = c:text(key .. "H", help, 0, y + 58, { size = 12, color = "ink3", w = bw, wrap = true })
   return y + 58 + math.ceil(fs:GetHeight()) + 16

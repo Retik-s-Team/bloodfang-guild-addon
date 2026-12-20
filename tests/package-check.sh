@@ -45,7 +45,20 @@ import zipfile
 z = zipfile.ZipFile("dist/Guildaddon-9.9.9.zip")
 toc = z.read("Guildaddon/Guildaddon.toc").decode()
 assert "## IconTexture" not in toc and "Guildaddon/Icon.tga" not in z.namelist(), "icon line without icon"
-assert 'ns.siteUrl = ""' in z.read("Guildaddon/Config.lua").decode().splitlines(), "site address without ADDON_SITE_URL or an https icon"
+cfg = z.read("Guildaddon/Config.lua").decode().splitlines()
+assert 'ns.siteUrl = ""' in cfg, "site address without ADDON_SITE_URL or an https icon"
+assert "ns.TEST_RAIDS = false" in cfg, "release build must set ns.TEST_RAIDS = false"
 print("package check: no-icon build OK")
+PY
+# Test-raids build (--test-raids / BF_TEST_RAIDS=1): stamps ns.TEST_RAIDS = true and -rfc-test version suffix.
+ADDON_NAME=Guildaddon ADDON_TITLE="Guild Addon" ADDON_SLASH=ga ADDON_ICON="$tmp/logo.png" ADDON_SITE_PUBKEY="$KEY" \
+  ADDON_SITE_URL=https://guild.example SOURCE_DATE_EPOCH=1793836800 sh scripts/build-addon.sh --test-raids 9.9.9 >/dev/null
+python3 tests/package_check.py dist/Guildaddon-9.9.9-rfc-test.zip Guildaddon /ga /guildaddon "$KEY" https://guild.example true
+python3 - <<'PY'
+import zipfile
+z = zipfile.ZipFile("dist/Guildaddon-9.9.9-rfc-test.zip")
+toc = z.read("Guildaddon/Guildaddon.toc").decode().splitlines()
+assert "## Version: 9.9.9-rfc-test" in toc, toc
+print("package check: test-raids build OK")
 PY
 rm -rf dist

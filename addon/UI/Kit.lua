@@ -100,20 +100,38 @@ end
 -- too. No members to read (the roster section isn't loaded) but a DPS count: one DPS cell. Returns { { role, n }, ... }.
 K.COUNT_CELLS = { "TANK", "HEALER", "MELEE", "RANGED" }
 local MELEE_CLASS = { WARRIOR = true, ROGUE = true, PALADIN = true }
+local function memberClass(m)
+  return K.classToken(m.class) or (type(m.class) == "string" and m.class:upper() or nil)
+end
 local function memberRaidRole(m)
-  return ns.raidRole(m.role) or ns.raidRole(ns.specRole and ns.specRole(m.class, m.spec))
+  if type(m) ~= "table" then return nil end
+  local cls = memberClass(m)
+  return ns.raidRole(m.role) or ns.raidRole(ns.specRole and ns.specRole(cls, m.spec))
 end
 function K.memberDpsType(m)
-  if m.class == "HUNTER" then return "ranged" end
+  if type(m) ~= "table" then return nil end
+  local cls = memberClass(m) or ""
+  if cls == "HUNTER" then return "ranged" end
   local v = ns.dpsTypeValue and ns.dpsTypeValue(m.dpsType)
   if v then return v end
-  local r = type(m.role) == "string" and m.role:upper() or ""
+  local r = type(m.role) == "string" and (m.role:gsub("^%s+", ""):gsub("%s+$", "")):upper() or ""
   if r == "MELEE" then return "melee" elseif r == "RANGED" then return "ranged" end
-  local t = ns.dpsType and ns.dpsType(m.class, m.spec)
+  local t = ns.dpsType and ns.dpsType(cls, m.spec)
   if t then return t end
-  if MELEE_CLASS[m.class or ""] then return "melee" end
-  if m.class == "DRUID" or m.class == "SHAMAN" then return nil end
+  if MELEE_CLASS[cls] then return "melee" end
+  if cls == "DRUID" or cls == "SHAMAN" then return nil end
   return "ranged"
+end
+-- The role icon key for a roster member: TANK, HEALER, MELEE, RANGED, DPS, or nil (no role and no spec).
+-- Matches K.raidCounts so a member's row icon agrees with the roster counts and ranged DPS never show the melee sword.
+function K.memberRoleIcon(m)
+  local role = memberRaidRole(m)
+  if not role then return nil end
+  if role ~= "DPS" then return role end
+  local ty = K.memberDpsType(m)
+  if ty == "ranged" then return "RANGED" end
+  if ty == "melee" then return "MELEE" end
+  return "DPS"
 end
 function K.raidCounts(raid)
   local counts = raid and raid.counts
@@ -166,6 +184,10 @@ function K.instanceIcon(name)
   if type(name) == "string" then
     local n = name:gsub("\226\128\153", "'")
     if INSTANCE_ICON[n] then return INSTANCE_ICON[n] end
+    if ns.testRaids and ns.testRaids.enabled() then
+      local ti = ns.testRaids.icon(n)
+      if ti then return ti end
+    end
   end
   return K.TEX.question
 end
@@ -626,6 +648,7 @@ end
 -- dim style (dim, or dimText for the text-only variants), so only a disabled button looks dim.
 local VARIANT = {
   default = { "btn", 1, "btnEdge", 1, "white" }, pri = { "pri", 1, "priEdge", 1, "white" }, ghost = { "btn", 1, "btnEdge", 1, "white" },
+  cancel = { nil, 0, "line", 1, "ink2" },
   danger = { nil, 0, "dangerEdge", 1, "bad" }, link = { nil, 0, nil, 0, "gold" }, plain = { nil, 0, nil, 0, "ink2" },
   on = { "sel", 1, "edge2", 1, "gold" }, dim = { "muteBg", 1, "line", 1, "ink3" }, dimText = { nil, 0, nil, 0, "ink3" },
 }
@@ -662,7 +685,7 @@ function K.styleButton(b, text, o)
   local icon = o.role and K.ROLE_ICON[o.role]
   local iw = icon and (ROLE_ICON_SIZE + ROLE_ICON_GAP) or 0
   local tw = math.ceil(b.label:GetStringWidth())
-  local w = o.w or (tw + iw + pad * 2)
+  local w = o.w or math.max(o.minW or 0, tw + iw + pad * 2)
   local h = o.h or (o.sm and 22 or 26)
   if o.variant == "link" or o.variant == "plain" then h = o.h or 18 end
   b:SetSize(w, h)
@@ -1006,36 +1029,59 @@ function Canvas:slider(key, x, y, w, o)
 end
 
 -- ---------------------------------------------------------------- dropdown menu (flat UIDropDownMenu look)
--- items: { { header = "Healer", role = "HEALER" }, { text, value, on, disabled, right }, { sep = true } }
+-- items: { { header = "Healer", role = "HEALER" }, { text, value, on, disabled, right, searchText }, { sep = true } }
 local menu
 local function menuFrame()
   if menu then return menu end
   menu = CreateFrame("Frame", ADDON .. "Menu", UIParent)
   menu:SetFrameStrata("FULLSCREEN_DIALOG")
   menu:EnableMouse(true)
+  menu:EnableMouseWheel(true)
+  if menu.SetClampedToScreen then menu:SetClampedToScreen(true) end
   menu:Hide()
   menu.canvas = K.canvas(menu)
+  menu.scroll = CreateFrame("ScrollFrame", nil, menu)
+  menu.scroll:EnableMouseWheel(true)
+  menu.scrollChild = CreateFrame("Frame", nil, menu.scroll)
+  menu.scroll:SetScrollChild(menu.scrollChild)
+  menu.listCanvas = K.canvas(menu.scrollChild)
+  menu.scroll:Hide()
   menu.catcher = CreateFrame("Button", nil, UIParent)
   menu.catcher:SetFrameStrata("FULLSCREEN")
   menu.catcher:SetAllPoints(UIParent)
   menu.catcher:Hide()
   menu.catcher:SetScript("OnClick", function() K.closeMenu() end)
-  menu:SetScript("OnHide", function() menu.catcher:Hide() end)
+  menu:SetScript("OnHide", function()
+    menu.catcher:Hide()
+    local sb = menu.canvas and menu.canvas.w and menu.canvas.w.search
+    if sb and sb.ClearFocus then sb:ClearFocus() end
+  end)
   return menu
 end
 function K.closeMenu() if menu then menu:Hide() menu.owner = nil end end
 function K.menuOpen() return menu ~= nil and menu:IsShown() end
 function K.menu() return menu end
-function K.openMenu(owner, items, onPick, o)
-  o = o or {}
-  local m = menuFrame()
-  local c = m.canvas
-  local scale = owner:GetEffectiveScale() / UIParent:GetEffectiveScale()
-  m:SetScale(scale)
-  local w = o.w or owner:GetWidth()
-  c:begin()
-  local y = 5
-  for i, it in ipairs(items) do
+
+-- Case-insensitive plain substring filter (no Lua pattern interpretation).
+function K.filterMenuItems(items, query)
+  local q = type(query) == "string" and (query:gsub("^%s+", ""):gsub("%s+$", "")):lower() or ""
+  if q == "" then return items end
+  local out = {}
+  for _, it in ipairs(items or {}) do
+    local hay = it.searchText or it.text
+    if type(hay) == "string" and hay:lower():find(q, 1, true) then
+      out[#out + 1] = it
+    end
+  end
+  if #out == 0 then
+    out[1] = { text = "No matches", disabled = true }
+  end
+  return out
+end
+
+local function drawMenuRows(c, list, w, y0, onPick)
+  local y = y0
+  for i, it in ipairs(list) do
     if it.sep then
       c:hline("s" .. i, 0, y + 4, w)
       y = y + 9
@@ -1052,22 +1098,185 @@ function K.openMenu(owner, items, onPick, o)
       y = y + 24
     end
   end
-  y = y + 5
-  c:box("frame", 0, 0, w, y, "menu", "edge")
-  c:finish()
-  m:SetSize(w, y)
+  return y
+end
+
+local function positionMenu(m, owner, totalH, scale, o)
+  local ox, oy = o.x or 0, o.y or 4
+  local flipUp = false
+  local os = (owner.GetEffectiveScale and owner:GetEffectiveScale()) or 1
+  local us = (UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+  local ob = owner.GetBottom and owner:GetBottom()
+  local ot = owner.GetTop and owner:GetTop()
+  local uiT = UIParent.GetTop and UIParent:GetTop()
+  local uiB = UIParent.GetBottom and UIParent:GetBottom()
+  if ob and uiB and ot and uiT then
+    local spaceBelow = ob * os - uiB * us
+    local spaceAbove = uiT * us - ot * os
+    local menuPx = (totalH + oy) * (scale * us)
+    if spaceBelow < menuPx and spaceAbove > spaceBelow then
+      flipUp = true
+    end
+  end
   m:ClearAllPoints()
-  m:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", (o.x or 0), -(o.y or 4))
+  if flipUp then
+    m:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", ox, oy)
+  else
+    m:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", ox, -oy)
+  end
+end
+
+function K.openMenu(owner, items, onPick, o)
+  o = o or {}
+  local m = menuFrame()
+  local c = m.canvas
+  local scale = owner:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  m:SetScale(scale)
+  local w = o.w or owner:GetWidth()
+  local searchable = o.searchable and true or false
+  local maxH = o.maxH or (searchable and 240 or nil)
   m.owner = owner
-  m.items = items
+  m.allItems = items
+  m.searchable = searchable
+  m.maxH = maxH
+  m.scrollPos = 0
+
+  if not searchable and not maxH then
+    m.scrollable = false
+    m.scroll:Hide()
+    m:SetScript("OnMouseWheel", nil)
+    m.scroll:SetScript("OnMouseWheel", nil)
+    c:begin()
+    local y = drawMenuRows(c, items, w, 5, onPick) + 5
+    c:box("frame", 0, 0, w, y, "menu", "edge")
+    c:finish()
+    m:SetSize(w, y)
+    positionMenu(m, owner, y, scale, o)
+    m.items = items
+    m:Show()
+    m.catcher:Show()
+    return m
+  end
+
+  m.scrollable = true
+  m.query = ""
+  local listTop = searchable and 36 or 5
+
+  local function updateScrollbar(viewH, contentH, range)
+    local sbTrack = c.w.sbTrack
+    local sbThumb = c.w.sbThumb
+    if range > 0 then
+      if sbTrack then sbTrack:Show() end
+      if sbThumb then
+        local th = math.max(18, math.floor(viewH * viewH / contentH))
+        local ty = listTop + math.floor((viewH - th) * (m.scrollPos / range))
+        sbThumb:ClearAllPoints()
+        sbThumb:SetPoint("TOPLEFT", m, "TOPLEFT", w - 6, -ty)
+        sbThumb:SetSize(3, th)
+        sbThumb:Show()
+      end
+    else
+      if sbTrack then sbTrack:Hide() end
+      if sbThumb then sbThumb:Hide() end
+    end
+  end
+
+  local function renderList()
+    local list = searchable and K.filterMenuItems(m.allItems, m.query) or m.allItems
+    m.items = list
+    local lc = m.listCanvas
+    -- First compute total content height to know whether a scrollbar is needed.
+    local estH = 0
+    for _, it in ipairs(list) do estH = estH + (it.sep and 9 or 24) end
+    local needScroll = maxH ~= nil and estH > maxH
+    local itemW = needScroll and (w - 10) or w
+
+    lc:begin()
+    local contentH = drawMenuRows(lc, list, itemW, 0, onPick)
+    lc:finish()
+
+    local viewH = maxH and math.min(math.max(contentH, 24), maxH) or math.max(contentH, 24)
+    local range = math.max(0, contentH - viewH)
+    m.scrollRange = range
+    m.viewH = viewH
+    m.contentH = contentH
+    if m.scrollPos > range then m.scrollPos = range end
+    if m.scrollPos < 0 then m.scrollPos = 0 end
+
+    local totalH = listTop + viewH + 5
+    c:begin()
+    if searchable then
+      local eb = c:edit("search", 6, 6, w - 12, 24, {
+        size = 12,
+        placeholder = o.searchPlaceholder or "Filter by name...",
+        onChange = function(t, user)
+          if user then
+            m.query = t or ""
+            m.scrollPos = 0
+            renderList()
+          end
+        end,
+      })
+      if eb:GetText() ~= m.query then eb:SetText(m.query) end
+      eb:SetScript("OnEscapePressed", function(self)
+        if (self:GetText() or "") ~= "" then
+          self:SetText("")
+          m.query = ""
+          m.scrollPos = 0
+          renderList()
+        else
+          self:ClearFocus()
+          K.closeMenu()
+        end
+      end)
+      c:hline("searchLine", 0, 35, w)
+    end
+    if range > 0 then
+      c:rect("sbTrack", w - 6, listTop, 3, viewH, "line", 1, "BORDER", 1)
+      local th = math.max(18, math.floor(viewH * viewH / contentH))
+      local ty = listTop + math.floor((viewH - th) * (m.scrollPos / range))
+      c:rect("sbThumb", w - 6, ty, 3, th, "gold2", 1, "ARTWORK", 1)
+    end
+    c:box("frame", 0, 0, w, totalH, "menu", "edge")
+    c:finish()
+
+    m.scroll:ClearAllPoints()
+    m.scroll:SetPoint("TOPLEFT", m, "TOPLEFT", 0, -listTop)
+    m.scroll:SetSize(itemW, viewH)
+    m.scrollChild:SetSize(itemW, math.max(contentH, viewH))
+    m.scroll:SetVerticalScroll(m.scrollPos)
+    m.scroll:Show()
+
+    m:SetSize(w, totalH)
+    positionMenu(m, owner, totalH, scale, o)
+  end
+
+  local function onWheel(_, d)
+    local range = m.scrollRange or 0
+    if range <= 0 then return end
+    local nextPos = m.scrollPos - d * 48
+    if nextPos < 0 then nextPos = 0 elseif nextPos > range then nextPos = range end
+    if nextPos == m.scrollPos then return end
+    m.scrollPos = nextPos
+    m.scroll:SetVerticalScroll(m.scrollPos)
+    updateScrollbar(m.viewH or 0, m.contentH or 0, range)
+  end
+  m:SetScript("OnMouseWheel", onWheel)
+  m.scroll:SetScript("OnMouseWheel", onWheel)
+
+  renderList()
   m:Show()
   m.catcher:Show()
+  if searchable and c.w.search and c.w.search.SetFocus then
+    c.w.search:SetFocus()
+  end
   return m
 end
 -- The menu's item buttons by text (tests).
 function K.menuItem(text)
   if not menu or not menu:IsShown() then return nil end
-  for i, it in ipairs(menu.items or {}) do if it.text == text then return menu.canvas.w["i" .. i] end end
+  local cv = menu.scrollable and menu.listCanvas or menu.canvas
+  for i, it in ipairs(menu.items or {}) do if it.text == text then return cv.w["i" .. i] end end
 end
 
 -- ---------------------------------------------------------------- column layout
@@ -1203,17 +1412,20 @@ function K.guildName()
   local ok, g = pcall(GetGuildInfo, "player")
   if ok and type(g) == "string" and g ~= "" then return g end
 end
--- A static raid (mode "static"): officers set the roster on the site, so there is no Sign up. The raid shows an "On roster"
--- chip when one of my characters is placed in a group, and nothing at all otherwise (the old muted "Roster set by
--- officers" line is gone, owner 2026-12-03). Bench and pending keep their own chips (K.raidStatusCell).
+-- A static raid (mode "static"): officers set the roster on the site, so there is no Sign up. The raid shows a chip
+-- with the placed character's name (falling back to "On roster" if no name is known) when one of my characters is
+-- placed in a group, and nothing at all otherwise (the old muted "Roster set by officers" line is gone, owner
+-- 2026-12-03). Bench and pending keep their own chips (K.raidStatusCell).
 K.STATIC_ON = "On roster"
 function K.isStatic(raid) return type(raid) == "table" and raid.mode == "static" end
--- Draws the static-raid chip at (x, y): o.right (x is the right edge), o.mid (row height). Returns the widget and its
--- width, or nil and 0 when there is nothing to show.
+-- Draws the static-raid chip at (x, y): o.right (x is the right edge), o.mid (row height), o.name (placed character's
+-- name, else K.STATIC_ON), o.maxW (optional maximum chip width). Returns the widget and its width, or nil and 0 when
+-- there is nothing to show.
 function K.staticLabel(c, key, x, y, status, o)
   o = o or {}
   if status == "signed" then
-    return c:chip(key, x, y, "ok", K.STATIC_ON, { check = true, right = o.right, mid = o.mid })
+    local label = (type(o.name) == "string" and o.name ~= "") and o.name or K.STATIC_ON
+    return c:chip(key, x, y, "ok", label, { check = true, right = o.right, mid = o.mid, maxW = o.maxW })
   end
   return nil, 0
 end
@@ -1227,7 +1439,7 @@ function K.raidStatusCell(c, key, x, y, raid, o)
   elseif status == "bench" then
     return c:chip(key, x, y, "mute", o.short and "Bench" or "Static roster · on Bench", { right = true, mid = o.mid })
   elseif K.isStatic(raid) then
-    return K.staticLabel(c, key, x, y, status, { right = true, mid = o.mid })
+    return K.staticLabel(c, key, x, y, status, { right = true, mid = o.mid, name = who, maxW = o.maxW })
   elseif status == "signed" then
     return c:chip(key, x, y, "ok", o.short and (who or "Signed up") or ("Signed up" .. (who and (" · " .. who) or "")), { check = true, right = true, mid = o.mid })
   end

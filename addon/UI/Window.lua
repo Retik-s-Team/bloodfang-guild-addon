@@ -43,6 +43,7 @@ function UI.userScale()
   return math.max(MIN_SCALE, math.min(MAX_SCALE, s))
 end
 function UI.applyScale()
+  if UI.scaleConfirm then UI.scaleConfirm() end
   if not win then return end
   win:SetScale(UI.baseScale() * UI.userScale())
   UI.place()
@@ -124,7 +125,7 @@ end
 -- dialog is open the window's name leaves UISpecialFrames and a stand-in frame takes its place, so Esc
 -- (CloseSpecialWindows) closes only the dialog; the next Esc closes the window. onClose runs when Esc (or the window
 -- closing) ends the dialog; a page that closes its dialog itself just stops drawing it.
-local dlg, dlgClose, dlgWanted
+local dlg, dlgClose, dlgWanted, dlgOwner
 -- Puts `add` where `remove` was (in place: Esc runs this while it walks the list, so nothing is inserted or moved then).
 local function escSwap(add, remove)
   local list = UISpecialFrames
@@ -138,8 +139,7 @@ local function escSwap(add, remove)
   elseif at then table.remove(list, at)
   elseif not hasAdd then list[#list + 1] = add end
 end
-function UI.dialog(onClose)
-  dlgWanted = true
+local function ensureDialog()
   if not dlg then
     dlg = CreateFrame("Frame", ADDON .. "Dialog", UIParent)
     dlg:SetSize(1, 1)
@@ -148,18 +148,50 @@ function UI.dialog(onClose)
     dlg:SetScript("OnHide", function()
       if win then escSwap(win:GetName(), dlg:GetName()) end
       local f = dlgClose
-      dlgClose = nil
+      dlgClose, dlgOwner = nil, nil
       if f then f() end
     end)
   end
+  return dlg
+end
+function UI.dialog(onClose)
+  dlgWanted = true
+  if dlgOwner == "confirm" and dlg and dlg:IsShown() then
+    local prev = dlgClose
+    dlgClose, dlgOwner = nil, nil
+    if prev then prev() end
+  end
+  ensureDialog()
+  dlgOwner = "page"
   dlgClose = onClose
   if not dlg:IsShown() then
-    escSwap(dlg:GetName(), win:GetName())
+    escSwap(dlg:GetName(), win and win:GetName())
     dlg:Show()
   end
 end
+function UI.claimDialog(owner, onClose)
+  if dlgOwner == "page" and dlg and dlg:IsShown() then
+    local prev = dlgClose
+    dlgClose, dlgOwner = nil, nil
+    dlg:Hide()
+    if prev then prev() end
+  end
+  ensureDialog()
+  dlgOwner = owner
+  dlgClose = onClose
+  if not dlg:IsShown() then
+    escSwap(dlg:GetName(), win and win:GetName())
+    dlg:Show()
+  end
+end
+function UI.releaseDialog(owner)
+  if dlg and dlg:IsShown() and (not owner or dlgOwner == owner) then
+    dlgClose, dlgOwner = nil, nil
+    dlg:Hide()
+  end
+end
 local function dialogDone()
-  if dlg and dlg:IsShown() then dlgClose = nil dlg:Hide() end
+  if dlg and dlg:IsShown() and dlgOwner == "page" then dlgClose, dlgOwner = nil, nil dlg:Hide() end
 end
 function UI.dialogShown() return dlg ~= nil and dlg:IsShown() end
 
@@ -170,15 +202,14 @@ function UI.syncNow()
     ns.print("Sync now reloads the UI, which can't happen in combat. Try again after the fight.")
     return false
   end
-  if not (StaticPopupDialogs and StaticPopup_Show) then return false end
-  StaticPopupDialogs[POPUP] = StaticPopupDialogs[POPUP] or {
+  if not UI.showConfirm then return false end
+  return UI.showConfirm({
+    id = POPUP,
     text = "Sync now reloads your UI. The uploader then sends what is waiting, and new site data loads.",
-    button1 = "Reload", button2 = CANCEL or "Cancel",
-    OnAccept = function() if not (InCombatLockdown and InCombatLockdown()) then ReloadUI() end end,
-    timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
-  }
-  StaticPopup_Show(POPUP)
-  return true
+    button1 = "Reload",
+    button2 = CANCEL or "Cancel",
+    secureReload = true,
+  })
 end
 UI.SYNC_POPUP = POPUP
 
@@ -248,7 +279,7 @@ local function build()
     if dlg and dlg:IsShown() then dlg:Hide() end -- the dialog ends with the window
   end)
   win:SetScript("OnShow", function() UI.redraw() end)
-  if UISpecialFrames then table.insert(UISpecialFrames, win:GetName()) end
+  if not (dlg and dlg:IsShown()) then escSwap(win:GetName(), dlg and dlg:GetName()) end
   UI.win = win
   UI.canvas = { side = win.sideC, head = win.headC, body = win.bodyC, over = win.overC, foot = win.footC }
   UI.applyScale()
@@ -276,7 +307,11 @@ local function drawSide(H)
   c:vline("edge", SIDE_W - 1, 0, H, "line")
   c:icon("logo", 16, 15, 32, K.brandIcon(), { noBorder = true })
   c:text("brand", (ns.title or ADDON):upper(), 58, 15, { size = 15, color = "gold", w = SIDE_W - 58 - 8 })
-  c:text("version", "Guild addon " .. tostring(ns.version or ""), 58, 36, { size = 11, color = "ink3" })
+  if ns.testRaids and ns.testRaids.enabled() then
+    c:text("version", "TEST BUILD · " .. tostring(ns.version or ""), 58, 36, { size = 11, color = "warn", w = SIDE_W - 58 - 8 })
+  else
+    c:text("version", "Guild addon " .. tostring(ns.version or ""), 58, 36, { size = 11, color = "ink3" })
+  end
   c:hline("brandLine", 0, 63, SIDE_W)
   local y = 72
   local n = 0
@@ -400,7 +435,11 @@ local function drawFoot(p, st, W)
     local btn, w = c:button(key, x, 0, b[1], { variant = b[2], sm = true, onClick = b[3], disabled = b[4], right = true, mid = FOOT_H })
     x = x - w - 10
   end
-  c:text("text", f.text or "", 24, 0, { size = 11.5, color = "ink3", mid = FOOT_H, w = math.max(40, x - 24 - 6), wrap = true })
+  local footText = f.text or ""
+  if ns.testRaids and ns.testRaids.enabled() then
+    footText = K.paint("warn", "TEST BUILD") .. (footText ~= "" and (" · " .. footText) or "")
+  end
+  c:text("text", footText, 24, 0, { size = 11.5, color = "ink3", mid = FOOT_H, w = math.max(40, x - 24 - 6), wrap = true })
   c:finish()
 end
 

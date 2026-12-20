@@ -62,6 +62,11 @@ def rect(lua, o):
     return tuple(lua.globals().E2E_RECT(o))
 
 
+def rects_overlap(a, b):
+    return (a[0] < b[0] + b[2] - 0.5 and b[0] < a[0] + a[2] - 0.5
+            and a[1] < b[1] + b[3] - 0.5 and b[1] < a[1] + a[3] - 0.5)
+
+
 def shown(o):
     return o is not None and bool(o.IsVisible(o))
 
@@ -213,18 +218,167 @@ def t_chrome(label):
 def t_sync_now(label):
     lua, ns = F.build(label, "a")
     g = lua.globals()
+    # Addon code must never call ReloadUI directly (protected on Forever).
+    lua.execute("E2E_RELOAD_CALLS = 0 ReloadUI = function() E2E_RELOAD_CALLS = E2E_RELOAD_CALLS + 1 error('ReloadUI called by addon code') end")
     click(foot(ns, "sync"))
-    check(g.E2E_POPUP == ns.ui.SYNC_POPUP, label, "Sync now asks first", g.E2E_POPUP)
-    check(not g.E2E_RELOADED, label, "no reload before the confirm")
-    ev(lua, "function(ns) StaticPopupDialogs[ns.ui.SYNC_POPUP].OnAccept() end", ns)
-    check(g.E2E_RELOADED == 1, label, "confirm reloads")
-    lua.execute("E2E_POPUP = nil E2E_COMBAT = true")
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP), label, "Sync now asks first", ns.ui.confirmId())
+    check(g.E2E_POPUP is None and g.StaticPopupDialogs[ns.ui.SYNC_POPUP] is None, label, "Sync now does not use StaticPopup")
+    check(g.E2E_RELOAD_CALLS == 0, label, "no ReloadUI call before confirm")
+    cw = ns.ui.confirm.c.w
+    sb = ns.ui.confirmReload
+    check(sb is not None and shown(sb) and not shown(cw["btn1"]), label, "Sync now shows secure Reload button instead of normal btn1")
+    check(text(cw["body"]) == "Sync now reloads your UI. The uploader then sends what is waiting, and new site data loads.", label, "Sync now text", text(cw["body"]))
+    check(text(sb.label) == "Reload" and text(cw["btn2"].label) == "Cancel", label, "Sync now buttons")
+    # Cancel and Esc close without reloading (and Esc leaves the window open).
+    click(cw["btn2"])
+    check(not ns.ui.confirmShown() and not shown(sb) and g.E2E_RELOAD_CALLS == 0, label, "Cancel closes dialog and hides secure Reload")
+    click(foot(ns, "sync"))
+    g.CloseSpecialWindows()
+    check(not ns.ui.confirmShown() and not shown(sb) and ns.ui.win.IsShown(ns.ui.win) and g.E2E_RELOAD_CALLS == 0, label, "Esc closes dialog only and hides secure Reload")
+    # Confirm click runs via SecureActionButtonTemplate macro /reload (not addon ReloadUI), and PostClick closes dialog.
+    click(foot(ns, "sync"))
+    click(sb)
+    check(not ns.ui.confirmShown() and not shown(sb) and g.E2E_RELOAD_CALLS == 0, label, "confirm closes via PostClick without calling ReloadUI")
+    # Combat: button disabled, syncNow returns false, no dialog, prints chat line.
+    lua.execute("E2E_POPUP = nil E2E_COMBAT = true printed = {}")
     g.E2E_FIRE("PLAYER_REGEN_DISABLED")
     check(not foot(ns, "sync").IsEnabled(foot(ns, "sync")), label, "Sync now disabled in combat")
-    check(ev(lua, "function(ns) return ns.ui.syncNow() end", ns) is False and g.E2E_POPUP is None, label, "never in combat")
+    check(ev(lua, "function(ns) return ns.ui.syncNow() end", ns) is False and not ns.ui.confirmShown() and not shown(sb), label, "never in combat")
+    check(any("Sync now reloads the UI, which can't happen in combat. Try again after the fight." in str(m) for m in g.printed.values()), label, "combat chat line")
+    # Combat starts while dialog is open: closing in combat does not error; secure Reload hides on PLAYER_REGEN_ENABLED.
     lua.execute("E2E_COMBAT = false")
-    ev(lua, "function(ns) StaticPopupDialogs[ns.ui.SYNC_POPUP].OnAccept() end", ns)
-    check(g.E2E_RELOADED == 2, label, "reload after combat")
+    g.E2E_FIRE("PLAYER_REGEN_ENABLED")
+    click(foot(ns, "sync"))
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "reopened out of combat")
+    lua.execute("E2E_COMBAT = true")
+    click(cw["btn2"])
+    check(not ns.ui.confirmShown() and g.E2E_RELOAD_CALLS == 0, label, "Cancel closes dialog safely in combat")
+    lua.execute("E2E_COMBAT = false")
+    g.E2E_FIRE("PLAYER_REGEN_ENABLED")
+    check(not shown(sb), label, "secure Reload hidden after combat ends")
+    # After combat: works again.
+    click(foot(ns, "sync"))
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "reopens cleanly after combat")
+    click(sb)
+    check(not ns.ui.confirmShown() and not shown(sb) and g.E2E_RELOAD_CALLS == 0, label, "PostClick closes after combat without calling ReloadUI")
+
+
+def t_sync_now_secure_reload(label):
+    """Sync now Reload uses SecureActionButtonTemplate macro /reload, never calls ReloadUI, and handles combat safely."""
+    # 1. No ReloadUI calls anywhere in addon/ (excluding vendored Libs/).
+    addon_dir = os.path.join(HERE, "..", "addon")
+    found_reload = []
+    for root, dirs, files in os.walk(addon_dir):
+        dirs[:] = [d for d in dirs if d != "Libs"]
+        for fn in files:
+            if fn.endswith(".lua"):
+                p = os.path.join(root, fn)
+                if "ReloadUI" in open(p, encoding="utf-8").read():
+                    found_reload.append(os.path.relpath(p, addon_dir))
+    check(found_reload == [], label, "addon/ must contain no ReloadUI calls", found_reload)
+
+    # 2. Created out of combat at PLAYER_LOGIN with required template, attributes, clicks, and intact OnClick.
+    lua, ns = harness.new(label)
+    lua.execute("ReloadUI = function() error('ReloadUI must not be called by addon code') end")
+    harness.login(lua)
+    sb = ns.ui.confirmReload
+    check(sb is not None, label, "secure Reload button created at PLAYER_LOGIN")
+    check(sb._template == "SecureActionButtonTemplate" and sb.IsProtected(sb), label, "uses SecureActionButtonTemplate", sb._template)
+    check(sb.GetAttribute(sb, "type") == "macro", label, "attribute type is macro", sb.GetAttribute(sb, "type"))
+    check(sb.GetAttribute(sb, "macrotext") == "/reload", label, "attribute macrotext is /reload", sb.GetAttribute(sb, "macrotext"))
+    clicks = list(sb._clicks.values()) if sb._clicks else []
+    check("AnyUp" in clicks and "AnyDown" in clicks, label, "registered for AnyUp and AnyDown", clicks)
+    check(sb.GetScript(sb, "OnClick") is None, label, "OnClick not overwritten on secure action button")
+    check(not shown(sb), label, "secure Reload button starts hidden")
+
+    # 3. If PLAYER_LOGIN happens in combat (e.g. /reload mid-fight), does not create in combat; creates once combat ends.
+    lua_c, ns_c = harness.new(label)
+    lua_c.execute("E2E_COMBAT = true")
+    harness.login(lua_c)
+    check(ns_c.ui.confirmReload is None, label, "not created during in-combat login")
+    check(ev(lua_c, "function(ns) return ns.ui.syncNow() end", ns_c) is False, label, "syncNow refuses in combat")
+    lua_c.execute("E2E_COMBAT = false")
+    lua_c.globals().E2E_FIRE("PLAYER_REGEN_ENABLED")
+    check(ns_c.ui.confirmReload is not None and not shown(ns_c.ui.confirmReload), label, "created cleanly when combat ends")
+
+    # 4. Shown for Sync now only, never for repair warning or loot delete confirmation.
+    lua, ns = F.build(label, "a")
+    g = lua.globals()
+    lua.execute("ReloadUI = function() error('ReloadUI must not be called by addon code') end")
+    sb = ns.ui.confirmReload
+    # Repair warning: normal btn1, secure button hidden.
+    ev(lua, "function(ns) ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns)
+    check(shown(ns.ui.confirm.c.w["btn1"]) and not shown(sb), label, "repair warning uses normal btn1, not secure Reload")
+    # Loot delete confirm: normal btn1, secure button hidden.
+    ns.ui.confirmDeleteLoot("s1", "Molten Core, Nov 4")
+    check(shown(ns.ui.confirm.c.w["btn1"]) and not shown(sb), label, "loot delete uses normal btn1, not secure Reload")
+    # Sync now: secure Reload shown in exact btn1 slot with pri style & 13 px label; normal btn1 hidden.
+    ns.ui.syncNow()
+    cw = ns.ui.confirm.c.w
+    check(shown(sb) and not shown(cw["btn1"]) and shown(cw["btn2"]), label, "Sync now shows secure Reload and Cancel, hides btn1")
+    check(sb.variant == "pri" and round(sb.label.GetFont(sb.label)[1], 1) == 13, label, "secure Reload has pri style and 13 px label")
+    st_sb = btn_style(lua, sb)
+    check(st_sb["bg_shown"] and st_sb["bg"] == kcol(lua, ns, "pri") and st_sb["text"] == kcol(lua, ns, "white"), label, "secure Reload crimson pri colours", st_sb)
+    sbr, b1r = rect(lua, sb), rect(lua, cw["btn1"])
+    check(all(abs(a - b) < 1 for a, b in zip(sbr, b1r)), label, "secure Reload matches btn1 slot rect", (sbr, b1r))
+    check(sb.GetFrameLevel(sb) > ns.ui.confirm.GetFrameLevel(ns.ui.confirm), label, "secure Reload draws above confirm frame")
+    # Scale change keeps secure Reload aligned to btn1 slot.
+    lua.execute("E2E_SET_UISCALE(0.8)")
+    sbr2, b1r2 = rect(lua, sb), rect(lua, cw["btn1"])
+    check(all(abs(a - b) < 1 for a, b in zip(sbr2, b1r2)), label, "secure Reload stays aligned after UI scale change", (sbr2, b1r2))
+    lua.execute("E2E_SET_UISCALE(1)")
+    # Replacing Sync now with repair warning hides secure Reload.
+    ev(lua, "function(ns) ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns)
+    check(not shown(sb) and shown(cw["btn1"]), label, "replacing Sync now with repair warning hides secure Reload")
+    g.CloseSpecialWindows()
+
+    # 5. PostClick respects ActionButtonUseKeyDown: mouse-down does not dismiss prematurely when UseKeyDown is off.
+    lua.execute("GetCVarBool = function(k) return k == 'ActionButtonUseKeyDown' and false or false end")
+    ns.ui.syncNow()
+    g.E2E_CLICK(sb, "LeftButton", True)
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "mouse-down leaves dialog open when ActionButtonUseKeyDown is off")
+    g.E2E_CLICK(sb, "LeftButton", False)
+    check(not ns.ui.confirmShown() and not shown(sb), label, "mouse-up closes dialog when ActionButtonUseKeyDown is off")
+    lua.execute("GetCVarBool = function(k) return k == 'ActionButtonUseKeyDown' and true or false end")
+    ns.ui.syncNow()
+    g.E2E_CLICK(sb, "LeftButton", True)
+    check(not ns.ui.confirmShown() and not shown(sb), label, "mouse-down closes dialog when ActionButtonUseKeyDown is on")
+    lua.execute("GetCVarBool = nil")
+
+    # 6. Closing Sync now while in combat lockdown never errors across Cancel, Esc, window hide, and another dialog;
+    # secure Reload is hidden once PLAYER_REGEN_ENABLED fires.
+    for mode in ("cancel", "esc", "win_hide", "other_dialog", "click"):
+        ns.ui.show("home")
+        ns.ui.syncNow()
+        check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "combat close setup", mode)
+        lua.execute("E2E_COMBAT = true")
+        if mode == "cancel":
+            click(ns.ui.confirm.c.w["btn2"])
+            check(not ns.ui.confirmShown(), label, "in-combat Cancel closes dialog", mode)
+        elif mode == "esc":
+            g.CloseSpecialWindows()
+            check(not ns.ui.confirmShown() and ns.ui.win.IsShown(ns.ui.win), label, "in-combat Esc closes dialog only", mode)
+        elif mode == "win_hide":
+            ns.ui.hide()
+            check(not ns.ui.confirmShown() and not ns.ui.win.IsShown(ns.ui.win), label, "in-combat window hide closes dialog", mode)
+        elif mode == "other_dialog":
+            ev(lua, "function(ns) ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns)
+            check(ns.ui.confirmShown(ns.repairWarn.POPUP), label, "in-combat replacement dialog opens without error", mode)
+        elif mode == "click":
+            click(sb)
+            check(not ns.ui.confirmShown(), label, "in-combat click closes dialog without error", mode)
+        lua.execute("E2E_COMBAT = false")
+        g.E2E_FIRE("PLAYER_REGEN_ENABLED")
+        check(not shown(sb), label, "secure Reload hidden on PLAYER_REGEN_ENABLED", mode)
+        if mode == "other_dialog":
+            ns.ui.hideConfirm(False)
+    # 7. Normal combat entry (PLAYER_REGEN_DISABLED before InCombatLockdown engages) closes Sync now and hides secure Reload.
+    ns.ui.show("home")
+    ns.ui.syncNow()
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and shown(sb), label, "Sync now open before PLAYER_REGEN_DISABLED")
+    g.E2E_FIRE("PLAYER_REGEN_DISABLED")
+    check(not ns.ui.confirmShown() and not shown(sb), label, "PLAYER_REGEN_DISABLED before lockdown closes Sync now and hides secure Reload")
+    check(not errors(ns), label, "secure Reload no UI errors", errors(ns))
 
 
 # R3 (owner round 3, item 1): the window scales by its bottom-right resize grip, not a Settings slider.
@@ -668,6 +822,11 @@ def t_raids(label):
     cr, er = rect(lua, body(ns, "card1St").bg), rect(lua, body(ns, "card1Edit"))
     check(cr[0] + cr[2] + 4 <= er[0], label, "card status chip left of Edit", cr, er)
     check(shown(body(ns, "card2Sign")) and shown(body(ns, "card2Roster")), label, "card buttons")
+    sign_btns = [body(ns, "t%dYouBtn" % i) for i in range(1, 7) if shown(body(ns, "t%dYouBtn" % i))]
+    check(len(sign_btns) >= 2, label, "all raids table has multiple Sign up rows (upcoming + non-upcoming)", len(sign_btns))
+    pri_bg = kcol(lua, ns, "pri")
+    for b in sign_btns:
+        check(b.variant == "pri" and tex_col(lua, b.bg) == pri_bg, label, "all raids Sign up button is primary/red", b.variant, tex_col(lua, b.bg))
     check(text(body(ns, "t4You").label) == "Pending · Testchar", label, "pending chip from the outbox", text(body(ns, "t4You").label))
     check(text(body(ns, "allSecR")) == "6 active", label, "all raids count")
     xs = [rect(lua, body(ns, "t%dNights" % i))[0] for i in range(1, 6)]
@@ -732,8 +891,8 @@ def t_raids(label):
     check(text(head(ns, "title")) == "Molten Core · Raid 1", label, "roster title", text(head(ns, "title")))
     check(body(ns, "ro") is None or not shown(body(ns, "ro")), label, "R3: no Read-only banner")
     check(abs(rect(lua, body(ns, "g1").bg)[1] - rect(lua, ns.ui.win.body)[1]) < 1, label, "groups start at the top of the body")
-    # R3 (item 3): my own character stands out: a red frame round the row (no tint), the class-coloured name and a You
-    # chip (owner, PR 39: the red frame replaces the gold name and tint; t_roster_self_frame checks the frame in detail)
+    # R3 (item 3): my own character stands out: a red frame round the row (no tint, no You chip) and the class-coloured
+    # name (t_roster_self_frame checks the frame and reclaimed name width in detail)
     me_n = body(ns, "g1m4N")
     check(text(me_n) == "Testchar", label, "my row", text(me_n))
     priest = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col(ns.ui.K.classHex('PRIEST')) end", ns))[:3]
@@ -744,21 +903,25 @@ def t_raids(label):
     check(tuple(round(v, 3) for v in other.GetTextColor(other))[:3] != gold, label, "others keep class colours")
     check(not shown(body(ns, "g1m4Me")), label, "my row not tinted")
     you = body(ns, "g1m4You")
-    check(you is not None and shown(you.bg) and text(you.label) == "You", label, "You chip")
+    check(you is None or not shown(you.bg), label, "no You chip on my row")
     gr = rect(lua, body(ns, "g1").bg)
     p = self_frame_problems(lua, ns, "g1m4", gr)
     check(not p, label, "my row framed in red, inside the group box", p)
     check(body(ns, "g1m1You") is None or not shown(body(ns, "g1m1You").bg), label, "no chip on other rows")
     check(not shown(body(ns, "g1m1SelfT")), label, "no frame on other rows")
-    nr, yr = rect(lua, me_n), rect(lua, you.bg)
-    check(nr[0] + nr[2] <= yr[0] + EPS, label, "name left of the chip")
+    me_r = body(ns, "g1m4R")
+    check(me_r is not None and shown(me_r.img), label, "my row keeps role icon")
+    nr, rr = rect(lua, me_n), rect(lua, me_r.img)
+    check(nr[0] + nr[2] <= rr[0] + EPS, label, "name left of the role icon")
     click(head(ns, "tab2Hit"))
     idx = [i for i in range(1, 40) if body(ns, "s%dN" % i) is not None and shown(body(ns, "s%dN" % i)) and text(body(ns, "s%dN" % i)) == "Testchar"]
-    check(idx and shown(body(ns, "s%dYou" % idx[0]).bg) and shown(body(ns, "s%dSelfT" % idx[0])) and not shown(body(ns, "s%dMe" % idx[0])),
-          label, "You chip and red frame on the Signups tab")
+    check(idx and (body(ns, "s%dYou" % idx[0]) is None or not shown(body(ns, "s%dYou" % idx[0]).bg))
+          and shown(body(ns, "s%dSelfT" % idx[0])) and not shown(body(ns, "s%dMe" % idx[0])),
+          label, "red frame and no You chip on the Signups tab")
     click(head(ns, "tab1Hit"))
     check(all(body(ns, "g%d" % g) is not None for g in range(1, 9)), label, "8 groups for 40")
     check(text(body(ns, "poolH")) == "SIGNUPS" and text(body(ns, "poolN")) == "1 not placed", label, "Signups pool")
+    check(body(ns, "p1C") is None or not shown(body(ns, "p1C").bg), label, "no redundant Signed up chip in SIGNUPS pool")
     check(shown(body(ns, "poolNote")), label, "no notes for members")
     g1 = [rect(lua, body(ns, "g%d" % g).bg) for g in (1, 2, 3, 4)]
     check(len(set(round(r[1]) for r in g1)) == 1 and abs(g1[0][2] - g1[3][2]) < 1, label, "group boxes in a row")
@@ -822,12 +985,29 @@ def t_review_send(label):
     r = ev(lua, "function(ns) local s = ns.loot.current() for _, r in ipairs(s.rows) do if r.name == 'Crown of Destruction' then return r.wname, r.method, ns.loot.status(r, s) end end end", ns)
     check(tuple(r) == ("Teststorm", "MS", "pending"), label, "row edited", tuple(r))
     ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    check(foot(ns, "back") is None, label, "Review & send has no Back button")
     mr = foot(ns, "markReady")
     check(mr.IsEnabled(mr), label, "Mark ready enabled once every row has a winner")
     click(mr)
     e = ns.db().outbox["loot:s1"]
     check(e is not None and e.state == "Pending" and e.s.startswith("!BF:loot:v2:"), label, "loot list in the outbox", e and e.state)
     check(shown(body(ns, "marked")), label, "ready banner")
+    check(foot(ns, "markReady") is None or not shown(foot(ns, "markReady")), label, "Mark ready replaced once ready")
+    sync_btn = foot(ns, "sync")
+    check(sync_btn is not None and shown(sync_btn) and text(sync_btn.label) == "Sync now (reloads UI)" and sync_btn.IsEnabled(sync_btn),
+          label, "Sync now (reloads UI) button shown after marking ready", sync_btn and text(sync_btn.label))
+    # Swapping tabs and returning preserves Ready to send banner and Sync now button (no duplicate Mark ready)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    check(shown(body(ns, "marked")), label, "ready banner persists across tab switches")
+    check((foot(ns, "markReady") is None or not shown(foot(ns, "markReady"))) and shown(foot(ns, "sync")),
+          label, "Sync now persists across tab switches when nothing new needs marking ready")
+    # Adding a new item or editing an existing row unlocks Mark ready to send again
+    ev(lua, "function(ns) local s = ns.loot.current() ns.loot.edit(s.rows[1].k, { note = 'updated' }) end", ns)
+    ns.ui.redraw()
+    check(body(ns, "marked") is None or not shown(body(ns, "marked")), label, "ready banner clears after an edit")
+    mr2 = foot(ns, "markReady")
+    check(mr2 is not None and shown(mr2) and mr2.IsEnabled(mr2), label, "Mark ready returns when an item is edited")
 
 
 def t_popup_toast(label):
@@ -1014,7 +1194,7 @@ end'''
 
 
 def text_problems(lua, ns):
-    roots = [r for r in (ns.ui.win, ns.ui.popup, ns.ui.toast, ns.ui.rollPrompt) if r is not None]
+    roots = [r for r in (ns.ui.win, ns.ui.popup, ns.ui.bagPopup, ns.ui.toast, ns.ui.rollPrompt) if r is not None]
     roots += [f for f in (list(ns.ui.notes.values()) if ns.ui.notes is not None else [])]
     if not roots:
         return []
@@ -1174,9 +1354,15 @@ def t_ml_popup(label):
     pr, lr = rect(lua, pop), rect(lua, lf)
     check(abs(pr[0] - (lr[0] + lr[2] + 16)) < 1, label, "ml-e docked right of the loot window")
     check(text(popw(ns, "title")) == "Ragnaros · 3 items to decide", label, "ml-e title", text(popw(ns, "title")))
-    check(text(popw(ns, "mlChip").label) == "MASTER LOOTER ONLY", label, "ml-e master looter only")
-    check(text(popw(ns, "eye")).startswith("Only you see this window: you are the master looter and the loot method is Master loot."), label, "ml-e who sees it")
-    check(text(popw(ns, "src")).startswith("Wishlists from the site · Phase 1 · locked lists of raid members · signed data, synced "), label, "ml-e source", text(popw(ns, "src")))
+    check(popw(ns, "mlChip") is None or not shown(popw(ns, "mlChip")), label, "ml-e master looter chip removed")
+    check(popw(ns, "eye") is None or not shown(popw(ns, "eye")), label, "ml-e explainer banner removed")
+    check(popw(ns, "src") is None or not shown(popw(ns, "src")), label, "ml-e frozen line removed without window")
+    # Even when a raid lock window is present, the frozen-status row is not shown in the popup.
+    lua.eval("function(ns) local w = ns.feed.get('wishlists') w.window = { from = '2026-12-15T16:00:00Z', ['until'] = '2026-12-16T01:00:00Z' } ns.ui.drawPopup() end")(ns)
+    check((popw(ns, "src") is None or not shown(popw(ns, "src"))) and (popw(ns, "srcIc") is None or not shown(popw(ns, "srcIc")))
+          and (popw(ns, "srcLine") is None or not shown(popw(ns, "srcLine"))),
+          label, "ml-e frozen line removed even with window")
+    lua.eval("function(ns) local w = ns.feed.get('wishlists') w.window = nil ns.ui.drawPopup() end")(ns)
     check(text(popw(ns, "itN")) == "[Dragon's Blood Cape]" and text(popw(ns, "itBind")) == "Binds when picked up", label, "ml-e item")
     check([text(popw(ns, "rk%dN" % i)) for i in (1, 2, 3)] == ["1", "2", "4"], label, "ml-e ranks with gaps")
     check(text(popw(ns, "rk1C")) == "3 tied" and text(popw(ns, "rk3C")) == "3 raiders", label, "ml-e counts")
@@ -1184,18 +1370,25 @@ def t_ml_popup(label):
     ys = [rect(lua, popw(ns, "rk%dBox" % i).bg)[1] for i in (1, 2, 3)]
     check(ys == sorted(ys), label, "ml-e rank rows stacked")
     help_ = text(popw(ns, "lineHelp"))
-    for part in ("Testabsent (rank 1) is not in the raid", "Testrime (rank 1) has no wishlist priority", "Teststab (rank 1) is not on this raid's group",
+    for part in ("Testabsent (rank 1) is not in the raid", "Testrime (rank 1) has no wishlist priority", "Teststab (rank 1) is not in the guild",
                  "Testhymn struck it through", "Testlight already received it", "gaps are normal"):
         check(part in help_, label, "ml-e left out", part)
     check(text(popw(ns, "rollBtn").label) == "Roll for the 3 at rank 1" and text(popw(ns, "rollSub")) == "Prompts the 3 (Roll or Pass) · 60 s", label, "ml-e roll")
     ms = popw(ns, "msos")
     check(not ms.IsEnabled(ms) and text(popw(ns, "msosSub")).startswith("Locked: MS / OS opens only after every raider listed here has passed"), label, "ml-e MS / OS locked")
     b = popw(ns, "bank")
-    check(not b.IsEnabled(b) and text(popw(ns, "bankW")) == "Testtide" and text(popw(ns, "deW")) == "Testfrost", label, "ml-e Bank off, banker and enchanter")
-    check(text(popw(ns, "bankSub")).startswith("Bank is off: only bind-on-equip items go to the bank. This one binds when picked up."), label, "ml-e bank rule")
+    de = popw(ns, "de")
+    check(not b.IsEnabled(b) and text(b.c.w.w) == "Testtide" and text(de.c.w.w) == "Testfrost", label, "ml-e Bank off, banker and enchanter")
+    check(popw(ns, "bankSub") is None or not shown(popw(ns, "bankSub")), label, "ml-e bank help paragraph removed")
     check(text(popw(ns, "q1N")) == "[Sulfuras, Hand of Ragnaros]" and text(popw(ns, "q1Tag")) == "Council item", label, "ml-e council item queued")
     check(text(popw(ns, "q2Tag")) == "Not on any list · BoE" and shown(popw(ns, "q2Open")), label, "ml-e BoE item queued")
-    check(text(popw(ns, "foot")) == "Only items that still need a decision are listed." and text(popw(ns, "tracker").label) == "Open loot tracker", label, "ml-e footer")
+    trk = popw(ns, "tracker")
+    check((popw(ns, "foot") is None or not shown(popw(ns, "foot"))) and text(trk.label) == "Open loot tracker", label, "ml-e tracker link")
+    br, der, trkr, qtr = rect(lua, b), rect(lua, de), rect(lua, trk), rect(lua, popw(ns, "queueTop"))
+    # Open loot tracker sits on the Bank / Disenchant row (above the queue divider) and never overlaps Bank or DE.
+    check(trkr[1] + trkr[3] <= qtr[1] + 1, label, "ml-e tracker above queue divider", trkr, qtr)
+    check(not rects_overlap(br, der) and not rects_overlap(br, trkr) and not rects_overlap(der, trkr), label, "ml-e bank/de/tracker no overlap", br, der, trkr)
+    check(abs((trkr[1] + trkr[3] / 2) - (der[1] + der[3] / 2)) <= 2, label, "ml-e tracker vertically centered with DE", trkr, der)
     check(popw(ns, "close") is not None and shown(popw(ns, "close")), label, "ml-e popup has a close X")
     # the council item: Open shows the council's choice of any raid member
     click(popw(ns, "q1Open"))
@@ -1207,14 +1400,16 @@ def t_ml_popup(label):
     click(popw(ns, "councilRec"))
     r = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.decision, r.wname end end end" % F.SULFURAS, ns)
     check(tuple(r) == ("council", "Testtotem"), label, "ml-e council recorded for a raider without priority", tuple(r))
-    check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide" and text(popw(ns, "d1Tag")) == "Decided", label, "ml-e decided item leaves the list to decide")
+    check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide"
+          and "Testtotem" in text(popw(ns, "d1Tag")) and "Council" in text(popw(ns, "d1Tag")),
+          label, "ml-e decided item leaves the list to decide", text(popw(ns, "d1Tag")))
     # e2: bind on equip, nobody listed
     lua, ns = F.build(label, "ml-e2")
     check(text(popw(ns, "title")) == "Ragnaros · 2 items to decide" and text(popw(ns, "itBind")) == "Binds when equipped", label, "ml-e2 item")
     check(text(popw(ns, "noLine").label).startswith(ns.ui.K.paint("ink", "No raid member here has this on a locked list.")), label, "ml-e2 nobody listed")
     ms, b = popw(ns, "msos"), popw(ns, "bank")
-    check(ms.IsEnabled(ms) and b.IsEnabled(b) and text(popw(ns, "bankSub")).startswith("Bank is on: this item binds when equipped."), label, "ml-e2 MS / OS and Bank on")
-    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 60 s" and text(popw(ns, "msosHelp")) == "MS is /roll 100, OS is /roll 99. Any MS roll beats every OS roll.",
+    check(ms.IsEnabled(ms) and b.IsEnabled(b) and (popw(ns, "bankSub") is None or not shown(popw(ns, "bankSub"))), label, "ml-e2 MS / OS and Bank on")
+    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 60 s" and (popw(ns, "msosHelp") is None or not shown(popw(ns, "msosHelp"))),
           label, "ml-e2 MS / OS copy")
     click(b)
     r = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.decision, r.wname end end end" % F.BINDINGS, ns)
@@ -1289,11 +1484,7 @@ def t_ml_prompt(label):
     check(text(promptw(ns, "tlL")) == "0:22 left", label, "e-raider countdown", text(promptw(ns, "tlL")))
     check(text(promptw(ns, "roll").label) == "Roll (/roll)" and text(promptw(ns, "pass").label) == "Pass", label, "e-raider Roll / Pass")
     check("You can minimize this window but not close it." in text(promptw(ns, "help")) and "No answer by the end counts as Pass." in text(promptw(ns, "help")), label, "e-raider help")
-    notes = [text(f.c.w.note) for f in ns.ui.notes.values() if shown(f)]
-    check(sorted(notes) == sorted(["Your rank: 4 · rank 1 (3 raiders) rolls first.", "Council item · the loot council decides.",
-                                   "Not on your wishlist. The master looter may ask for MS / OS rolls."]), label, "e-raider notes", notes)
-    tops = [rect(lua, f)[1] for f in ns.ui.notes.values() if shown(f)]
-    check(all(t >= rect(lua, rp)[1] + rect(lua, rp)[3] for t in tops), label, "e-raider notes below the prompt")
+    check(ns.ui.notes is None, label, "e-raider no passive drop notes shown")
     click(promptw(ns, "minimize"))
     check(shown(promptw(ns, "restore")) and not shown(promptw(ns, "roll")) and abs(rect(lua, rp)[2] - 380) < 1, label, "e-raider minimized")
     lua.globals().E2E_ADVANCE(23)
@@ -1303,12 +1494,14 @@ def t_ml_prompt(label):
     check([text(promptw(ns, k).label) for k in ("ms", "os", "pass")] == ["MS (/roll 100)", "OS (/roll 99)", "Pass"], label, "d2-raider buttons")
     check("Your roll is read from raid chat." in text(promptw(ns, "help")), label, "d2-raider help")
     click(promptw(ns, "ms"))
-    check(F._py(lua.globals().E2E_ROLLS) == [{"lo": 1, "hi": 100}] and not promptw(ns, "os").IsEnabled(promptw(ns, "os")), label, "d2-raider MS rolls 1-100 once")
+    check(F._py(lua.globals().E2E_ROLLS) == [{"lo": 1, "hi": 100}] and not shown(ns.ui.rollPrompt), label, "d2-raider MS rolls 1-100 and closes prompt")
     lua, ns = F.build(label, "ml-d2-raider-min")
-    check(text(promptw(ns, "mN")) == "[Arcanist Bindings]" and text(promptw(ns, "mS")) == " · MS / OS · you rolled MS 88" and text(promptw(ns, "mL")) == "0:12",
+    check(text(promptw(ns, "mN")) == "[Arcanist Bindings]" and text(promptw(ns, "mS")) == " · MS / OS" and text(promptw(ns, "mL")) == "0:12",
           label, "d2-raider-min", text(promptw(ns, "mS")))
     click(promptw(ns, "restore"))
-    check(shown(promptw(ns, "ms")) and text(promptw(ns, "answered")) == "You rolled MS 88.", label, "d2-raider-min restores")
+    check(shown(promptw(ns, "ms")) and promptw(ns, "ms").IsEnabled(promptw(ns, "ms")), label, "d2-raider-min restores")
+    click(promptw(ns, "pass"))
+    check(not shown(ns.ui.rollPrompt), label, "d2-raider-min Pass closes prompt immediately")
 
 
 def t_ml_tracker(label):
@@ -1443,6 +1636,53 @@ def t_ml_settings(label):
     click(body(ns, "bankerDD"))
     click(ev(lua, "function(ns) return ns.ui.K.menuItem('Nobody') end", ns))
     check(ns.db().settings.banker is None, label, "settings-loot banker cleared")
+    # 6b: large guild roster -> online before offline (alphabetical within each group), searchable, capped height & scrollable
+    lua.execute("""
+      local big = {}
+      for i = 1, 12 do big[#big + 1] = { string.format("Offchar%02d-Testrealm", i), "Member", "MAGE", false } end
+      for i = 1, 12 do big[#big + 1] = { string.format("Onchar%02d-Testrealm", i), "Member", "WARRIOR", true } end
+      big[#big + 1] = { "Alphaon-Testrealm", "Member", "PRIEST", true }
+      big[#big + 1] = { "Alphaoff-Testrealm", "Member", "ROGUE", false }
+      GetNumGuildMembers = function() return #big end
+      GetGuildRosterInfo = function(i) local x = big[i] return x[1], x[2], 1, 60, x[3], "Zone", "", "", x[4], 0, x[3] end
+    """)
+    ns.ui.redraw()
+    click(body(ns, "bankerDD"))
+    menu = ev(lua, "function(ns) return ns.ui.K.menu() end", ns)
+    names = [it.text for it in menu["items"].values() if it.text]
+    check(names[0] == "Nobody" and names[1] == "Alphaon" and names[13] == "Onchar12" and names[14] == "Alphaoff  (offline)",
+          label, "settings-loot picker online-first alphabetical", names[:16])
+    # Capped height (~240px list + 36px search + 5px bottom = 281px) and scrollable with scrollbar
+    mh = rect(lua, menu)[3]
+    check(mh <= 290 and menu.scrollRange > 0 and shown(menu.canvas.w.sbTrack) and shown(menu.canvas.w.sbThumb),
+          label, "settings-loot picker capped height and scrollbar", mh, menu.scrollRange)
+    # Mousewheel scrolls the list
+    ev(lua, "function(ns) E2E_WHEEL(ns.ui.K.menu().scroll, -1) end", ns)
+    check(menu.scrollPos > 0 and menu.scroll.GetVerticalScroll(menu.scroll) == menu.scrollPos,
+          label, "settings-loot picker mousewheel scrolls", menu.scrollPos)
+    # Search box filters live (case-insensitive, plain substring not Lua patterns)
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:SetText('') E2E_TYPE(eb, 'alpha') end", ns)
+    fnames = [it.text for it in menu["items"].values() if it.text]
+    check(fnames == ["Alphaon", "Alphaoff  (offline)"], label, "settings-loot picker live filter", fnames)
+    # Plain find: "." must not act as a wildcard pattern
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:SetText('') E2E_TYPE(eb, '.') end", ns)
+    fnames = [it.text for it in menu["items"].values() if it.text]
+    check(fnames == ["No matches"], label, "settings-loot picker plain substring filter", fnames)
+    # Nobody matches "nob"
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:SetText('') E2E_TYPE(eb, 'NOB') end", ns)
+    fnames = [it.text for it in menu["items"].values() if it.text]
+    check(fnames == ["Nobody"], label, "settings-loot picker Nobody matches filter", fnames)
+    # Escape clears non-empty search text first (stays open), second Escape closes menu
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:GetScript('OnEscapePressed')(eb) end", ns)
+    check(menu.IsShown(menu) and ev(lua, "function(ns) return ns.ui.K.menu().canvas.w.search:GetText() end", ns) == "",
+          label, "settings-loot picker Escape clears search")
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:GetScript('OnEscapePressed')(eb) end", ns)
+    check(not menu.IsShown(menu), label, "settings-loot picker Escape closes when empty")
+    # Pick after filtering saves properly
+    click(body(ns, "bankerDD"))
+    ev(lua, "function(ns) local eb = ns.ui.K.menu().canvas.w.search eb:SetText('') E2E_TYPE(eb, 'alphaoff') end", ns)
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Alphaoff  (offline)') end", ns))
+    check(ns.db().settings.banker == "Alphaoff" and not menu.IsShown(menu), label, "settings-loot picker filtered pick saved")
     check(not errors(ns), label, "settings-loot errors", errors(ns))
 
 
@@ -1558,7 +1798,7 @@ def t_button_styles(label):
 
 def t_static_raids(label):
     """Static raids have no Sign up anywhere and no "Roster set by officers" text (it only repeated what the missing button
-    says); "On roster" still shows when I'm placed."""
+    says); when placed, the chip shows the placed character's name (falling back to "On roster" if no name is known)."""
     # not on the roster of static raid 3: card, table and roster header show the muted label, no Sign up
     lua, ns = polish_rt(label, static=(3,), drop_me=(3,))
     F._show(lua, ns, "raids", tab="raids")
@@ -1577,16 +1817,16 @@ def t_static_raids(label):
     ns.ui.openRoster(3)
     check(not shown(head(ns, "rEdit")) and not shown(head(ns, "rStaticStatic")), label, "static roster header: no Sign up, no label")
     check(shown(head(ns, "rBack")), label, "Back to raids still there")
-    # placed on the static roster by an officer: On roster
+    # placed on the static roster by an officer: shows the character's name
     lua, ns = polish_rt(label, static=(3,), place_me={3: 2})
     F._show(lua, ns, "raids", tab="raids")
     ch = body(ns, "card3St")
-    check(shown(ch.bg) and text(ch.label) == "On roster", label, "static card: On roster", text(ch.label))
-    check(not shown(body(ns, "card3Sign")) and not shown(body(ns, "card3Edit")), label, "On roster: no Sign up or Edit")
+    check(shown(ch.bg) and text(ch.label) == "Testchar", label, "static card: character name", text(ch.label))
+    check(not shown(body(ns, "card3Sign")) and not shown(body(ns, "card3Edit")), label, "static placed: no Sign up or Edit")
     yo = body(ns, "t%dYou" % i)
-    check(text(yo.label) == "On roster", label, "static table: On roster", text(yo.label))
+    check(text(yo.label) == "Testchar", label, "static table: character name", text(yo.label))
     ns.ui.openRoster(3)
-    check(not shown(head(ns, "rEdit")) and text(head(ns, "rStatic").label) == "On roster", label, "static roster header: On roster")
+    check(not shown(head(ns, "rEdit")) and text(head(ns, "rStatic").label) == "Testchar", label, "static roster header: character name", text(head(ns, "rStatic").label))
     # Home: the next raid (1) static, not on it: tile and list show the label; the crimson Sign up goes to the next open raid
     lua, ns = polish_rt(label, static=(1,), drop_me=(1,))
     F._show(lua, ns, "home")
@@ -1597,7 +1837,37 @@ def t_static_raids(label):
     check(shown(b2) and b2.variant == "pri", label, "first open raid gets the crimson Sign up", b2.variant if b2 else None)
     lua, ns = polish_rt(label, static=(1,), place_me={1: 1})
     F._show(lua, ns, "home")
-    check(text(body(ns, "tile1Chip").label) == "On roster" and text(body(ns, "up1St").label) == "On roster", label, "home: On roster")
+    check(text(body(ns, "tile1Chip").label) == "Testchar" and text(body(ns, "up1St").label) == "Testchar", label, "home: character name",
+          text(body(ns, "tile1Chip").label), text(body(ns, "up1St").label))
+    # Fallback to "On roster" when no character name is available for the placed character (all screens)
+    anon_guid = "Player-9999-00000099"
+    raids_anon = [dict(r, mode="static" if r["group"] in (1, 3) else "open") for r in F.RAIDS]
+    ros_anon = []
+    for r in F.rosters()["rosters"]:
+        g = r["group"]
+        ms = [m for m in r["members"] if not (m["name"] == "Testchar" and g in (1, 3))]
+        if g in (1, 3):
+            ms.append({"guid": anon_guid, "class": "WARRIOR", "party": 1, "slot": 5, "signed": False})
+        ros_anon.append({"group": g, "members": ms})
+    me_anon = F.me_section(signups=[s for s in F.me_section()["signups"] if s["group"] not in (1, 3)])
+    me_anon["chars"] = list(me_anon["chars"]) + [{"guid": anon_guid, "class": "WARRIOR", "level": 60}]
+    t = F.T0 - 540
+    secs_anon = []
+    for sec in F.feed(t, F.T0 - 600, me=me_anon):
+        if sec["name"] == "raids":
+            sec = F.section("raids", "guild", t, {"raids": raids_anon})
+        elif sec["name"] == "rosters":
+            sec = F.section("rosters", "guild", t, {"rosters": ros_anon})
+        secs_anon.append(sec)
+    lua, ns = F._runtime(label, feed_secs=secs_anon)
+    F._show(lua, ns, "raids", tab="raids")
+    check(text(body(ns, "card3St").label) == "On roster", label, "static card fallback: On roster", text(body(ns, "card3St").label))
+    check(text(body(ns, "t%dYou" % i).label) == "On roster", label, "static table fallback: On roster", text(body(ns, "t%dYou" % i).label))
+    ns.ui.openRoster(3)
+    check(text(head(ns, "rStatic").label) == "On roster", label, "static roster header fallback: On roster", text(head(ns, "rStatic").label))
+    F._show(lua, ns, "home")
+    check(text(body(ns, "tile1Chip").label) == "On roster" and text(body(ns, "up1St").label) == "On roster",
+          label, "home fallback: On roster", text(body(ns, "tile1Chip").label), text(body(ns, "up1St").label))
     # every raid static: no Sign up button on Home or Raids at all
     lua, ns = polish_rt(label, static=(1, 2, 3, 4, 5, 6), drop_me=(1, 2, 3, 4, 5, 6))
     for page in ("home", "raids"):
@@ -2337,11 +2607,11 @@ def t_signup_dps_type(label):
 
 
 def t_roster_roles_dps(label):
-    """An old four-way role on the roster (MELEE, RANGED) shows the DPS icon on the board and the Signups tab; the Signups
-    tab never says Melee or Ranged."""
+    """Roster rows (board, pool and Signups tab) show Tank, Healer, Melee and Ranged icons; the Signups tab never
+    prints the words Melee or Ranged."""
     lua, ns = F.build(label, "c3")
     icon = lambda r: ev(lua, "function(ns, r) return ns.ui.K.ROLE_ICON[r] end", ns, r)
-    allowed = {icon("TANK"), icon("HEALER"), icon("DPS")}
+    allowed = {icon("TANK"), icon("HEALER"), icon("MELEE"), icon("RANGED")}
     def role_textures(pattern):
         import re
         out = []
@@ -2350,12 +2620,76 @@ def t_roster_roles_dps(label):
                 out.append(w.img.GetTexture(w.img))
         return out
     board = role_textures(r"(g\d+m\d+|p\d+)R")
-    check(board and set(board) <= allowed and icon("DPS") in board, label, "board role icons are Tank, Healer or DPS", set(board))
+    check(board and set(board) <= allowed and icon("MELEE") in board and icon("RANGED") in board,
+          label, "board role icons are Tank, Healer, Melee or Ranged", set(board))
     click(head(ns, "tab2Hit"))
     tab = role_textures(r"s\d+R")
-    check(tab and set(tab) <= allowed and icon("DPS") in tab, label, "Signups tab role icons are Tank, Healer or DPS", set(tab))
+    check(tab and set(tab) <= allowed and icon("MELEE") in tab and icon("RANGED") in tab,
+          label, "Signups tab role icons are Tank, Healer, Melee or Ranged", set(tab))
     words = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
     check("Melee" not in words and "Ranged" not in words and "MELEE" not in words and "RANGED" not in words, label, "Signups tab: no Melee or Ranged", words[:200])
+
+
+def t_roster_role_icons(label):
+    """Priest and other ranged/melee/healer/tank role icons render accurately in both group slots and the SIGNUPS pool
+    (and on the Signups tab), matching K.raidCounts."""
+    members = [
+        # Group 1: Priest Healer, Priest generic DPS (Shadow), Priest generic DPS (no spec), Warrior generic DPS, Rogue generic DPS
+        {"guid": F.guid(0x90), "name": "TestpriestH", "class": "PRIEST", "role": "HEALER", "spec": "Holy", "party": 1, "slot": 1, "signed": True},
+        {"guid": F.guid(0x91), "name": "TestpriestS", "class": "PRIEST", "role": "DPS", "spec": "Shadow", "party": 1, "slot": 2, "signed": True},
+        {"guid": F.guid(0x92), "name": "TestpriestN", "class": "PRIEST", "role": "DPS", "spec": None, "party": 1, "slot": 3, "signed": True},
+        {"guid": F.guid(0x93), "name": "TestwarD", "class": "WARRIOR", "role": "DPS", "spec": None, "party": 1, "slot": 4, "signed": True},
+        {"guid": F.guid(0x94), "name": "TestrogD", "class": "ROGUE", "role": "DPS", "spec": "Combat", "party": 1, "slot": 5, "signed": True},
+        # Group 2: Mage/Warlock/Hunter generic DPS, Warrior Tank, Druid ranged DPS (dpsType)
+        {"guid": F.guid(0x95), "name": "TestmageD", "class": "MAGE", "role": "DPS", "spec": None, "party": 2, "slot": 1, "signed": True},
+        {"guid": F.guid(0x96), "name": "TestlockD", "class": "WARLOCK", "role": "DPS", "spec": None, "party": 2, "slot": 2, "signed": True},
+        {"guid": F.guid(0x97), "name": "TesthuntD", "class": "HUNTER", "role": "DPS", "spec": None, "party": 2, "slot": 3, "signed": True},
+        {"guid": F.guid(0x98), "name": "TestwarT", "class": "WARRIOR", "role": "TANK", "spec": "Protection", "party": 2, "slot": 4, "signed": True},
+        {"guid": F.guid(0x99), "name": "TestdruR", "class": "DRUID", "role": "DPS", "dpsType": "ranged", "spec": None, "party": 2, "slot": 5, "signed": True},
+        # SIGNUPS pool: own Priest (generic DPS), Priest (spec-only Holy -> healer), Priest (HEALER), Paladin (generic DPS), Shaman (melee dpsType), role-less
+        {"guid": F.ME, "name": "Testchar", "class": "PRIEST", "role": "DPS", "spec": "Shadow", "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9a), "name": "TestpoolH1", "class": "PRIEST", "role": None, "spec": "Holy", "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9b), "name": "TestpoolH2", "class": "PRIEST", "role": "HEALER", "spec": "Discipline", "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9c), "name": "TestpalD", "class": "PALADIN", "role": "DPS", "spec": None, "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9d), "name": "TestshaM", "class": "SHAMAN", "role": "DPS", "dpsType": "melee", "spec": None, "party": None, "slot": None, "signed": True},
+        {"guid": F.guid(0x9e), "name": "Testnone", "class": "PRIEST", "role": None, "spec": None, "party": None, "slot": None, "signed": True},
+    ]
+    ros = {"rosters": [{"group": 1, "members": members}]}
+    lua, ns = invite_rt(label, rosters=ros)
+    icon = lambda r: ev(lua, "function(ns, r) return ns.ui.K.ROLE_ICON[r] end", ns, r)
+    def row_tex(prefix):
+        w = body(ns, prefix + "R")
+        return w.img.GetTexture(w.img) if (w is not None and w.img is not None and shown(w.img)) else None
+
+    # Group slots
+    check(row_tex("g1m1") == icon("HEALER"), label, "group Priest HEALER -> healer icon", row_tex("g1m1"))
+    check(row_tex("g1m2") == icon("RANGED"), label, "group Priest Shadow DPS -> ranged icon", row_tex("g1m2"))
+    check(row_tex("g1m3") == icon("RANGED"), label, "group Priest generic DPS (no spec) -> ranged icon", row_tex("g1m3"))
+    check(row_tex("g1m4") == icon("MELEE"), label, "group Warrior generic DPS -> melee icon", row_tex("g1m4"))
+    check(row_tex("g1m5") == icon("MELEE"), label, "group Rogue generic DPS -> melee icon", row_tex("g1m5"))
+    check(row_tex("g2m1") == icon("RANGED"), label, "group Mage generic DPS -> ranged icon", row_tex("g2m1"))
+    check(row_tex("g2m2") == icon("RANGED"), label, "group Warlock generic DPS -> ranged icon", row_tex("g2m2"))
+    check(row_tex("g2m3") == icon("RANGED"), label, "group Hunter generic DPS -> ranged icon", row_tex("g2m3"))
+    check(row_tex("g2m4") == icon("TANK"), label, "group Warrior TANK -> tank icon", row_tex("g2m4"))
+    check(row_tex("g2m5") == icon("RANGED"), label, "group Druid dpsType=ranged -> ranged icon", row_tex("g2m5"))
+
+    # SIGNUPS pool
+    pool_by_name = {text(body(ns, "p%dN" % i)): "p%d" % i for i in range(1, 20) if shown(body(ns, "p%dN" % i))}
+    check(row_tex(pool_by_name["Testchar"]) == icon("RANGED"), label, "pool own Priest DPS -> ranged icon", row_tex(pool_by_name["Testchar"]))
+    check(row_tex(pool_by_name["TestpoolH1"]) == icon("HEALER"), label, "pool Priest spec=Holy (no role) -> healer icon", row_tex(pool_by_name["TestpoolH1"]))
+    check(row_tex(pool_by_name["TestpoolH2"]) == icon("HEALER"), label, "pool Priest HEALER -> healer icon", row_tex(pool_by_name["TestpoolH2"]))
+    check(row_tex(pool_by_name["TestpalD"]) == icon("MELEE"), label, "pool Paladin generic DPS -> melee icon", row_tex(pool_by_name["TestpalD"]))
+    check(row_tex(pool_by_name["TestshaM"]) == icon("MELEE"), label, "pool Shaman dpsType=melee -> melee icon", row_tex(pool_by_name["TestshaM"]))
+    check(row_tex(pool_by_name["Testnone"]) is None and text(body(ns, pool_by_name["Testnone"] + "R-")) == "-",
+          label, "pool role-less Priest -> dash, no icon")
+
+    # Signups tab
+    click(head(ns, "tab2Hit"))
+    tab_by_name = {text(body(ns, "s%dN" % i)): "s%d" % i for i in range(1, 30) if shown(body(ns, "s%dN" % i))}
+    check(row_tex(tab_by_name["Testchar"]) == icon("RANGED"), label, "signups tab Priest DPS -> ranged icon", row_tex(tab_by_name["Testchar"]))
+    check(row_tex(tab_by_name["TestpoolH1"]) == icon("HEALER"), label, "signups tab Priest spec=Holy -> healer icon", row_tex(tab_by_name["TestpoolH1"]))
+    check(row_tex(tab_by_name["TestwarD"]) == icon("MELEE"), label, "signups tab Warrior generic DPS -> melee icon", row_tex(tab_by_name["TestwarD"]))
+    check(not errors(ns), label, "roster role icons: no errors", errors(ns))
 
 
 def t_characters_last_upload(label):
@@ -2554,7 +2888,7 @@ def t_loot_model(label):
     ns.ui.redraw()
     ban = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
     check("Not recording yet" in ban and "automatically" in ban and (body(ns, "start") is None or not shown(body(ns, "start"))), label, "no list: explains, no Start", ban[:200])
-    ev(lua, "function(ns) ns.loot.isML = function() return false end ns.loot.start(true).ml = nil GetNumGroupMembers = function() return 0 end GetLootThreshold = function() return 2 end end", ns)
+    ev(lua, "function(ns) local s = ns.loot.start(true) s.ml = nil ns.loot.isML = function() return false end GetNumGroupMembers = function() return 0 end GetLootThreshold = function() return 2 end end", ns)
     ns.ui.redraw()
     check(shown(body(ns, "empty")) and text(body(ns, "empty")).startswith("No items recorded yet"), label, "empty list says so", text(body(ns, "empty")))
     check("threshold" not in text(body(ns, "ml")).lower(), label, "alone: no stray threshold line", text(body(ns, "ml")))
@@ -2652,7 +2986,7 @@ def t_loot_raid_instance(label):
     harness.leave_instance(lua, "Kalimdor", 1)
     lua.globals().E2E_RAID = lua.table_from([lua.table_from(["Testchar", "PRIEST", F.ME, 2, True])])
     lua.eval("function(ns) ns.loot.syncPlace() end")(ns)
-    started = ev(lua, "function(ns) return ns.loot.start(true) end", ns)
+    started = ev(lua, "function(ns) return (ns.loot.start(true)) end", ns)
     check(started is None and ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "start refused in Kalimdor")
     ev(lua, "function() E2E_FIRE('ENCOUNTER_END', 672, 'Ragnaros', 9, 40, 1) end")
     check(ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "boss kill in the open world starts nothing")
@@ -2669,6 +3003,10 @@ def t_loot_raid_instance(label):
 
     # Enter Molten Core, first boss kill starts a session labelled Molten Core (never GetRealZoneText).
     ev(lua, "function() GetRealZoneText = function() return 'Kalimdor' end end")
+    # Recording needs the master looter in a scheduled guild raid: Molten Core is on the site from 19:00 (a list starts from
+    # 1 h before), and the player is the looter, so move the clock into the window.
+    ev(lua, "function() E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = 0 end")
+    lua.globals().E2E_ADVANCE(1500)
     harness.enter_raid(lua, "Molten Core", 409)
     harness.zone_change(lua)
     check(ev(lua, "function(ns) return ns.loot.inRaidInstance() end", ns) is True, label, "in Molten Core")
@@ -2797,6 +3135,25 @@ def t_roleless_flag(label):
           label, "role-less warrior is not guessed", cells(lua, ns, ev(lua, "function(ns) return ns.ui.K.upcoming(1)[1].raid end", ns)))
     check(text(body(ns, "card1None")) == "1 without a role", label, "card flags a seat with no role", text(body(ns, "card1None")))
     check(ev(lua, "function(ns) return ns.ui.K.rolelessCount(ns.ui.K.upcoming(1)[1].raid) end", ns) == 1, label, "rolelessCount is 1")
+    # Mixed-content row (card1 has the roleless line, card2/card3 do not): action buttons align at the same bottom y.
+    r1y, r2y, s2y, r3y = (rect(lua, body(ns, k))[1] for k in ("card1Roster", "card2Roster", "card2Sign", "card3Roster"))
+    check(abs(r1y - r2y) < EPS and abs(r1y - s2y) < EPS and abs(r1y - r3y) < EPS,
+          label, "mixed-height cards align action buttons at bottom", (r1y, r2y, s2y, r3y))
+    # Also verify status chip + Edit + Roster on a card without the roleless line align with a sibling that has it.
+    lua2, ns2 = F.build(label, "c1")
+    ev(lua2, """function(ns)
+      local r = ns.ui.K.upcoming(2)[2].raid
+      r.counts = { TANK = 0, HEALER = 0, DPS = 0, MELEE = 0, RANGED = 0, none = 1, total = 1 }
+    end""", ns2)
+    ns2.ui.redraw()
+    check(text(body(ns2, "card2None")) == "1 without a role", label, "card2 flags a seat with no role")
+    e1, r1, s2, r2, st1 = (rect(lua2, o) for o in (
+        body(ns2, "card1Edit"), body(ns2, "card1Roster"),
+        body(ns2, "card2Sign"), body(ns2, "card2Roster"), body(ns2, "card1St").bg))
+    check(abs(e1[1] - r2[1]) < EPS and abs(r1[1] - r2[1]) < EPS and abs(s2[1] - r2[1]) < EPS,
+          label, "Edit/Roster/Sign up align across mixed-height cards", (e1[1], r1[1], s2[1], r2[1]))
+    check(abs((st1[1] + st1[3] / 2) - (r2[1] + r2[3] / 2)) < EPS,
+          label, "status chip centered on aligned action row", (st1[1], st1[3], r2[1], r2[3]))
 
 
 def t_sync_fresh_chip_padding(label):
@@ -2900,7 +3257,7 @@ def invite_btn(ns):
 
 
 def t_invite_all_visibility(label):
-    """Invite all: officers who are not in a group, lead the party or raid, or assist in a raid see it; nobody else."""
+    """Invite all: in a raid, raid leaders and assistants see it regardless of officer status; outside a raid, solo or party-leader officers see it."""
     cases = [  # (officer, group kind, leader, assist, visible, what)
         (True, None, False, False, True, "officer, not in a group"),
         (True, "party", True, False, True, "officer, party leader"),
@@ -2911,8 +3268,9 @@ def t_invite_all_visibility(label):
         (True, "raid", False, False, False, "officer, raid member"),
         (False, None, False, False, False, "non-officer, not in a group"),
         (False, "party", True, False, False, "non-officer, party leader"),
-        (False, "raid", True, False, False, "non-officer, raid leader"),
-        (False, "raid", False, True, False, "non-officer, raid assistant"),
+        (False, "party", False, True, False, "non-officer, assistant flag in a party (not a raid)"),
+        (False, "raid", True, False, True, "non-officer, raid leader"),
+        (False, "raid", False, True, True, "non-officer, raid assistant"),
         (False, "raid", False, False, False, "non-officer, raid member"),
     ]
     rts = {True: invite_rt(label, officer=True), False: invite_rt(label, officer=False)}
@@ -2923,6 +3281,17 @@ def t_invite_all_visibility(label):
         b = invite_btn(ns)
         check((b is not None) == visible, label, what, "Invite all shown" if b else "Invite all hidden")
         check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) == visible, label, what, "canInviteAll")
+    # non-officer raid assistant clicking Invite all actually invites from the guild rosters section
+    lua_no, ns_no = rts[False]
+    set_group(lua_no, "raid", ("Testchar", "Testwin"), leader=False, assist=True)
+    lua_no.globals().E2E_INVITED = lua_no.table_from([])
+    ev(lua_no, "function(ns) ns.ui.redraw() end", ns_no)
+    b_no = invite_btn(ns_no)
+    check(b_no is not None, label, "non-officer raid assistant button present before click")
+    if b_no is not None:
+        click(b_no)
+        lua_no.globals().E2E_ADVANCE(10)
+        check(len(invited(lua_no)) > 0, label, "non-officer raid assistant Invite all sends invites", invited(lua_no))
     lua, ns = rts[True]
     set_group(lua)
     ev(lua, "function(ns) ns.ui.redraw() end", ns)
@@ -2964,6 +3333,89 @@ def t_invite_all_redraw(label):
     g.E2E_FIRE("GROUP_ROSTER_UPDATE")
     check(invite_btn(ns) is not None, label, "left the group: shown")
     check(not errors(ns), label, "no errors", errors(ns))
+
+    # Non-officer: hidden solo / party leader / raid member, shown after promotion to assist or leader in a raid.
+    lua2, ns2 = invite_rt(label, officer=False)
+    g2 = lua2.globals()
+    check(invite_btn(ns2) is None, label, "non-officer solo: hidden")
+    set_group(lua2, "raid", ("Testwin", "Testchar"), leader=False, assist=False)
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns2) is None, label, "non-officer raid member: hidden after GROUP_ROSTER_UPDATE")
+    g2.E2E_ASSIST = True
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns2) is not None, label, "non-officer promoted to assist: shown after GROUP_ROSTER_UPDATE")
+    g2.E2E_ASSIST = False
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns2) is None, label, "non-officer demoted from assist: hidden after GROUP_ROSTER_UPDATE")
+    g2.E2E_LEADER = True
+    g2.E2E_FIRE("PARTY_LEADER_CHANGED")
+    check(invite_btn(ns2) is not None, label, "non-officer made raid leader: shown after PARTY_LEADER_CHANGED")
+    g2.E2E_LEADER = False
+    g2.E2E_FIRE("PARTY_LEADER_CHANGED")
+    check(invite_btn(ns2) is None, label, "non-officer lost raid leader: hidden after PARTY_LEADER_CHANGED")
+    set_group(lua2, "party", ("Testchar", "Testwin"), leader=True, assist=False)
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(invite_btn(ns2) is None, label, "non-officer party leader: hidden after GROUP_ROSTER_UPDATE")
+    check(not errors(ns2), label, "non-officer redraw: no errors", errors(ns2))
+
+
+def t_invite_all_secret_flags(label):
+    """Secret return values from UnitIsGroupLeader/Assistant do not error and fall back to GetRaidRosterInfo rank."""
+    lua, ns = invite_rt(label, officer=False)
+    lua.execute(r'''
+      E2E_SECRET_VAL = {}
+      issecretvalue = function(v) return v == E2E_SECRET_VAL end
+      canaccessvalue = function(v) return v ~= E2E_SECRET_VAL end
+      E2E_RAID_RANK = 0
+      E2E_RAID_NAME = "Testchar-Testrealm"
+      UnitIsGroupLeader = function() return E2E_SECRET_VAL end
+      UnitIsGroupAssistant = function() return E2E_SECRET_VAL end
+      GetRaidRosterInfo = function(i)
+        if E2E_GROUP ~= "raid" then return nil end
+        if i == 1 then return E2E_SECRET_VAL, E2E_SECRET_VAL, 1, 60, "Mage", "MAGE" end
+        if i == 2 then return E2E_RAID_NAME, E2E_RAID_RANK, 1, 60, "Priest", "PRIEST" end
+      end
+    ''')
+    g = lua.globals()
+    set_group(lua, "raid", ("Other", "Testchar"), leader=False, assist=False)
+    # Secret leader/assist + raid member (rank 0): must not error and must NOT treat truthy secret sentinel as true
+    g.E2E_RAID_RANK = 0
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) is False, label, "secret flags + rank 0: false")
+    check(invite_btn(ns) is None, label, "secret flags + rank 0: hidden")
+    # Secret leader/assist + raid assistant (rank 1): falls back to GetRaidRosterInfo rank
+    g.E2E_RAID_RANK = 1
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) is True, label, "secret flags + rank 1: true")
+    check(invite_btn(ns) is not None, label, "secret flags + rank 1: shown")
+    # Secret leader/assist + raid leader (rank 2): falls back to GetRaidRosterInfo rank
+    g.E2E_RAID_RANK = 2
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) is True, label, "secret flags + rank 2: true")
+    check(invite_btn(ns) is not None, label, "secret flags + rank 2: shown")
+    # Secret rank in GetRaidRosterInfo as well: no error, hidden
+    lua.execute("E2E_RAID_RANK = E2E_SECRET_VAL")
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    check(ev(lua, "function(ns) return ns.ui.canInviteAll() end", ns) is False, label, "secret flags + secret rank: false")
+    check(invite_btn(ns) is None, label, "secret flags + secret rank: hidden")
+    check(not errors(ns), label, "secret flags: no errors", errors(ns))
+    # Officer in a raid with secret leader/assist and rank 0: must not treat a truthy secret value as true
+    lua_o, ns_o = invite_rt(label, officer=True)
+    lua_o.execute(r'''
+      E2E_SECRET_VAL = {}
+      issecretvalue = function(v) return v == E2E_SECRET_VAL end
+      canaccessvalue = function(v) return v ~= E2E_SECRET_VAL end
+      UnitIsGroupLeader = function() return E2E_SECRET_VAL end
+      UnitIsGroupAssistant = function() return E2E_SECRET_VAL end
+      GetRaidRosterInfo = function(i)
+        if E2E_GROUP == "raid" and i == 1 then return "Testchar", 0, 1, 60, "Priest", "PRIEST" end
+      end
+    ''')
+    set_group(lua_o, "raid", ("Testchar", "Testwin"), leader=False, assist=False)
+    ev(lua_o, "function(ns) ns.ui.redraw() end", ns_o)
+    check(ev(lua_o, "function(ns) return ns.ui.canInviteAll() end", ns_o) is False, label, "officer secret flags + rank 0: false")
+    check(invite_btn(ns_o) is None, label, "officer secret flags + rank 0: hidden")
+    check(not errors(ns_o), label, "officer secret flags: no errors", errors(ns_o))
 
 
 def invited(lua):
@@ -3615,10 +4067,10 @@ def t_roster_in_group_color(label):
         check(bx < rx and abs(by + bh / 2 - (ry + rh / 2)) < 3, label, key, "bar at the row's left edge")
     check(ev(lua, "function(fs) return fs:GetTextColor() end", body(ns, "g1m1N")) == name_color, label, "class colour kept")
     check(not shown(body(ns, "g1m2GrpBar")) and not shown(body(ns, "g1m5GrpBar")), label, "others unmarked")
-    # you: the red frame and You chip, no green tint or bar (owner, PR 39: your own row has no background marks)
-    check(shown(body(ns, "g1m4SelfT")) and shown(body(ns, "g1m4You")) and not shown(body(ns, "g1m4Me"))
-          and not shown(body(ns, "g1m4Grp")) and not shown(body(ns, "g1m4GrpBar")),
-          label, "you: red frame and chip, no green marks")
+    # you: the red frame, no You chip, no green tint or bar (your own row has no background marks)
+    check(shown(body(ns, "g1m4SelfT")) and (body(ns, "g1m4You") is None or not shown(body(ns, "g1m4You").bg))
+          and not shown(body(ns, "g1m4Me")) and not shown(body(ns, "g1m4Grp")) and not shown(body(ns, "g1m4GrpBar")),
+          label, "you: red frame, no You chip, no green marks")
     check(shown(body(ns, "cntGrp")) and text(body(ns, "cntGrp")) == "3 in your group (green)", label, "legend", text(body(ns, "cntGrp")))
     lx = rect(lua, body(ns, "cntGrp"))
     fx = rect(lua, body(ns, "cntFrom")) if shown(body(ns, "cntFrom")) else None
@@ -3680,8 +4132,9 @@ def self_frame_problems(lua, ns, key, box):
 
 
 def t_roster_self_frame(label):
-    """Your own roster row: a crisp red frame on all four sides, no background fill, the name in its class colour, a
-    readable You chip; other rows in your group keep the green tint and bar. Groups board, pool and Signups tab."""
+    """Your own roster row: a crisp red frame on all four sides, no background fill, the name in its class colour, no
+    You chip (and no Signed up chip in the SIGNUPS pool); other rows in your group keep the green tint and bar. Groups
+    board, pool and Signups tab."""
     lua, ns = invite_rt(label)  # raid 1: group 1 is Testwin, Testwall, Testtide, Testchar (you, PRIEST), Testaxe
     g = lua.globals()
     priest = tuple(round(v, 3) for v in ev(lua, "function(ns) return ns.ui.K.col(ns.ui.K.classHex('PRIEST')) end", ns))[:3]
@@ -3691,14 +4144,9 @@ def t_roster_self_frame(label):
         n = body(ns, key + "N")
         return tuple(round(v, 3) for v in n.GetTextColor(n))[:3]
 
-    def you_ok(key):
-        you = body(ns, key + "You")
-        if not (you is not None and shown(you.bg) and text(you.label) == "You"):
-            return False
-        fg = tuple(round(v, 3) for v in you.label.GetTextColor(you.label))[:3]
-        bg = tex_rgba(lua, you.bg)
-        # readable: the label differs clearly from the chip's fill (solid chip) or the fill is faint
-        return bg[3] < 0.3 or sum(abs(a - b) for a, b in zip(fg, bg[:3])) > 1.0
+    def no_chip(key):
+        ch = body(ns, key)
+        return ch is None or not shown(ch.bg)
 
     for grouped in (False, True):
         what = "in a raid" if grouped else "solo"
@@ -3709,11 +4157,12 @@ def t_roster_self_frame(label):
         p = self_frame_problems(lua, ns, "g1m4", rect(lua, body(ns, "g1").bg))
         check(not p, label, what, "board: red frame, no fill", p)
         check(name_rgb("g1m4") == priest, label, what, "board: my name in its class colour", name_rgb("g1m4"), priest)
-        check(you_ok("g1m4"), label, what, "board: You chip readable")
-        nr, yr = rect(lua, body(ns, "g1m4N")), rect(lua, body(ns, "g1m4You").bg)
-        check(nr[0] + nr[2] <= yr[0] + EPS, label, what, "board: name left of the chip")
+        check(no_chip("g1m4You"), label, what, "board: no You chip")
+        check(body(ns, "g1m4R") is not None and shown(body(ns, "g1m4R").img), label, what, "board: role icon shown")
+        nr, rr = rect(lua, body(ns, "g1m4N")), rect(lua, body(ns, "g1m4R").img)
+        check(nr[0] + nr[2] <= rr[0] + EPS, label, what, "board: name left of the role icon")
         fr = rect(lua, body(ns, "g1m4SelfR"))
-        check(yr[0] + yr[2] <= fr[0] + EPS, label, what, "board: chip inside the frame")
+        check(rr[0] + rr[2] <= fr[0] + EPS, label, what, "board: role icon inside the frame")
         for i in (1, 2, 3, 5):
             check(not shown(body(ns, "g1m%dSelfT" % i)), label, what, "board: no frame on g1m%d" % i)
     for key in ("g1m1", "g1m3"):  # Testwin and Testtide: in your group
@@ -3732,15 +4181,15 @@ def t_roster_self_frame(label):
         lr, br = rect(lua, body(ns, key + "L")), rect(lua, body(ns, key + "SelfB"))
         check(br[1] + br[3] <= lr[1] + EPS, label, "signups: frame above the row line", br, lr)
         check(name_rgb(key) == priest, label, "signups: my name in its class colour", name_rgb(key))
-        check(you_ok(key), label, "signups: You chip readable")
+        check(no_chip(key + "You"), label, "signups: no You chip")
     for n in ("Testwin", "Testtide"):
         j = rows.get(n)
         check(j is not None and shown(body(ns, "s%dGrp" % j)) and shown(body(ns, "s%dGrpBar" % j))
               and not shown(body(ns, "s%dSelfT" % j)), label, n, "signups: green tint and bar kept, no frame")
     check(not text_problems(lua, ns), label, "signups: text fits", text_problems(lua, ns))
     check(not errors(ns), label, "no errors", errors(ns))
-    # the pool: my row there gets the same frame, inside the pool box (a signed-up, unplaced row of yours also carries
-    # the Signed up chip, so a long name is shortened there; text fit isn't asserted for this row)
+    # the pool (SIGNUPS): my row gets the same red frame inside the pool box, with no You or Signed up chips,
+    # so the character name gets the reclaimed horizontal space up to the role icon without truncating.
     ros = F.rosters()
     for m in ros["rosters"][0]["members"]:
         if m["name"] == "Testchar":
@@ -3753,7 +4202,15 @@ def t_roster_self_frame(label):
         p = self_frame_problems(lua, ns, key, rect(lua, body(ns, "pool").bg))
         check(not p, label, "pool: red frame, no fill", p)
         check(name_rgb(key) == priest, label, "pool: my name in its class colour", name_rgb(key))
-        check(you_ok(key), label, "pool: You chip readable")
+        check(no_chip(key + "You"), label, "pool: no You chip")
+        check(no_chip(key + "C"), label, "pool: no Signed up chip")
+        check(body(ns, key + "R") is not None and shown(body(ns, key + "R").img), label, "pool: role icon shown")
+        nr, rr = rect(lua, body(ns, key + "N")), rect(lua, body(ns, key + "R").img)
+        fr = rect(lua, body(ns, key + "SelfR"))
+        check(nr[0] + nr[2] <= rr[0] + EPS, label, "pool: name left of the role icon", nr, rr)
+        check(rr[0] + rr[2] <= fr[0] + EPS, label, "pool: role icon inside the frame", rr, fr)
+        check(nr[2] >= 100, label, "pool: name gets reclaimed width", nr[2])
+    check(not text_problems(lua, ns), label, "pool: text fits without truncation", text_problems(lua, ns))
     check(not errors(ns), label, "no errors", errors(ns))
 
 
@@ -3815,15 +4272,1528 @@ def t_settings_characters(label):
     check(not errors(ns), label, "no errors", errors(ns))
 
 
-TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
+def t_own_dialogs(label):
+    """Addon-owned dialogs replace all StaticPopups (repair warning, Sync now, loot delete confirm): look, layout, Esc order."""
+    # 1. No StaticPopup use anywhere in addon/ (excluding vendored Libs/).
+    addon_dir = os.path.join(HERE, "..", "addon")
+    found_sp = []
+    for root, dirs, files in os.walk(addon_dir):
+        dirs[:] = [d for d in dirs if d != "Libs"]
+        for fn in files:
+            if fn.endswith(".lua"):
+                p = os.path.join(root, fn)
+                if "StaticPopup" in open(p, encoding="utf-8").read():
+                    found_sp.append(os.path.relpath(p, addon_dir))
+    check(found_sp == [], label, "addon/ must contain no StaticPopup references", found_sp)
+
+    # 2. Repair warning: appears while addon window was never built; exact Variation A layout; Esc closes without opening window.
+    lua, ns = harness.new(label)
+    harness.login(lua)
+    g = lua.globals()
+    check(ns.ui.win is None, label, "window not yet built")
+    ok = ev(lua, "function(ns) return ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns)
+    check(ok is True and ns.ui.confirmShown(ns.repairWarn.POPUP), label, "repair dialog shown")
+    f = ns.ui.confirm
+    w = f.c.w
+    fx, fy, fw, fh = rect(lua, f)
+    check(abs(fw - 360) < 1, label, "360 px wide", fw)
+    check(abs(fx - (1920 - 360) / 2) < 1 and abs(fy - 135) < 1, label, "anchored TOP UIParent y=-135 centred", (fx, fy))
+    check(f.GetFrameStrata(f) in ("DIALOG", "FULLSCREEN_DIALOG"), label, "strata above window", f.GetFrameStrata(f))
+    check(not f._keyboard and f.GetScript(f, "OnKeyDown") is None, label, "no keyboard capture")
+    # Background C.bg, 1 px outer #7a6132, 1 px inner #3b2f1a
+    bg_c = tuple(round(x, 3) for x in w["bg"].bg._color.values())[:3]
+    out_c = tuple(round(x, 3) for x in w["bg"].t._color.values())[:3]
+    in_c = tuple(round(x, 3) for x in w["inner"].t._color.values())[:3]
+    want_outer = tuple(round(int("7a6132"[i:i + 2], 16) / 255, 3) for i in (0, 2, 4))
+    want_inner = tuple(round(int("3b2f1a"[i:i + 2], 16) / 255, 3) for i in (0, 2, 4))
+    check(bg_c == kcol(lua, ns, "bg") and out_c == want_outer and in_c == want_inner, label, "dialog colours", (bg_c, out_c, in_c))
+    # Body: centred, 14 px, C.ink, padding 20 top / 22 sides
+    body_fs = w["body"]
+    check(text(body_fs) == "Your gear is not fully repaired", label, "repair text")
+    check(body_fs.GetJustifyH(body_fs) == "CENTER" and body_fs.GetWordWrap(body_fs), label, "body centred and wraps")
+    check(round(body_fs.GetFont(body_fs)[1], 1) == 14, label, "body 14 px", body_fs.GetFont(body_fs))
+    bx, by, bw, bh = rect(lua, body_fs)
+    check(abs((bx - fx) - 22) < 1 and abs((by - fy) - 20) < 1 and abs(bw - 316) < 1, label, "body padding", (bx - fx, by - fy, bw))
+    # Single primary OK button: 28 px tall, >= 96 px wide, 13 px label, centred, 16 px below text, 18 px above bottom
+    b1 = w["btn1"]
+    b2 = w["btn2"]
+    check(shown(b1) and (b2 is None or not shown(b2)), label, "repair warning has one button")
+    b1x, b1y, b1w, b1h = rect(lua, b1)
+    check(abs(b1h - 28) < 1 and b1w >= 96 - EPS, label, "btn1 size", (b1w, b1h))
+    check(round(b1.label.GetFont(b1.label)[1], 1) == 13, label, "btn1 13 px label")
+    check(b1.variant == "pri", label, "btn1 primary variant", b1.variant)
+    check(abs((b1x + b1w / 2) - (fx + fw / 2)) < 1, label, "single button centred", (b1x, b1w, fx, fw))
+    check(abs((b1y - (by + bh)) - 16) < 1.5 and abs(((fy + fh) - (b1y + b1h)) - 18) < 1.5, label, "vertical spacing", (b1y - (by + bh), (fy + fh) - (b1y + b1h)))
+    # Esc closes the repair warning without building or opening the window
+    g.CloseSpecialWindows()
+    check(not ns.ui.confirmShown() and ns.ui.win is None, label, "Esc closes repair warning, window still unbuilt")
+    # Opening window afterwards: Esc closes the window normally
+    ns.ui.show("home")
+    check(ns.ui.win.IsShown(ns.ui.win), label, "window opens after prior confirm")
+    g.CloseSpecialWindows()
+    check(not ns.ui.win.IsShown(ns.ui.win), label, "Esc closes window normally")
+    # Repair warning while window is built and closed: Esc closes dialog and does NOT open window
+    ev(lua, "function(ns) ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns)
+    check(ns.ui.confirmShown(ns.repairWarn.POPUP) and not ns.ui.win.IsShown(ns.ui.win), label, "dialog open while window closed")
+    g.CloseSpecialWindows()
+    check(not ns.ui.confirmShown() and not ns.ui.win.IsShown(ns.ui.win), label, "Esc closes dialog, window stays closed")
+
+    # 3. Repair warning open BEFORE window is built, then window opens: first Esc closes dialog, second Esc closes window.
+    lua_pre, ns_pre = harness.new(label)
+    harness.login(lua_pre)
+    ev(lua_pre, "function(ns) ns.ui.showConfirm({ id = ns.repairWarn.POPUP, text = ns.repairWarn.WARN_TEXT, button1 = OKAY or 'OK' }) end", ns_pre)
+    ns_pre.ui.show("home")
+    check(ns_pre.ui.confirmShown(ns_pre.repairWarn.POPUP) and ns_pre.ui.win.IsShown(ns_pre.ui.win), label, "both open when window built after dialog")
+    lua_pre.globals().CloseSpecialWindows()
+    check(not ns_pre.ui.confirmShown() and ns_pre.ui.win.IsShown(ns_pre.ui.win), label, "first Esc closes dialog only")
+    lua_pre.globals().CloseSpecialWindows()
+    check(not ns_pre.ui.win.IsShown(ns_pre.ui.win), label, "second Esc closes window")
+
+    # 4. Sync now over open window: two buttons (pri + transparent cancel with C.line border & C.ink2 text), Esc order, redraw safety.
+    lua, ns = F.build(label, "a")
+    g = lua.globals()
+    ns.ui.syncNow()
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP), label, "Sync now shown")
+    f = ns.ui.confirm
+    w = f.c.w
+    _, _, _, sync_h = rect(lua, f)
+    check(sync_h > fh, label, "Sync now taller than 1-line repair warning", (sync_h, fh))
+    b1, b2 = ns.ui.confirmReload, w["btn2"]
+    check(b1 is not None and shown(b1) and not shown(w["btn1"]) and shown(b2), label, "Sync now shows secure Reload and Cancel, hides normal btn1")
+    b1r, b2r = rect(lua, b1), rect(lua, b2)
+    check(abs(b2r[0] - (b1r[0] + b1r[2]) - 10) < 1, label, "10 px gap between buttons", (b1r, b2r))
+    fx2, _, fw2, _ = rect(lua, f)
+    check(abs(((b1r[0] + b2r[0] + b2r[2]) / 2) - (fx2 + fw2 / 2)) < 1, label, "two buttons centred as a row")
+    st2 = btn_style(lua, b2)
+    check(not st2["bg_shown"] and st2["edge_shown"] and st2["edge"] == kcol(lua, ns, "line") and st2["text"] == kcol(lua, ns, "ink2"),
+          label, "Cancel button: transparent bg, C.line border, C.ink2 text", st2)
+    # Background UI.redraw() must not dismiss the confirm dialog or break Esc order
+    ns.ui.redraw()
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP), label, "UI.redraw keeps confirm dialog open")
+    g.CloseSpecialWindows()
+    check(not ns.ui.confirmShown() and ns.ui.win.IsShown(ns.ui.win), label, "first Esc closes Sync now only")
+    g.CloseSpecialWindows()
+    check(not ns.ui.win.IsShown(ns.ui.win), label, "second Esc closes window")
+
+    # 5. Loot delete confirm: longer wrapped text grows frame height; fallback "this raid"; window close & dialog handoff.
+    lua, ns = F.build(label, "a")
+    g = lua.globals()
+    ns.ui.confirmDeleteLoot("s1", None)
+    check(text(ns.ui.confirm.c.w["body"]) == "Delete the loot list for this raid? It is removed from this computer and from the upload queue. Loot the site already has stays there.",
+          label, "delete confirm default label")
+    ns.ui.confirmDeleteLoot("s1", "Molten Core, Nov 4")
+    f = ns.ui.confirm
+    w = f.c.w
+    check(text(w["body"]) == "Delete the loot list for Molten Core, Nov 4? It is removed from this computer and from the upload queue. Loot the site already has stays there.",
+          label, "delete confirm named label")
+    check(text(w["btn1"].label) == "Delete" and text(w["btn2"].label) == "Cancel", label, "delete confirm buttons")
+    _, dy, _, dh = rect(lua, f)
+    _, by2, _, bh2 = rect(lua, w["body"])
+    _, b1y2, _, b1h2 = rect(lua, w["btn1"])
+    check(dh > sync_h, label, "longer delete text grows frame height", (dh, sync_h))
+    check(b1y2 >= by2 + bh2 + 15 and abs(((dy + dh) - (b1y2 + b1h2)) - 18) < 1.5, label, "wrapped delete text does not overlap buttons")
+    # Closing the addon window while a confirm dialog is open must not error and closes the dialog cleanly.
+    ns.ui.hide()
+    check(not ns.ui.win.IsShown(ns.ui.win) and not ns.ui.confirmShown(), label, "window hide closes confirm dialog cleanly")
+
+    # 6. Mutual exclusion with window page dialogs (Sign-up panel): opening one closes the other cleanly.
+    lua, ns = F.build(label, "c2")
+    ev(lua, "function(ns) ns.ui.K.closeMenu() end", ns)
+    check(ns.ui.pst.raids.panel is not None, label, "sign-up panel open")
+    ns.ui.syncNow()
+    check(ns.ui.confirmShown(ns.ui.SYNC_POPUP) and ns.ui.pst.raids.panel is None, label, "opening Sync now closes sign-up panel")
+    # Opening sign-up panel while confirm dialog is open closes confirm dialog cleanly (running its cancel cleanup)
+    ev(lua, "function(ns) ns.ui.openSignup(2) end", ns)
+    check(not ns.ui.confirmShown() and ns.ui.pst.raids.panel is not None, label, "opening sign-up panel closes Sync now")
+    lua.globals().CloseSpecialWindows()
+    check(ns.ui.pst.raids.panel is None and ns.ui.win.IsShown(ns.ui.win), label, "Esc still closes sign-up panel first")
+    lua.globals().CloseSpecialWindows()
+    check(not ns.ui.win.IsShown(ns.ui.win), label, "next Esc closes window")
+    check(not errors(ns), label, "own dialogs no UI errors", errors(ns))
+
+
+def t_ml_fixes_pr51(label):
+    """Owner-reported PR 51 fixes: ML and non-ML both see the MS / OS roll prompt under Forever GetLootMethod (2, 0, 1),
+    Bank and Disenchant labels/icons render above their buttons, and bind text never overlaps the Prompt open badge."""
+    # 1. Bug 2 + Bug 1: Start MS / OS roll shows "Roll for loot" for both the ML and a non-ML raid member.
+    lua_ml, ns_ml = F._ml_rt(label, ml=True)
+    lua_ml.execute("C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }")
+    F.loot_frame(lua_ml)
+    F.ml_loot(lua_ml, [F.BINDINGS])
+    lua_ml.execute("E2E_SENT = {}")
+    click(popw(ns_ml, "msos"))
+    rp_ml = ns_ml.ui.rollPrompt
+    check(shown(rp_ml) and text(promptw(ns_ml, "title")) == "Roll for loot", label, "ML sees Roll for loot prompt after msosStart")
+    check([text(promptw(ns_ml, k).label) for k in ("ms", "os", "pass")] == ["MS (/roll 100)", "OS (/roll 99)", "Pass"],
+          label, "ML roll prompt buttons")
+    check(not errors(ns_ml), label, "ML roll prompt no UI errors", errors(ns_ml))
+    sent_mlps = [m["msg"] for m in F._py(lua_ml.globals().E2E_SENT) if m["msg"].startswith("MLP:")]
+    check(len(sent_mlps) == 1, label, "ML broadcast one MLP", sent_mlps)
+
+    # Non-ML raid member (raid2) receiving the MLP with Forever GetLootMethod returning (2, 0, 1) (raid1 = Testwin = ML).
+    lua_r, ns_r = F._ml_rt(label, ml=False)
+    lua_r.execute("""
+    E2E_RAID[1], E2E_RAID[2] = E2E_RAID[2], E2E_RAID[1]
+    E2E_RAID[1][5] = true
+    E2E_RAID[2][5] = false
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    """)
+    F.deliver(lua_r, ns_r, sent_mlps[0], "Testwin")
+    rp_r = ns_r.ui.rollPrompt
+    check(shown(rp_r) and text(promptw(ns_r, "title")) == "Roll for loot", label, "non-ML raid member sees Roll for loot prompt")
+    check([text(promptw(ns_r, k).label) for k in ("ms", "os", "pass")] == ["MS (/roll 100)", "OS (/roll 99)", "Pass"],
+          label, "non-ML roll prompt buttons")
+    check(not errors(ns_r), label, "non-ML roll prompt no UI errors", errors(ns_r))
+
+    # ML still sees Roll for loot prompt even when raid unit names are secret on Forever.
+    lua_sec, ns_sec = F._ml_rt(label, ml=True)
+    lua_sec.execute("""
+    C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    """)
+    F.loot_frame(lua_sec)
+    F.ml_loot(lua_sec, [F.BINDINGS])
+    lua_sec.execute("""
+    local SECRET = setmetatable({}, { __index = function() error("secret") end })
+    issecretvalue = function(v) return rawequal(v, SECRET) end
+    canaccessvalue = function(v) return not rawequal(v, SECRET) end
+    local origUN = UnitName
+    UnitName = function(u) if u == "player" then return origUN(u) end return SECRET end
+    GetRaidRosterInfo = function(i) if E2E_RAID and E2E_RAID[i] then return SECRET, 0, 1, 60, "Priest", "PRIEST", "Zone", true, false, nil, i == 1 end end
+    """)
+    k_sec = F.row_k(lua_sec, ns_sec, F.BINDINGS)
+    ev(lua_sec, "function(ns, k) ns.ml.msosStart(k) ns.ui.drawPrompt() end", ns_sec, k_sec)
+    check(shown(ns_sec.ui.rollPrompt) and text(promptw(ns_sec, "title")) == "Roll for loot",
+          label, "ML sees Roll for loot prompt with secret raid unit names")
+
+    # 2. Bug 3: Bank and Disenchant labels, icons, class icons and target names render ABOVE the button background.
+    for frame_name, bank_enabled in (("ml-e", False), ("ml-e2", True)):
+        lua_b, ns_b = F.build(label, frame_name)
+        d = F.dump_json(lua_b)
+        by_id = {n["id"]: n for n in d["nodes"]}
+        for key, label_prefix, who in (("bank", "Bank · give to", "Testtide"), ("de", "Disenchant · give to", "Testfrost")):
+            btn = popw(ns_b, key)
+            parented = ev(lua_b, "function(b) return b.c.w.l:GetParent() == b and b.c.w.w:GetParent() == b "
+                                 "and b.c.w.ic.img:GetParent() == b and b.c.w.ci.img:GetParent() == b end", btn)
+            check(parented is True, label, frame_name, key, "button contents parented to button")
+            check(text(btn.c.w.l) == label_prefix and text(btn.c.w.w) == who,
+                  label, frame_name, key, "button text set", text(btn.c.w.l), text(btn.c.w.w))
+            bg_id = "GuildaddonLootPopup.%s.bg" % key
+            l_id = "GuildaddonLootPopup.%s.l" % key
+            w_id = "GuildaddonLootPopup.%s.w" % key
+            ic_id = "GuildaddonLootPopup.%s.ic.img" % key
+            ci_id = "GuildaddonLootPopup.%s.ci.img" % key
+            for nid in (bg_id, l_id, w_id, ic_id, ci_id):
+                check(nid in by_id, label, frame_name, key, "visible in dump", nid)
+            bg_ord = by_id[bg_id]["order"]
+            for nid in (l_id, w_id, ic_id, ci_id):
+                check(by_id[nid]["order"] > bg_ord, label, frame_name, key, "draws above button bg", nid, by_id[nid]["order"], bg_ord)
+        check(bool(popw(ns_b, "bank").IsEnabled(popw(ns_b, "bank"))) == bank_enabled, label, frame_name, "bank enabled state")
+    # Unset banker/enchanter ("· not set") renders above button background too.
+    lua_u, ns_u = F._ml_rt(label, ml=True, banker=None, enchanter=None)
+    F.loot_frame(lua_u)
+    F.ml_loot(lua_u, [F.BINDINGS])
+    du = F.dump_json(lua_u)
+    by_idu = {n["id"]: n for n in du["nodes"]}
+    for key, want in (("bank", "Bank · not set"), ("de", "Disenchant · not set")):
+        check(text(popw(ns_u, key).c.w.l) == want, label, "unset button text", key, text(popw(ns_u, key).c.w.l))
+        check(by_idu["GuildaddonLootPopup.%s.l" % key]["order"] > by_idu["GuildaddonLootPopup.%s.bg" % key]["order"],
+              label, "unset button text draws above bg", key)
+
+    # 3. Bug 4: item header bind text never overlaps "Prompt open · 3:03" badge, and MS/OS round omits prHelp.
+    lua_o, ns_o = F._ml_rt(label, ml=True)
+    lua_o.globals().E2E_FIRE("START_LOOT_ROLL", 1, 185000)  # 3:05 roll window
+    F.loot_frame(lua_o)
+    F.ml_loot(lua_o, [F.BINDINGS])
+    click(popw(ns_o, "msos"))
+    lua_o.globals().E2E_ADVANCE(2)  # Prompt open · 3:03
+    ns_o.ui.drawPopup()
+    check(text(popw(ns_o, "promptChip").label) == "Prompt open · 3:03", label, "3:03 badge", text(popw(ns_o, "promptChip").label))
+    check(popw(ns_o, "prHelp") is None or not shown(popw(ns_o, "prHelp")), label, "MS/OS round omits prHelp")
+    rn = rect(lua_o, popw(ns_o, "itN"))
+    rb = rect(lua_o, popw(ns_o, "itBind"))
+    rc = rect(lua_o, popw(ns_o, "promptChip").bg)
+    check(rn[0] + rn[2] <= rc[0] + 0.5, label, "item name does not overlap Prompt open badge", rn, rc)
+    check(rb[0] + rb[2] <= rc[0] + 0.5, label, "bind text does not overlap Prompt open badge", rb, rc)
+    check(rn[1] + rn[3] <= rb[1] + 0.5, label, "item name and bind text do not overlap vertically", rn, rb)
+    check(not errors(ns_o), label, "overlap check no UI errors", errors(ns_o))
+
+
+def t_ml_bind_and_dismiss(label):
+    """UI checks for bindType 0/3/4 labels + Bank button state, and immediate prompt dismissal on Pass."""
+    # 1. Popup and Raider Roll prompt show accurate bind labels and Bank enabled for bindType 0 & 3, disabled for 4.
+    for bind_type, want_label, want_bank in (
+        (0, "Does not bind", True),
+        (3, "Binds when used", True),
+        (4, "Quest item", False),
+    ):
+        lua, ns = F._ml_rt(label, ml=True, data=False)
+        lua.execute("""
+        local gi = GetItemInfo
+        GetItemInfo = function(id)
+          local r = { gi(id) }
+          if tonumber(id) == %d and r[1] then r[14] = %d end
+          return unpack(r, 1, 14)
+        end
+        """ % (F.BINDINGS, bind_type))
+        F.ml_loot(lua, [F.BINDINGS])
+        ev(lua, "function(ns) ns.ui.showPopup() end", ns)
+        check(text(popw(ns, "itBind")) == want_label, label, "popup itBind for bindType %d" % bind_type, text(popw(ns, "itBind")))
+        bank_btn = popw(ns, "bank")
+        check(bool(bank_btn.IsEnabled(bank_btn)) is want_bank, label, "popup bank button for bindType %d" % bind_type)
+        # Also verify the Raider Roll prompt shows the same bind label in MS / OS mode.
+        k = ev(lua, "function(ns) return ns.loot.current().rows[1].k end", ns)
+        ev(lua, "function(ns, k) ns.ml.msosStart(k) ns.ui.drawPrompt() end", ns, k)
+        check(shown(ns.ui.rollPrompt) and text(promptw(ns, "bind")) == want_label,
+              label, "raider prompt bind label for bindType %d" % bind_type, text(promptw(ns, "bind")))
+        # Clicking Pass closes the raider prompt immediately while keeping the ML popup round open.
+        click(promptw(ns, "pass"))
+        check(not shown(ns.ui.rollPrompt), label, "Pass closes rollPrompt immediately (bindType %d)" % bind_type)
+        lua.globals().E2E_ADVANCE(2)
+        ev(lua, "function(ns) ns.ui.drawPrompt() end", ns)
+        check(not shown(ns.ui.rollPrompt), label, "rollPrompt stays closed on tick (bindType %d)" % bind_type)
+        check(shown(ns.ui.popup) and text(popw(ns, "promptChip").label).startswith("Prompt open"),
+              label, "ML popup round stays open after ML passes (bindType %d)" % bind_type)
+
+
+def t_ml_edit_and_rolls(label):
+    """Fixes 7 & 8: Edit dialog preserves saved decisions/destinations (never overwritten by live rolls),
+    rolls deduplicate across surnames via ns.nameKey (keeping meaningful rolls over Pass),
+    and the Edit dialog footer buttons never overlap even with long character names."""
+    lua, ns = F.build(label, "ml-d2")
+    # 7a: Disenchant row with live MS roll on it keeps decision='disenchant' and destination=enchanter
+    k_de = F.row_k(lua, ns, 18815)  # Cauterizing Band (Disenchant)
+    ev(lua, """function(ns, k)
+      local r = ns.loot.row(k)
+      r.rolls = { { name = "Testtotem", roll = 88, min = 1, max = 100, kind = "MS", at = 100 } }
+      ns.ui.editLoot(k)
+    end""", ns, k_de)
+    st_edit = ns.ui.pst.loot.edit
+    check(st_edit.decision == "disenchant" and st_edit.wname == "Testfrost", label,
+          "editLoot preserves Disenchant over live roll", st_edit.decision, st_edit.wname)
+    check(text(panel(ns, "edWinner").label) == "Testfrost", label,
+          "editLoot Disenchant shows enchanter in destination", text(panel(ns, "edWinner").label))
+    # 7a: Bank row with live MS roll keeps decision='bank' and destination=banker
+    k_bank = F.row_k(lua, ns, 16806)  # Felheart Belt (Bank)
+    ev(lua, """function(ns, k)
+      local r = ns.loot.row(k)
+      r.rolls = { { name = "Testtotem", roll = 91, min = 1, max = 100, kind = "MS", at = 100 } }
+      ns.ui.editLoot(k)
+    end""", ns, k_bank)
+    st_edit = ns.ui.pst.loot.edit
+    check(st_edit.decision == "bank" and st_edit.wname == "Testtide", label,
+          "editLoot preserves Bank over live roll", st_edit.decision, st_edit.wname)
+    # 7a: Override row keeps decision='override' and saved destination
+    k_ov = F.row_k(lua, ns, F.CAPE)
+    ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k_ov)
+    st_edit = ns.ui.pst.loot.edit
+    check(st_edit.decision == "override" and st_edit.wname == "Testwin", label,
+          "editLoot preserves Override decision and winner", st_edit.decision, st_edit.wname)
+
+    # 7b: Rolls heard deduplication across WoW Forever surnames (ns.nameKey)
+    k_bind = F.row_k(lua, ns, F.BINDINGS)
+    ev(lua, """function(ns, k)
+      local r = ns.loot.row(k)
+      r.rolls = {
+        { name = "Testchar", kind = "Pass", at = 100 },
+        { name = "Testchar Surname", roll = 42, min = 1, max = 100, kind = "MS", at = 101 },
+        { name = "Otherchar Surname", roll = 65, min = 1, max = 100, kind = "MS", at = 102 },
+        { name = "Otherchar", kind = "Pass", at = 103 },
+      }
+      ns.ui.editLoot(k)
+    end""", ns, k_bind)
+    dedup = ev(lua, """function(ns, k)
+      local out = {}
+      for _, x in ipairs(ns.loot.rollsFor(k)) do out[#out + 1] = { x.name, x.kind, x.roll or 0 } end
+      return out
+    end""", ns, k_bind)
+    got = [(row[1], row[2], row[3]) for row in dedup.values()]
+    check(got == [("Otherchar Surname", "MS", 65), ("Testchar Surname", "MS", 42)], label,
+          "rollsFor deduplicates surnames keeping meaningful roll over Pass", got)
+
+    # 8: Edit dialog footer buttons (Give to <Long Name>, Save only, Override…, Remove) never overlap
+    long_name = "Testlongcharactername Surname"
+    ev(lua, """function(ns, k, lname)
+      local r = ns.loot.row(k)
+      r.decision = "ms-roll"
+      r.wname = lname
+      local origInRaid = ns.ml.inRaid
+      ns.ml.inRaid = function(n) if n == lname then return true end return origInRaid(n) end
+      ns.ui.editLoot(k)
+    end""", ns, k_bind, long_name)
+    btns = [panel(ns, key) for key in ("edGive", "edSave", "edOverride", "edRemove")]
+    check(all(shown(b) for b in btns), label, "edit footer all 4 buttons shown")
+    rs = [rect(lua, b) for b in btns]
+    for i in range(len(rs)):
+        for j in range(i + 1, len(rs)):
+            check(not rects_overlap(rs[i], rs[j]), label, "edit footer buttons %d and %d no overlap" % (i, j), rs[i], rs[j])
+    # Ordered left-to-right with clean gaps and contained inside panel
+    pnl = rect(lua, ns.ui.lootPanel)
+    for i in range(len(rs) - 1):
+        check(rs[i][0] + rs[i][2] <= rs[i + 1][0] - 4, label, "edit footer gap %d->%d" % (i, i + 1), rs[i], rs[i + 1])
+    check(rs[0][0] >= pnl[0] and rs[-1][0] + rs[-1][2] <= pnl[0] + pnl[2], label, "edit footer inside panel", rs[0], rs[-1], pnl)
+    check(text(panel(ns, "edGive").label).endswith("…"), label, "edit footer long Give label ellipsized", text(panel(ns, "edGive").label))
+    check(not errors(ns), label, "edit and rolls errors", errors(ns))
+
+
+def t_ml_popup_decided_layout(label):
+    """Decided and queued popup rows never overlap with long item names + surname winners, and decided rows show winner & how."""
+    lua, ns = F.build(label, "ml-e")
+    long_item = "Aboriginal Loincloth of the Whale"
+    long_winner = "Testchar Longsurname"
+    # 1. Undecided queue row with a long item name: q<i>N must not overlap q<i>Tag or q<i>Open
+    ev(lua, """function(ns, iname)
+      local s = ns.loot.current()
+      for _, r in ipairs(s.rows) do
+        if r.item == 16802 then r.name = iname end
+      end
+      ns.ui.drawPopup()
+    end""", ns, long_item)
+    pop = ns.ui.popup
+    pr = rect(lua, pop)
+    check(abs(pr[2] - 500) < 1, label, "queue long-item popup stays 500 px", pr)
+    qn = rect(lua, popw(ns, "q2N"))
+    qt = rect(lua, popw(ns, "q2Tag"))
+    qo = rect(lua, popw(ns, "q2Open"))
+    check(not rects_overlap(qn, qt), label, "queue long item does not overlap tag", qn, qt)
+    check(not rects_overlap(qn, qo), label, "queue long item does not overlap Open", qn, qo)
+    check(not rects_overlap(qt, qo), label, "queue tag does not overlap Open", qt, qo)
+    check(qn[0] + qn[2] <= qt[0] - 4, label, "queue long item has gap before tag", qn, qt)
+
+    # 2. Every item decided view: long item name + surname winner, plus all decision types
+    ev(lua, """function(ns, iname, wname)
+      local s = ns.loot.current()
+      local origInRaid = ns.ml.inRaid
+      ns.ml.inRaid = function(n) if n == wname then return true end return origInRaid(n) end
+      local origMember = ns.loot.member
+      ns.loot.member = function(n)
+        if n == wname then return "Player-0001-00009999", "MAGE", wname end
+        return origMember(n)
+      end
+      local rows = s.rows
+      -- Row 1: MS roll 84 with long item + surname winner
+      rows[1].name = iname
+      rows[1].decision = "ms-roll"
+      rows[1].wname = wname
+      rows[1].roll = 84
+      -- Row 2: Council
+      rows[2].decision = "council"
+      rows[2].wname = "Testtotem"
+      -- Row 3: Bank
+      rows[3].decision = "bank"
+      rows[3].wname = "Testtide"
+      ns.ui.drawPopup()
+    end""", ns, long_item, long_winner)
+    pr = rect(lua, pop)
+    check(abs(pr[2] - 500) < 1, label, "decided popup stays 500 px", pr)
+    check(text(popw(ns, "title")) == "Ragnaros · every item decided", label, "decided title", text(popw(ns, "title")))
+    # Check geometry on decided row 1:
+    # Row 1: item icon + full-width item name (above row 2).
+    # Row 2: winner & roll summary on the left, Give button on the right, vertically aligned, with a clean gap.
+    ic1 = rect(lua, popw(ns, "d1Ic").img)
+    n1 = rect(lua, popw(ns, "d1N"))
+    g1 = rect(lua, popw(ns, "d1Give"))
+    t1 = rect(lua, popw(ns, "d1Tag"))
+    check(text(popw(ns, "d1Give").label) == "Give to " + long_winner, label, "d1 Give button surname", text(popw(ns, "d1Give").label))
+    check(abs((n1[0] + n1[2]) - (pr[0] + pr[2] - 12)) < 2, label, "d1 item name spans full width to right padding", n1, pr)
+    check(n1[1] + n1[3] <= g1[1], label, "d1 item name sits above Give button", n1, g1)
+    check(n1[1] + n1[3] <= t1[1], label, "d1 item name sits above winner summary", n1, t1)
+    check(abs((t1[1] + t1[3] / 2) - (g1[1] + g1[3] / 2)) <= 2, label, "d1 winner summary vertically aligned with Give button", t1, g1)
+    check(t1[0] + t1[2] <= g1[0] - 4, label, "d1 winner summary ends before Give button with gap", t1, g1)
+    check(g1[0] + g1[2] <= pr[0] + pr[2], label, "d1 Give button inside popup", g1, pr)
+    check(not rects_overlap(ic1, n1), label, "d1 icon does not overlap item name", ic1, n1)
+    check(not rects_overlap(ic1, t1), label, "d1 icon does not overlap winner summary", ic1, t1)
+    check(not rects_overlap(n1, g1), label, "d1 item name does not overlap Give button", n1, g1)
+    check(not rects_overlap(n1, t1), label, "d1 item name does not overlap winner summary", n1, t1)
+    check(not rects_overlap(t1, g1), label, "d1 winner summary does not overlap Give button", t1, g1)
+    # Check decided summary text for MS roll (class-colored), Council, Bank
+    tag1 = text(popw(ns, "d1Tag"))
+    check("|cff3fc7eb" + long_winner + "|r" in tag1 and "MS 84" in tag1, label, "d1 MS roll summary with class color", tag1)
+    tag2 = text(popw(ns, "d2Tag"))
+    check("Testtotem" in tag2 and "Council" in tag2, label, "d2 Council summary", tag2)
+    tag3 = text(popw(ns, "d3Tag"))
+    check(tag3.startswith("Bank · ") and "Testtide" in tag3, label, "d3 Bank summary", tag3)
+
+    # 3. Other decision types: OS roll, rank-roll tied, rank-roll single, disenchant, override
+    ev(lua, """function(ns, wname)
+      local rows = ns.loot.current().rows
+      rows[1].decision, rows[1].wname, rows[1].roll = "os-roll", wname, 62
+      rows[2].decision, rows[2].wname, rows[2].rank, rows[2].tied, rows[2].roll = "rank-roll", "Testaxe", 1, 3, 84
+      rows[3].decision, rows[3].wname = "disenchant", "Testfrost"
+      ns.ui.drawPopup()
+    end""", ns, long_winner)
+    check(long_winner in text(popw(ns, "d1Tag")) and "OS 62" in text(popw(ns, "d1Tag")), label, "d1 OS roll summary", text(popw(ns, "d1Tag")))
+    check("Testaxe" in text(popw(ns, "d2Tag")) and "Rank 1 · Roll 84" in text(popw(ns, "d2Tag")), label, "d2 rank roll summary", text(popw(ns, "d2Tag")))
+    check(text(popw(ns, "d3Tag")).startswith("Disenchant · ") and "Testfrost" in text(popw(ns, "d3Tag")), label, "d3 Disenchant summary", text(popw(ns, "d3Tag")))
+
+    ev(lua, """function(ns)
+      local rows = ns.loot.current().rows
+      rows[1].decision, rows[1].wname, rows[1].rank, rows[1].tied, rows[1].roll = "rank-roll", "Testaxe", 1, 1, nil
+      rows[2].decision, rows[2].wname, rows[2].overFrom = "override", "Testwin", "Testaxe"
+      rows[3].decision, rows[3].wname = "bank", nil
+      ns.ui.drawPopup()
+    end""", ns)
+    check("Testaxe" in text(popw(ns, "d1Tag")) and "Rank 1 · only one" in text(popw(ns, "d1Tag")), label, "d1 rank single summary", text(popw(ns, "d1Tag")))
+    check("Testwin" in text(popw(ns, "d2Tag")) and "Override" in text(popw(ns, "d2Tag")), label, "d2 override summary", text(popw(ns, "d2Tag")))
+    check(text(popw(ns, "d3Tag")) == "Bank", label, "d3 Bank without banker", text(popw(ns, "d3Tag")))
+    check(not errors(ns), label, "decided layout errors", errors(ns))
+
+
+def t_ml_frame_backdrop(label):
+    """MasterLooterFrame polish adds an opaque dark backdrop and DIALOG strata when present, and is a no-op when absent."""
+    # 1. Absent MasterLooterFrame: login and ADDON_LOADED succeed with no errors.
+    lua0, ns0 = harness.new(label, strict=True)
+    harness.login(lua0)
+    lua0.globals().E2E_FIRE("ADDON_LOADED", "Blizzard_LootFrame")
+    check(not errors(ns0), label, "ml frame absent: no errors", errors(ns0))
+
+    # 2. Present MasterLooterFrame (initially hidden, MEDIUM strata): HookScript("OnShow") applies backdrop + DIALOG.
+    lua, ns = harness.new(label, strict=True)
+    lua.execute("""
+      local f = CreateFrame("Frame", "MasterLooterFrame", UIParent)
+      f:SetSize(180, 220)
+      f:SetFrameStrata("MEDIUM")
+      f:Hide()
+      E2E_ORIG_ONSHOW = 0
+      f:SetScript("OnShow", function() E2E_ORIG_ONSHOW = E2E_ORIG_ONSHOW + 1 end)
+      MasterLooterFrame_Show = function() MasterLooterFrame:Show() end
+    """)
+    harness.login(lua)
+    res = list(ev(lua, """function()
+      local f = MasterLooterFrame
+      local before = f:GetNumRegions()
+      MasterLooterFrame_Show()
+      local after1 = f:GetNumRegions()
+      f:Hide()
+      MasterLooterFrame_Show()
+      local after2 = f:GetNumRegions()
+      local tex = select(1, f:GetRegions())
+      local layer, sub
+      local p1, rp1, x1, y1, p2, rp2, x2, y2
+      if tex then
+        layer, sub = tex:GetDrawLayer()
+        p1, _, rp1, x1, y1 = tex:GetPoint(1)
+        p2, _, rp2, x2, y2 = tex:GetPoint(2)
+      end
+      local a = tex and tex._color and tex._color[4] or 0
+      return before, after1, after2, f:GetFrameStrata(), layer, sub, a, E2E_ORIG_ONSHOW, p1, x1, y1, p2, x2, y2
+    end"""))
+    check(res[0] == 0 and res[1] == 1 and res[2] == 1, label, "ml frame creates exactly one backdrop texture", res[:3])
+    check(res[3] == "DIALOG", label, "ml frame strata raised to DIALOG", res[3])
+    check(res[4] == "BACKGROUND" and res[5] == -8, label, "ml frame backdrop on BACKGROUND -8", res[4], res[5])
+    check(res[6] >= 0.95, label, "ml frame backdrop alpha high", res[6])
+    check(res[7] == 2, label, "ml frame original OnShow preserved", res[7])
+    check((res[8], res[9], res[10]) == ("TOPLEFT", 4, -4) and (res[11], res[12], res[13]) == ("BOTTOMRIGHT", -4, 4),
+          label, "ml frame backdrop inset 4 px inside border", res[8:])
+    check(not errors(ns), label, "ml frame present: no errors", errors(ns))
+
+    # 3. Already-shown MasterLooterFrame loaded via ADDON_LOADED + SetTexture fallback when SetColorTexture is absent.
+    lua2, ns2 = harness.new(label, strict=True)
+    harness.login(lua2)
+    res2 = list(ev(lua2, """function()
+      local f = CreateFrame("Frame", "MasterLooterFrame", UIParent)
+      f:SetSize(180, 220)
+      f:SetFrameStrata("LOW")
+      local origCreate = f.CreateTexture
+      f.CreateTexture = function(self, ...)
+        local t = origCreate(self, ...)
+        t.SetColorTexture = false
+        return t
+      end
+      f:Show()
+      E2E_FIRE("ADDON_LOADED", "Blizzard_LootFrame")
+      local tex = select(1, f:GetRegions())
+      local va = 0
+      if tex then _, _, _, va = tex:GetVertexColor() end
+      return f:GetNumRegions(), f:GetFrameStrata(), tex and tex:GetTexture(), va or 0
+    end"""))
+    check(res2[0] == 1 and res2[1] == "DIALOG", label, "ml frame already-shown via ADDON_LOADED", res2[:2])
+    check(res2[2] == "Interface\\Buttons\\WHITE8X8" and res2[3] >= 0.95, label, "ml frame SetTexture fallback", res2[2:])
+    check(not errors(ns2), label, "ml frame fallback: no errors", errors(ns2))
+
+
+def t_loot_table_columns(label):
+    """Loot > This raid columns keep normal decisions on one line and give destinations room without starving items."""
+    lua, ns = F.build(label, "ml-d2")
+    # Inject rows with a two-digit rank roll ("Rank 10 roll · 100"), a single-digit rank roll ("Rank 2 roll · 81"),
+    # a 15-character destination name, and a typical item name ("[Crystalline Cuffs]").
+    ev(lua, """function(ns)
+      local s = ns.loot.current()
+      local t = s.startedAt + 120
+      s.rows[#s.rows + 1] = { k = "c001", boss = "Golemagg", item = 19135, name = "Crystalline Cuffs", quality = 4,
+        at = t, ed = t, decision = "rank-roll", rank = 2, tied = 2, roll = 81, wname = "Testchar Bright", method = "MS" }
+      s.rows[#s.rows + 1] = { k = "c002", boss = "Ragnaros", item = 19136, name = "Crystalline Cuffs", quality = 4,
+        at = t + 10, ed = t + 10, decision = "rank-roll", rank = 10, tied = 2, roll = 100, wname = "Testlongname", method = "MS" }
+      ns.ui.show("loot", { tab = "raid" })
+    end""", ns)
+    # Newest first: r1 is c002 ("Rank 10 roll · 100"), r2 is c001 ("Rank 2 roll · 81").
+    for idx, want_m, want_w in ((1, "Rank 10 roll · 100", "Testlongname"), (2, "Rank 2 roll · 81", "Testchar Bright")):
+        m = body(ns, "r%dM" % idx)
+        w = body(ns, "r%dWN" % idx)
+        it = body(ns, "r%dItN" % idx)
+        check(text(m) == want_m, label, "loot col decision text %d" % idx, text(m))
+        check(not m.GetWordWrap(m) and lines(lua, m) == 1 and not m.IsTruncated(m),
+              label, "loot col decision single line uncut %d" % idx, text(m), m._w, m.GetStringWidth(m))
+        check(text(w) == want_w and not w.IsTruncated(w),
+              label, "loot col destination uncut %d" % idx, text(w), w._w, w.GetStringWidth(w))
+        check(text(it) == "[Crystalline Cuffs]" and not it.IsTruncated(it),
+              label, "loot col item uncut %d" % idx, text(it), it._w, it.GetStringWidth(it))
+        # Adjacent cells on the row do not overlap horizontally.
+        row_rects = [rect(lua, body(ns, "r%d%s" % (idx, s))) for s in ("T", "B", "ItN", "WN", "M")]
+        row_rects.append(rect(lua, body(ns, "r%dS" % idx).bg))
+        row_rects.append(rect(lua, body(ns, "r%dE" % idx)))
+        for j in range(len(row_rects) - 1):
+            check(row_rects[j][0] + row_rects[j][2] <= row_rects[j + 1][0] + 0.5,
+                  label, "loot col %d..%d no overlap on row %d" % (j, j + 1, idx), row_rects[j], row_rects[j + 1])
+    check(not text_problems(lua, ns), label, "loot col text_problems", text_problems(lua, ns))
+
+
+def bagw(ns, k):
+    return ns.ui.bagPopup and ns.ui.bagPopup.c.w[k]
+
+
+def t_ml_bag_loot_popup_and_dialog(label):
+    """End-to-end UI & layout test for corpse Loot-to-me/Loot-all-to-me, In-Bag Decide/Ready-to-trade dialog, /cmd loot, and Loot tab banner + pills."""
+    lua, ns = F.build(label, "ml-e")
+    ev(lua, """function()
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+    end""")
+
+    # 1. Corpse popup geometry: Loot all to me in title bar, Loot to me on active item & queued rows, zero overlaps & zero text_problems
+    pop = ns.ui.popup
+    pr = rect(lua, pop)
+    check(shown(pop) and abs(pr[2] - 500) < 1, label, "bag-ui corpse popup 500px", pr)
+    r_title = rect(lua, popw(ns, "title"))
+    r_lall = rect(lua, popw(ns, "lootAll"))
+    r_close = rect(lua, popw(ns, "close"))
+    check(text(popw(ns, "lootAll").label) == "Loot all to me", label, "bag-ui lootAll label")
+    check(r_title[0] + r_title[2] <= r_lall[0] - 4, label, "bag-ui title left of lootAll", r_title, r_lall)
+    check(r_lall[0] + r_lall[2] <= r_close[0] - 4, label, "bag-ui lootAll left of X close", r_lall, r_close)
+    check(not rects_overlap(r_title, r_lall) and not rects_overlap(r_lall, r_close), label, "bag-ui title bar no overlap")
+
+    r_itn = rect(lua, popw(ns, "itN"))
+    r_itb = rect(lua, popw(ns, "itBind"))
+    r_lself = rect(lua, popw(ns, "lootSelf"))
+    r_msos = rect(lua, popw(ns, "msos"))
+    r_bank = rect(lua, popw(ns, "bank"))
+    r_de = rect(lua, popw(ns, "de"))
+    r_trk = rect(lua, popw(ns, "tracker"))
+    check(text(popw(ns, "lootSelf").label) == "Loot to me", label, "bag-ui active lootSelf label")
+    check(r_itn[0] + r_itn[2] <= r_lself[0] - 4 and not rects_overlap(r_itn, r_lself) and not rects_overlap(r_itb, r_lself),
+          label, "bag-ui active lootSelf clean on header row", r_itn, r_lself)
+    for nm, rr in (("msos", r_msos), ("bank", r_bank), ("de", r_de), ("tracker", r_trk)):
+        check(r_lself[1] + r_lself[3] < rr[1] and not rects_overlap(r_lself, rr),
+              label, "bag-ui lootSelf away from " + nm, r_lself, rr)
+
+    for qi in (1, 2):
+        r_qn = rect(lua, popw(ns, "q%dN" % qi))
+        r_qt = rect(lua, popw(ns, "q%dTag" % qi))
+        r_ql = rect(lua, popw(ns, "q%dLootSelf" % qi))
+        r_qo = rect(lua, popw(ns, "q%dOpen" % qi))
+        check(text(popw(ns, "q%dLootSelf" % qi).label) == "Loot to me", label, "bag-ui q%dLootSelf label" % qi)
+        check(not rects_overlap(r_qn, r_qt) and not rects_overlap(r_qt, r_ql) and not rects_overlap(r_ql, r_qo),
+              label, "bag-ui q%d row no overlap" % qi, r_qn, r_qt, r_ql, r_qo)
+        check(r_qt[0] + r_qt[2] <= r_ql[0] - 4 and r_ql[0] + r_ql[2] <= r_qo[0] - 4,
+              label, "bag-ui q%d clean gaps" % qi, r_qt, r_ql, r_qo)
+    check(not text_problems(lua, ns), label, "bag-ui corpse popup text_problems", text_problems(lua, ns))
+
+    # Click single "Loot to me" on queued item 1 (Sulfuras), then "Loot all to me" for remaining 2 items
+    click(popw(ns, "q1LootSelf"))
+    check(ev(lua, "function(ns) return ns.loot.bagCounts().pending end", ns) == 1, label, "bag-ui q1LootSelf moved 1 item")
+    click(popw(ns, "lootAll"))
+    check(ev(lua, "function(ns) return ns.loot.bagCounts().pending end", ns) == 3, label, "bag-ui lootAll moved remaining items")
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+
+    # 2. Reopen via slash command "/ga loot" (same handler as /bfr loot in production)
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
+    bp = ns.ui.bagPopup
+    check(bp is not None and shown(bp), label, "bag-ui slash loot opens bagPopup")
+    check(text(bagw(ns, "tabDecide")) == "Decide · 3" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "bag-ui live tab counts", text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    # Active item is Sulfuras (BoP): shows "In your bags · 2h 0m left to trade"
+    check("In your bags · 2h 0m left to trade" == text(bagw(ns, "bagBadge").label),
+          label, "bag-ui BoP 2h countdown badge", text(bagw(ns, "bagBadge").label))
+    check(text(bagw(ns, "alsoSec")) == "ALSO IN YOUR BAGS", label, "bag-ui Also in your bags section")
+    check(not text_problems(lua, ns), label, "bag-ui Decide tab (BoP) text_problems", text_problems(lua, ns))
+
+    # Open the BoE item (Arcanist Bindings, q2 -> bq2Open): badge shows "In your bags" WITHOUT 2h timer
+    boe_idx = 2 if "Bindings" in text(bagw(ns, "bq2N")) else 1
+    click(bagw(ns, "bq%dOpen" % boe_idx))
+    check(text(bagw(ns, "bagBadge").label) == "In your bags",
+          label, "bag-ui non-BoP item omits 2h timer", text(bagw(ns, "bagBadge").label))
+    check(not text_problems(lua, ns), label, "bag-ui Decide tab (BoE) text_problems", text_problems(lua, ns))
+
+    # Decide BoE item via Bank button in In-Bag dialog -> moves to Ready to trade (Testtide)
+    click(bagw(ns, "bank"))
+    check(text(bagw(ns, "tabDecide")) == "Decide · 2" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "bag-ui Bank decision updates tab counts", text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(bagw(ns, "bd1Chip") is not None and text(bagw(ns, "bd1Chip").label) == "Ready to trade",
+          label, "bag-ui decided item shows Ready to trade indicator under Also in your bags")
+    check(not text_problems(lua, ns), label, "bag-ui Decide tab with decided row text_problems", text_problems(lua, ns))
+
+    # 3. Main Loot > This raid tab: thin banner + "Open loot queue" button + "In your bags" / "Ready to trade" status pills
+    ns.ui.hideBagQueue()
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(shown(body(ns, "bagBanner")), label, "bag-ui Loot tab banner shown")
+    btxt = text(body(ns, "bagBannerText"))
+    check(btxt == "3 items in your bags · 2 to decide · 1 ready to trade · or type /ga loot",
+          label, "bag-ui Loot tab banner text", btxt)
+    check(text(body(ns, "bagBannerBtn").label) == "Open loot queue", label, "bag-ui Open loot queue button")
+    # Banner does not overlap its own button or the Recording chip below
+    r_btxt = rect(lua, body(ns, "bagBannerText"))
+    r_bbtn = rect(lua, body(ns, "bagBannerBtn"))
+    r_rec = rect(lua, body(ns, "rec").bg)
+    check(r_btxt[0] + r_btxt[2] <= r_bbtn[0] - 4 and not rects_overlap(r_btxt, r_bbtn),
+          label, "bag-ui banner text left of Open loot queue button", r_btxt, r_bbtn)
+    check(rect(lua, body(ns, "bagBanner").bg)[1] + rect(lua, body(ns, "bagBanner").bg)[3] <= r_rec[1] - 4,
+          label, "bag-ui banner sits cleanly above Recording row")
+    # Check status pills on Loot > This raid rows
+    pills = [text(body(ns, "r%dS" % i).label) for i in range(1, 4) if body(ns, "r%dS" % i) is not None and shown(body(ns, "r%dS" % i))]
+    check("In your bags" in pills and "Ready to trade" in pills,
+          label, "bag-ui Loot table shows In your bags and Ready to trade pills", pills)
+    check(not text_problems(lua, ns), label, "bag-ui Loot tab with banner + pills text_problems", text_problems(lua, ns))
+
+    # Clicking "Open loot queue" opens Decide tab when pending > 0
+    click(body(ns, "bagBannerBtn"))
+    check(shown(bp) and bagw(ns, "tabDecideBar") is not None and shown(bagw(ns, "tabDecideBar")),
+          label, "bag-ui Open loot queue opens Decide tab when items need deciding")
+
+    # Decide remaining 2 items: Sulfuras (council -> Testaxe) and Cape (rank-roll -> Testaxe)
+    ev(lua, """function(ns)
+      for _, e in ipairs(ns.loot.bagQueue("pending")) do
+        if e.itemId == 17182 then
+          ns.ml.council(e.rowKey, "Testaxe")
+        elseif e.itemId == 17107 then
+          ns.ml.record(e.rowKey, { decision = "rank-roll", name = "Testaxe", rank = 1, copy = 1, tied = 1 })
+        end
+      end
+      ns.ui.drawBagQueue()
+      ns.ui.redraw()
+    end""", ns)
+    # With pending == 0 and decided == 3, clicking "Open loot queue" opens Ready to trade tab directly!
+    ns.ui.hideBagQueue()
+    click(body(ns, "bagBannerBtn"))
+    check(shown(bp) and bagw(ns, "tabTradeBar") is not None and shown(bagw(ns, "tabTradeBar")),
+          label, "bag-ui Open loot queue opens Ready to trade when pending == 0")
+
+    # 4. Ready to trade tab UI: grouping, Bank tag, out-of-range vs in-range, auto-slot confirmation, layout check
+    ev(lua, """function(ns)
+      E2E_IN_RANGE = {}
+      E2E_INITIATED = {}
+      CheckInteractDistance = function(unit, idx) return idx == 2 and E2E_IN_RANGE[unit] == true end
+      InitiateTrade = function(unit) E2E_INITIATED[#E2E_INITIATED + 1] = unit end
+      local uAxe = ns.loot.groupUnitFor("Testaxe")
+      if uAxe then E2E_IN_RANGE[uAxe] = true end
+      -- Testtide stays out of range!
+      ns.ui.drawBagQueue()
+    end""", ns)
+    # Group 1 = Testtide (Bank, out of range) or Testaxe (2 items, in range) depending on order of decision
+    g_names = [text(bagw(ns, "tr%dName" % i)) for i in (1, 2)]
+    check(set(g_names) == {"Testtide", "Testaxe"}, label, "bag-ui Ready to trade grouped recipients", g_names)
+    tide_i = 1 if g_names[0] == "Testtide" else 2
+    axe_i = 2 if tide_i == 1 else 1
+    check(bagw(ns, "tr%dBankTag" % tide_i) is not None and text(bagw(ns, "tr%dBankTag" % tide_i).label) == "Bank",
+          label, "bag-ui Bank destination tag shown")
+    tide_btn = bagw(ns, "tr%dBtn" % tide_i)
+    axe_btn = bagw(ns, "tr%dBtn" % axe_i)
+    check(not tide_btn.IsEnabled(tide_btn) and text(bagw(ns, "tr%dSt" % tide_i)) == "Out of range · move closer to trade",
+          label, "bag-ui out-of-range disables Trade and shows muted text", text(bagw(ns, "tr%dSt" % tide_i)))
+    check(axe_btn.IsEnabled(axe_btn), label, "bag-ui in-range enables Trade")
+    check(bagw(ns, "tr%dI2N" % axe_i) is not None and shown(bagw(ns, "tr%dI2N" % axe_i)),
+          label, "bag-ui Testaxe card groups both items")
+    check(not text_problems(lua, ns), label, "bag-ui Ready to trade tab text_problems", text_problems(lua, ns))
+    # Verify non-overlap on out-of-range card header (name, BankTag, status text, Trade button)
+    r_tn = rect(lua, bagw(ns, "tr%dName" % tide_i))
+    r_tb = rect(lua, bagw(ns, "tr%dBankTag" % tide_i).bg)
+    r_ts = rect(lua, bagw(ns, "tr%dSt" % tide_i))
+    r_tbtn = rect(lua, tide_btn)
+    check(not rects_overlap(r_tn, r_tb) and not rects_overlap(r_tb, r_ts) and not rects_overlap(r_ts, r_tbtn),
+          label, "bag-ui out-of-range card header no overlap", r_tn, r_tb, r_ts, r_tbtn)
+
+    # Click Trade for Testaxe, then fire TRADE_SHOW to verify confirmation banner + layout
+    click(axe_btn)
+    check(len(F._py(lua.globals().E2E_INITIATED)) == 1, label, "bag-ui Trade click calls InitiateTrade")
+    ev(lua, """function()
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 17182, hyperlink = "|cffff8000|Hitem:17182::::::::60:::::|h[Sulfuras, Hand of Ragnaros]|h|r", stackCount = 1, isLocked = false },
+          [2] = { itemID = 17107, hyperlink = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r", stackCount = 1, isLocked = false },
+        },
+      }
+      E2E_TRADE_SLOTS = {}
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+        PickupContainerItem = function(b, s) E2E_CURSOR = E2E_BAGS[b] and E2E_BAGS[b][s] end,
+      }
+      GetTradePlayerItemLink = function(s) return E2E_TRADE_SLOTS[s] end
+      ClickTradeButton = function(s) if E2E_CURSOR then E2E_TRADE_SLOTS[s] = E2E_CURSOR.hyperlink E2E_CURSOR = nil end end
+      CursorHasItem = function() return E2E_CURSOR ~= nil end
+      ClearCursor = function() E2E_CURSOR = nil end
+      local origUnitName = UnitName
+      UnitName = function(u) if u == "npc" then return "Testaxe" end return origUnitName(u) end
+      E2E_FIRE("TRADE_SHOW")
+    end""")
+    check(bagw(ns, "trConfirm") is not None and "Auto-placed 2 items in Trade · click Trade in WoW to finish" in text(bagw(ns, "trConfirm").label),
+          label, "bag-ui auto-slot confirmation banner shown", bagw(ns, "trConfirm") and text(bagw(ns, "trConfirm").label))
+    check(not text_problems(lua, ns), label, "bag-ui Ready to trade with confirmation text_problems", text_problems(lua, ns))
+
+    # Complete trade -> Testaxe cleared; only 1 item left (Testtide) -> singular banner on Loot tab!
+    lua.globals().E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+    lua.globals().E2E_FIRE("TRADE_CLOSED")
+    ns.ui.redraw()
+    check(text(bagw(ns, "tabTrade")) == "Ready to trade · 1", label, "bag-ui completed trade drops count to 1", text(bagw(ns, "tabTrade")))
+    check(bagw(ns, "tr1I1Done") is None, label, "bag-ui Mark traded button removed in favor of dynamic detection")
+    check(text(body(ns, "bagBannerText")) == "1 item in your bags · 0 to decide · 1 ready to trade · or type /ga loot",
+          label, "bag-ui singular banner text", text(body(ns, "bagBannerText")))
+    # Dynamic bag-removal detection clears the remaining item, auto-closes the empty bag dialog and hides the Loot tab banner
+    ev(lua, """function()
+      E2E_BAGS[0][3] = { itemID = 16799, hyperlink = "|cffa335ee|Hitem:16799::::::::60:::::|h[Arcanist Bindings]|h|r", stackCount = 1, isLocked = false }
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+      E2E_BAGS[0][3] = nil
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+    end""")
+    ns.ui.redraw()
+    check(not shown(bp) and ev(lua, "function(ns) return ns.loot.bagCounts().total end", ns) == 0,
+          label, "bag-ui dynamic bag removal clears last item and auto-closes empty dialog")
+    check(body(ns, "bagBanner") is None or not shown(body(ns, "bagBanner")), label, "bag-ui banner hidden when queue empty")
+
+    # BoP expired badge check ("Trade window expired")
+    ev(lua, """function(ns)
+      ns.ui.hideBagQueue()
+      E2E_LOOT = { { item = 17107, name = "Dragon's Blood Cape", quality = 4, icon = 133767 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      E2E_ADVANCE(7260)
+      ns.ui.showBagQueue("decide")
+    end""", ns)
+    check(text(bagw(ns, "bagBadge").label) == "Trade window expired",
+          label, "bag-ui expired BoP badge", text(bagw(ns, "bagBadge").label))
+    check(not text_problems(lua, ns), label, "bag-ui expired BoP text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "bag-ui zero errors", errors(ns))
+
+
+def t_ml_bag_loot_auto_open_and_space_winner(label):
+    """Auto-open /cmd loot on LOOT_CLOSED with unresolved items (and not when 0), auto-switch Decide -> Ready to trade
+    when Decide hits 0, space-named winner across direct award / roll / Bank / Disenchant, and corpse-popup race."""
+    lua, ns = F.build(label, "ml-e")
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml"
+      E2E_RAID = {
+        { "Testml", "PRIEST", E2E_GUID, 2, true },
+        { "Testwinner Two", "WARRIOR", "Player-4395-00000021", 0, false },
+        { "Testml Two", "ROGUE", "Player-4395-00000023", 0, false },
+        { "Testbank Two", "SHAMAN", "Player-4395-00000024", 0, false },
+        { "Testench Two", "WARLOCK", "Player-4395-00000025", 0, false },
+      }
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testench Two"
+      E2E_IN_RANGE = { raid2 = true, raid3 = true, raid4 = true, raid5 = true }
+      CheckInteractDistance = function(unit, idx) return idx == 2 and E2E_IN_RANGE[unit] == true end
+      InitiateTrade = function(unit) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = unit end
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+    end""", ns)
+
+    # 1. LOOT_CLOSED with NO unresolved held items must NOT pop open bagPopup
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    check(ns.ui.bagPopup is None or not shown(ns.ui.bagPopup),
+          label, "auto-open: LOOT_CLOSED with 0 held items does not open bagPopup")
+
+    # 2. Loot to me -> LOOT_CLOSED -> bagPopup automatically opens on Decide with the held item (0 text_problems)
+    ev(lua, """function()
+      E2E_LOOT = { { item = 17182, name = "Sulfuras, Hand of Ragnaros", quality = 5, icon = 133053 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootSelf"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    bp = ns.ui.bagPopup
+    check(bp is not None and shown(bp), label, "auto-open: LOOT_CLOSED with 1 unresolved item opens bagPopup")
+    check(shown(bagw(ns, "tabDecideBar")) and text(bagw(ns, "tabDecide")) == "Decide · 1",
+          label, "auto-open: opens on Decide tab with count 1", text(bagw(ns, "tabDecide")))
+    check(not text_problems(lua, ns), label, "auto-open Decide tab text_problems", text_problems(lua, ns))
+
+    # 3. Council / direct award to space-named winner ("Testwinner Two") -> Decide hits 0 -> auto-switches to Ready to trade!
+    ev(lua, """function(ns)
+      local k = ns.loot.bagQueue("pending")[1].rowKey
+      ns.ui.councilPick = ns.ui.councilPick or {}
+      ns.ui.councilPick[k] = "Testwinner Two"
+      ns.ui.drawBagQueue()
+    end""", ns)
+    click(bagw(ns, "councilRec"))
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")),
+          label, "space-winner council: auto-switches to Ready to trade when Decide hits 0")
+    check(text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "space-winner council: tab counts 0 / 1", text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and shown(bagw(ns, "tr1Btn")) and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "space-winner council: Trade button visible and enabled for Testwinner Two", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "space-winner council Ready to trade text_problems", text_problems(lua, ns))
+
+    def clear_decided():
+        ev(lua, "function(ns) for _, e in ipairs(ns.loot.bagQueue('decided')) do ns.loot.markBagTraded(e.id, 'test') end end", ns)
+
+    # Clear first item, then test MS/OS roll winner with space in name -> auto-switches to Ready to trade!
+    check(bagw(ns, "tr1I1Done") is None, label, "space-winner council: no Mark traded button rendered")
+    clear_decided()
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT = { { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootAll"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    check(shown(bp) and shown(bagw(ns, "tabDecideBar")), label, "roll-winner: auto-opens on Decide after Loot all to me")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testwinner Two rolls 94 (1-100)")
+    lua.globals().E2E_ADVANCE(61)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "roll-winner: auto-switches to Ready to trade · 1 when roll finishes", text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "roll-winner: Trade button shown for Testwinner Two", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "roll-winner Ready to trade text_problems", text_problems(lua, ns))
+
+    # Clear, then test Bank (space-named banker) -> auto-switches to Ready to trade!
+    clear_decided()
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT = { { item = 16799, name = "Arcanist Bindings", quality = 4, icon = 132609 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootSelf"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    click(bagw(ns, "bank"))
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tr1Name")) == "Testbank Two"
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "bank space-named: auto-switches to Ready to trade with Trade button", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "bank space-named Ready to trade text_problems", text_problems(lua, ns))
+
+    # Clear, then test Disenchant (space-named enchanter) -> auto-switches to Ready to trade!
+    clear_decided()
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT = { { item = 18842, name = "Staff of Dominance", quality = 4, icon = 133044 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootSelf"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    click(bagw(ns, "de"))
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tr1Name")) == "Testench Two"
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "disenchant space-named: auto-switches to Ready to trade with Trade button", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "disenchant space-named Ready to trade text_problems", text_problems(lua, ns))
+
+    # 4. If bagPopup is closed when a held item is decided (e.g. via Edit panel or finished roll), it opens on Ready to trade!
+    clear_decided()
+    ns.ui.hideBagQueue()
+    ev(lua, """function(ns)
+      E2E_LOOT = { { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      ns.ui.hideBagQueue()
+      -- Decide via direct edit to "Testml Two" (shares first word with ML "Testml") while bagPopup is hidden
+      local k = ns.loot.bagQueue("pending")[1].rowKey
+      ns.loot.edit(k, { wname = "Testml Two" })
+    end""", ns)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "closed-dialog decision: Ready to trade opens immediately without typing /cmd loot", text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testml Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "closed-dialog decision: recipient sharing ML first word shows Trade button", text(bagw(ns, "tr1Name")))
+    # Closing and reopening via /cmd loot opens directly on Ready to trade when Decide == 0 and Ready to trade > 0
+    ns.ui.hideBagQueue()
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")),
+          label, "reopen via slash loot opens on Ready to trade when Decide == 0 and Ready to trade > 0")
+    # Clear before next subtest
+    clear_decided()
+    ns.ui.hideBagQueue()
+
+    # 5. Root-cause UI regression: ML clicks Loot to me on corpse popup (async GiveMasterLoot), immediately picks
+    # "Testwinner Two" while corpse popup is still open, then LOOT_CLOSED + CHAT_MSG_LOOT arrives -> Ready to trade · 1 opens!
+    ev(lua, """function(ns)
+      GiveMasterLoot = function(slot, i) E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i } end
+      E2E_LOOT = { { item = 17182, name = "Sulfuras, Hand of Ragnaros", quality = 5, icon = 133053 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, """function(ns)
+      local k = ns.loot.slotRow(1)
+      ns.ui.councilPick = ns.ui.councilPick or {}
+      ns.ui.councilPick[k] = "Testwinner Two"
+      ns.ui.drawPopup()
+    end""", ns)
+    click(popw(ns, "councilRec"))
+    ev(lua, """function()
+      E2E_FIRE("LOOT_CLOSED")
+      E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: " .. GetLootSlotLink(1) .. ".")
+    end""")
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "root-cause UI: corpse popup lootToSelf + immediate winner choice opens Ready to trade · 1", text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "root-cause UI: Trade button visible for Testwinner Two", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "root-cause UI text_problems", text_problems(lua, ns))
+
+    # 6. Closing a mob loot window WITHOUT clicking Loot to me / Loot all to me must NOT auto-open bagPopup
+    # even when the corpse popup was open and an earlier item sits in Ready to trade.
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT = { { item = 18842, name = "Staff of Dominance", quality = 4, icon = 133044 } }
+      E2E_FIRE("LOOT_OPENED")
+      E2E_FIRE("LOOT_CLOSED")
+    end""")
+    check(not shown(bp), label, "auto-open: LOOT_CLOSED without clicking Loot to me / Loot all to me keeps bagPopup closed")
+
+    # 7. Dialog strata & frame levels: RollPrompt sits above BagLootFrame and LootPopup without interleaving
+    clear_decided()
+    ev(lua, """function()
+      GiveMasterLoot = function(slot, i) E2E_FIRE("LOOT_SLOT_CLEARED", slot) end
+      E2E_LOOT = { { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    click(popw(ns, "lootSelf"))
+    lua.globals().E2E_FIRE("LOOT_CLOSED")
+    click(bagw(ns, "msos"))
+    rp = ns.ui.rollPrompt
+    check(shown(bp) and rp is not None and shown(rp), label, "strata: bagPopup and rollPrompt both shown")
+    check(rp.GetFrameStrata(rp) == "FULLSCREEN_DIALOG" and bp.GetFrameStrata(bp) == "DIALOG"
+          and ns.ui.popup.GetFrameStrata(ns.ui.popup) == "DIALOG"
+          and bp.GetFrameLevel(bp) > ns.ui.popup.GetFrameLevel(ns.ui.popup),
+          label, "strata: rollPrompt renders above bagPopup and loot popup without interleaving",
+          rp.GetFrameStrata(rp), bp.GetFrameStrata(bp), bp.GetFrameLevel(bp), ns.ui.popup.GetFrameLevel(ns.ui.popup))
+
+    # 8. Docking beside TradeFrame: bagPopup docks to TradeFrame TOPRIGHT (+16) on TRADE_SHOW and restores on TRADE_CLOSED
+    ev(lua, """function(ns)
+      local tf = CreateFrame("Frame", "TradeFrame", UIParent)
+      tf:SetSize(344, 440)
+      tf:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 16, -116)
+      tf:Show()
+      TradeFrame = tf
+      E2E_FIRE("TRADE_SHOW")
+    end""", ns)
+    r_tf = rect(lua, lua.globals().TradeFrame)
+    r_bp = rect(lua, bp)
+    check(not rects_overlap(r_tf, r_bp) and r_bp[0] >= r_tf[2] + 15,
+          label, "trade dock: bagPopup docks to right of TradeFrame without overlapping", r_tf, r_bp)
+    ev(lua, """function()
+      TradeFrame:Hide()
+      E2E_FIRE("TRADE_CLOSED")
+      TradeFrame = nil
+    end""")
+    pt_after = ev(lua, "function(ns) return (ns.ui.bagPopup:GetPoint(1)) end", ns)
+    check(pt_after == "CENTER", label, "trade dock: bagPopup restores prior position after TRADE_CLOSED", pt_after)
+
+    # 9. Completing trade of the last item via loot.onChange auto-closes bagPopup; manual /cmd loot when empty still opens it
+    ev(lua, """function(ns)
+      local k = ns.loot.bagQueue("pending")[1].rowKey
+      ns.ml.record(k, { decision = "ms-roll", name = "Testwinner Two", roll = 99 })
+      E2E_BAGS = { [0] = { [1] = { itemID = 19137, hyperlink = "|cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r", stackCount = 1, isLocked = false } } }
+      E2E_TRADE_SLOTS, E2E_CURSOR = {}, nil
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+        PickupContainerItem = function(b, s) E2E_CURSOR = E2E_BAGS[b] and E2E_BAGS[b][s] end,
+      }
+      GetTradePlayerItemLink = function(s) return E2E_TRADE_SLOTS[s] end
+      ClickTradeButton = function(s) if E2E_CURSOR then E2E_TRADE_SLOTS[s] = E2E_CURSOR.hyperlink E2E_CURSOR = nil end end
+      CursorHasItem = function() return E2E_CURSOR ~= nil end
+      ClearCursor = function() E2E_CURSOR = nil end
+      local origUN = UnitName
+      UnitName = function(u) if u == "npc" then return "Testwinner Two" end return origUN(u) end
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("UI_INFO_MESSAGE", 1, "Trade complete.")
+      E2E_FIRE("TRADE_CLOSED")
+      UnitName = origUN
+    end""", ns)
+    check(not shown(bp), label, "auto-close: completing trade of last item via loot.onChange hides bagPopup")
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
+    check(shown(bp), label, "auto-close: manual /cmd loot still opens empty bagPopup")
+    check(not errors(ns), label, "auto-open and space-winner zero errors", errors(ns))
+
+
+def t_ml_bag_msos_award_and_recipe(label):
+    """Regression UI test for Issue A (2-person MS/OS auto-resolve + surname mismatch, Award button on rolled rows,
+    Direct award and Bank on non-BoP moving to Ready to trade with Trade button) and Issue B (recipe/pattern MS/OS
+    rolls both in bags and on corpse, plus clear busy feedback instead of silent no-op)."""
+    # 1. Pure 2-person group (both with spaces in names, surname mismatch between UnitName and GetRaidRosterInfo):
+    # [Chasm Walkers] (BoP) looted to self -> corpse closes -> /cmd loot opens -> Start MS/OS -> both roll (67 vs 10)
+    # -> resolves IMMEDIATELY, moves to Ready to trade · 1, switches to Ready to trade tab with enabled Trade button.
+    lua, ns = F.build(label, "ml-e")
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 } -- BoP
+      E2E_ITEMS[13495] = { "Recipe: Flask of Titans", 4, 134939, 0 } -- Does not bind (recipe)
+      E2E_ITEMS[21371] = { "Pattern: Core Bag", 4, 134939, 0 } -- Does not bind (pattern)
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testml One"
+      E2E_FIRE("START_LOOT_ROLL", 1, 150000) -- 2:30 roll timer
+      E2E_IN_RANGE = { raid2 = true }
+      CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
+      InitiateTrade = function(u) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = u end
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    bp = ns.ui.bagPopup
+    check(bp is not None and shown(bp) and shown(bagw(ns, "tabDecideBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "A-repro: auto-opens on Decide · 1", text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "itN")) == "[Chasm Walkers]" and text(bagw(ns, "itBind")) == "Binds when picked up",
+          label, "A-repro: Chasm Walkers BoP header")
+    # BoP item intentionally disables Bank (cannot bank BoP) while Disenchant and Start MS/OS are enabled
+    check(not bagw(ns, "bank").IsEnabled(bagw(ns, "bank")) and bagw(ns, "de").IsEnabled(bagw(ns, "de"))
+          and bagw(ns, "msos").IsEnabled(bagw(ns, "msos")),
+          label, "A-repro: BoP disables Bank, keeps Disenchant and Start MS/OS enabled")
+    check(not text_problems(lua, ns), label, "A-repro Decide text_problems", text_problems(lua, ns))
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    # Resolves immediately without waiting 2:30 -> switches straight to Ready to trade · 1!
+    check(shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabDecide")) == "Decide · 0"
+          and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "A-repro: 2-person MS/OS resolves immediately and switches to Ready to trade · 1",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "A-repro: Ready to trade shows Testbank Two with enabled Trade button", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "A-repro Ready to trade text_problems", text_problems(lua, ns))
+    def clear_decided():
+        ev(lua, "function(ns) for _, e in ipairs(ns.loot.bagQueue('decided')) do ns.loot.markBagTraded(e.id, 'test') end end", ns)
+    clear_decided()
+    ns.ui.hideBagQueue()
+
+    # 2. Open MS/OS roll with 3rd online raider waiting: Award button shown on rolled rows, busy feedback on recipe,
+    # awarding top roller moves Chasm Walkers to Ready to trade AND unblocks Start MS/OS roll on the Recipe!
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml One"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testafk Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = {
+        { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 },
+        { item = 13495, name = "Recipe: Flask of Titans", quality = 4, icon = 134939 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootAll"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    check(text(bagw(ns, "tabDecide")) == "Decide · 2", label, "A+B: Decide · 2 with boots + recipe")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    # Prompt stays open (Testafk Three waiting), Award buttons visible on rolled rows with zero overlap & 0 text_problems
+    check(shown(bagw(ns, "pr1Award")) and text(bagw(ns, "pr1Award").label) == "Award"
+          and bagw(ns, "pr1Award").IsEnabled(bagw(ns, "pr1Award")),
+          label, "A-award: Award button shown on top rolled row")
+    check(text(bagw(ns, "pr11N")) == "Testbank Two" and text(bagw(ns, "pr1S").label) == "MS 67",
+          label, "A-award: top roller Testbank Two MS 67")
+    r_nm = rect(lua, bagw(ns, "pr11N"))
+    r_ch = rect(lua, bagw(ns, "pr1S").bg)
+    r_aw = rect(lua, bagw(ns, "pr1Award"))
+    check(not rects_overlap(r_nm, r_ch) and not rects_overlap(r_ch, r_aw) and r_ch[0] + r_ch[2] <= r_aw[0] - 4,
+          label, "A-award: row name, chip, and Award button do not overlap", r_nm, r_ch, r_aw)
+    check(not text_problems(lua, ns), label, "A-award open round text_problems", text_problems(lua, ns))
+
+    # Switch to Recipe while Chasm Walkers prompt is still open -> Start MS/OS clearly explains why it is blocked
+    click(bagw(ns, "bq1Open"))
+    check(text(bagw(ns, "itN")) == "[Recipe: Flask of Titans]", label, "B-busy: recipe selected")
+    check(text(bagw(ns, "bagBadge").label) == "In your bags", label, "B-recipe: no 2h BoP timer on non-BoP recipe",
+          text(bagw(ns, "bagBadge").label))
+    check(bagw(ns, "bank").IsEnabled(bagw(ns, "bank")),
+          label, "B-recipe: Bank · give to Testbank Two IS ENABLED on non-BoP recipe in bags with corpse closed")
+    check(not bagw(ns, "msos").IsEnabled(bagw(ns, "msos"))
+          and "Another roll is open on [Chasm Walkers]" in text(bagw(ns, "msosSub")),
+          label, "B-busy: Start MS/OS disabled with clear reason instead of silent no-op", text(bagw(ns, "msosSub")))
+    check(not text_problems(lua, ns), label, "B-busy recipe view text_problems", text_problems(lua, ns))
+
+    # Switch back to Chasm Walkers and click Award on Testbank Two -> moves to Ready to trade, unblocks recipe!
+    click(bagw(ns, "bq1Open"))
+    click(bagw(ns, "pr1Award"))
+    check(text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "A-award: Award moves Chasm Walkers to Ready to trade · 1",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "itN")) == "[Recipe: Flask of Titans]"
+          and bagw(ns, "msos").IsEnabled(bagw(ns, "msos")),
+          label, "B-recipe: Start MS/OS is now ENABLED on recipe")
+    click(bagw(ns, "msos"))
+    check(shown(bagw(ns, "promptChip")) and text(bagw(ns, "promptChip").label).startswith("Prompt open"),
+          label, "B-recipe: clicking Start MS/OS starts roll cleanly")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 88 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 14 (1-100)")
+    click(bagw(ns, "pr1Award"))
+    check(shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabDecide")) == "Decide · 0"
+          and text(bagw(ns, "tabTrade")) == "Ready to trade · 2",
+          label, "B-recipe: awarding recipe switches to Ready to trade · 2", text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testbank Two" and shown(bagw(ns, "tr1I2N"))
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "B-recipe: both items grouped under Testbank Two with enabled Trade button")
+    check(not text_problems(lua, ns), label, "B-recipe Ready to trade text_problems", text_problems(lua, ns))
+    clear_decided()
+    ns.ui.hideBagQueue()
+
+    # 3. In-bag Direct award… (BoP) and Bank · give to Testbank Two (BoE/pattern) both move to Ready to trade with Trade button
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 21371, name = "Pattern: Core Bag", quality = 4, icon = 134939 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    check(bagw(ns, "bank").IsEnabled(bagw(ns, "bank")), label, "bank-in-bag: Bank enabled on non-BoP pattern")
+    click(bagw(ns, "bank"))
+    check(shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "bank-in-bag: Bank moves item to Ready to trade with Trade button visible")
+    check(not text_problems(lua, ns), label, "bank-in-bag text_problems", text_problems(lua, ns))
+    clear_decided()
+    ns.ui.hideBagQueue()
+
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    click(bagw(ns, "tracker"))  # "Direct award…" opens Loot tracker Edit panel for this in-bag item
+    check(shown(ns.ui.lootPanel), label, "direct-award: opens Loot tracker Edit panel")
+    ev(lua, """function(ns)
+      local st = ns.ui.state("loot")
+      st.edit.decision = "ms-roll"
+      st.edit.wname = "Testbank Two"
+      st.edit.winner = "Player-4395-00000031"
+      st.edit.wclass = "WARRIOR"
+      ns.ui.redraw()
+    end""", ns)
+    click(panel(ns, "edSave"))
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "direct-award: Save only moves in-bag item to Ready to trade with Trade button visible")
+    check(not text_problems(lua, ns), label, "direct-award text_problems", text_problems(lua, ns))
+    clear_decided()
+    ns.ui.hideBagQueue()
+    ns.ui.hide()
+
+    # 4. Recipe/pattern on the open corpse popup: Start MS/OS roll -> roll -> Give button on rolled row works cleanly!
+    ev(lua, """function(ns)
+      E2E_GIVEN = {}
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 21371, name = "Pattern: Core Bag", quality = 4, icon = 134939 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    check(shown(ns.ui.popup) and popw(ns, "msos").IsEnabled(popw(ns, "msos")) and popw(ns, "bank").IsEnabled(popw(ns, "bank")),
+          label, "corpse-recipe: Start MS/OS and Bank enabled on corpse popup")
+    click(popw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 79 (1-100)")
+    check(shown(popw(ns, "pr1Award")) and text(popw(ns, "pr1Award").label) == "Give",
+          label, "corpse-recipe: Give button shown on rolled row of corpse popup")
+    check(not text_problems(lua, ns), label, "corpse-recipe open round text_problems", text_problems(lua, ns))
+    click(popw(ns, "pr1Award"))
+    check(len(F._py(lua.globals().E2E_GIVEN)) == 1, label, "corpse-recipe: Give awards and calls GiveMasterLoot")
+    check(not errors(ns), label, "bag-msos-award-and-recipe zero errors", errors(ns))
+
+
+def t_ml_bag_timer_expiry(label):
+    """Regression UI test for roll timer expiry on in-bag items: non-ML top roller moves to Ready to trade with Trade
+    button (open dialog auto-switch, closed dialog auto-open, delayed C_Timer ticker expiry, and secret raid names
+    root cause), no rolls stays in Decide, ML top roller completes without trade, and in-bag recipe moves to Ready to trade."""
+    lua, ns = F.build(label, "ml-e")
+    ev(lua, """function(ns)
+      E2E_NAME = "Testml One"
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testafk Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 } -- BoP
+      E2E_ITEMS[13495] = { "Recipe: Flask of Titans", 4, 134939, 0 } -- non-BoP recipe
+      local db = ns.db()
+      db.settings.banker = "Testbank Two"
+      db.settings.enchanter = "Testml One"
+      E2E_FIRE("START_LOOT_ROLL", 1, 180000) -- 3-minute roll timer
+      E2E_IN_RANGE = { raid2 = true }
+      CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
+      InitiateTrade = function(u) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = u end
+      GiveMasterLoot = function(slot, i)
+        E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i }
+        E2E_FIRE("LOOT_SLOT_CLEARED", slot)
+      end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+
+    # 1. In-bag BoP item, MS/OS roll with two rollers (non-ML MS 67 vs ML MS 10), 3rd AFK -> timer expires
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    bp = ns.ui.bagPopup
+    check(shown(bp) and text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "timer-expiry-1: Decide · 1 before roll")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    check(text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "timer-expiry-1: still open waiting for timer")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
+          label, "timer-expiry-1: timer expiry switches to Ready to trade · 1",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(text(bagw(ns, "tr1Name")) == "Testbank Two" and text(bagw(ns, "tr1I1N")) == "[Chasm Walkers]"
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "timer-expiry-1: Ready to trade shows Testbank Two + Trade button", text(bagw(ns, "tr1Name")))
+    check(not text_problems(lua, ns), label, "timer-expiry-1 text_problems", text_problems(lua, ns))
+    def clear_decided():
+        ev(lua, "function(ns) for _, e in ipairs(ns.loot.bagQueue('decided')) do ns.loot.markBagTraded(e.id, 'test') end end", ns)
+    clear_decided()
+    ns.ui.hideBagQueue()
+
+    # 1b. Closed dialog before timer expiry -> timer expiry auto-opens Ready to trade · 1
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    ns.ui.hideBagQueue()
+    check(not shown(bp), label, "timer-expiry-1b: dialog closed before expiry")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "timer-expiry-1b: timer expiry auto-opens Ready to trade · 1")
+    check(not text_problems(lua, ns), label, "timer-expiry-1b text_problems", text_problems(lua, ns))
+    clear_decided()
+    ns.ui.hideBagQueue()
+
+    # 2. Delayed C_Timer.After (ticker expires overdue prompt via expirePrompts before drawBagQueue -> no canvas corruption)
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    ev(lua, """function(ns)
+      local origAfter = C_Timer.After
+      C_Timer.After = function() end -- simulate missed/delayed C_Timer.After
+      ns.ml.msosStart(ns.loot.bagQueue("pending")[1].rowKey)
+      C_Timer.After = origAfter
+    end""", ns)
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    lua.globals().E2E_ADVANCE(183)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "timer-expiry-2: ticker expiry cleanly switches to Ready to trade · 1 without corruption")
+    check(not text_problems(lua, ns), label, "timer-expiry-2 text_problems", text_problems(lua, ns))
+    clear_decided()
+    ns.ui.hideBagQueue()
+
+    # 3. Root-cause UI test: secret raid member names on WoW Forever -> non-ML MS 67 + ML MS 10 -> timer expires -> Ready to trade · 1!
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, """function()
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+      E2E_ORIG_UN_T30 = UnitName
+      E2E_ORIG_GRI_T30 = GetRaidRosterInfo
+      local SECRET = setmetatable({}, { __index = function() error("secret") end })
+      issecretvalue = function(v) return rawequal(v, SECRET) end
+      canaccessvalue = function(v) return not rawequal(v, SECRET) end
+      UnitName = function(u) if u == "player" or u == "raid1" then return E2E_ORIG_UN_T30(u) end return SECRET end
+      GetRaidRosterInfo = function(i)
+        if i == 1 then return E2E_ORIG_GRI_T30(1) end
+        if i == 2 then return SECRET, 0, 1, 60, "Warrior", "WARRIOR", "Zone", true, false, nil, false end
+      end
+    end""")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two",
+          label, "timer-expiry-3: secret raid names still award non-ML MS 67 to Ready to trade · 1 (never vanishes)",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(not text_problems(lua, ns), label, "timer-expiry-3 text_problems", text_problems(lua, ns))
+    ev(lua, """function()
+      UnitName = E2E_ORIG_UN_T30
+      GetRaidRosterInfo = E2E_ORIG_GRI_T30
+      issecretvalue = nil
+      canaccessvalue = nil
+    end""")
+    clear_decided()
+    ns.ui.hideBagQueue()
+
+    # 4. Timer expiry with NO rolls -> item stays in Decide · 1 (unresolved) so ML can still decide it
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testml One", "WARLOCK", E2E_GUID, 2, true },
+        { "Testbank Two", "WARRIOR", "Player-4395-00000031", 0, false },
+        { "Testafk Three", "MAGE", "Player-4395-00000032", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabDecideBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
+          label, "timer-expiry-4: no rolls keeps item in Decide · 1",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(shown(bagw(ns, "noLine")) and "Nobody rolled." in text(bagw(ns, "noLine").label)
+          and bagw(ns, "msos").IsEnabled(bagw(ns, "msos"))
+          and bagw(ns, "de").IsEnabled(bagw(ns, "de"))
+          and shown(bagw(ns, "tracker")),
+          label, "timer-expiry-4: Nobody rolled banner and decision actions stay available")
+    check(not text_problems(lua, ns), label, "timer-expiry-4 text_problems", text_problems(lua, ns))
+
+    # 5. Timer expiry where ML is the top roller -> completes without a trade (queue empty -> auto-closes dialog)
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 84 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 12 (1-100)")
+    lua.globals().E2E_ADVANCE(181)
+    counts5 = F._py(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
+    check(not shown(bp) and counts5 == {"total": 0, "pending": 0, "decided": 0},
+          label, "timer-expiry-5: ML winning completes without trade and auto-closes empty dialog", counts5)
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
+    check(shown(bp) and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0"
+          and shown(bagw(ns, "bagEmpty")),
+          label, "timer-expiry-5: manual /cmd loot still opens empty bagPopup",
+          text(bagw(ns, "tabDecide")), text(bagw(ns, "tabTrade")))
+    check(not text_problems(lua, ns), label, "timer-expiry-5 text_problems", text_problems(lua, ns))
+    ns.ui.hideBagQueue()
+
+    # 6. Recipe/pattern held in bags -> MS/OS timer expiry moves to Ready to trade · 1 with Trade button
+    ev(lua, """function(ns)
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 13495, name = "Recipe: Flask of Titans", quality = 4, icon = 134939 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns)
+    click(popw(ns, "lootSelf"))
+    ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+    check(text(bagw(ns, "bagBadge").label) == "In your bags", label, "timer-expiry-6: recipe has no BoP timer")
+    click(bagw(ns, "msos"))
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 73 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 19 (1-100)")
+    lua.globals().E2E_ADVANCE(181)
+    check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
+          and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns, "tr1Name")) == "Testbank Two" and text(bagw(ns, "tr1I1N")) == "[Recipe: Flask of Titans]"
+          and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
+          label, "timer-expiry-6: in-bag recipe timer expiry moves to Ready to trade · 1 with Trade button")
+    check(not text_problems(lua, ns), label, "timer-expiry-6 text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "bag-timer-expiry zero errors", errors(ns))
+
+
+def t_ml_priest_warlock_popup_and_timer(label):
+    """UI regression: Priest (ML) + Warlock (non-ML) sharing a given name both get the RollPrompt UI frame when ML
+    clicks Start MS / OS roll, and the roll timer stops immediately once all eligible online raiders roll/pass
+    (including when the second raider's raid unit name is secret)."""
+    lua_ml, ns_ml = F.build(label, "ml-e")
+    ev(lua_ml, """function(ns)
+      E2E_NAME = "Testalpha"
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", E2E_GUID, 2, true },
+        { "Testalpha Warlock", "WARLOCK", "Player-4395-00000041", 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 }
+      C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+      GiveMasterLoot = function(slot, i) E2E_FIRE("LOOT_SLOT_CLEARED", slot) end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns_ml)
+    click(popw(ns_ml, "lootSelf"))
+    ev(lua_ml, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+
+    lua_wl, ns_wl = F.build(label, "ml-e-raider")
+    ev(lua_wl, """function(ns)
+      ns.ml.reset()
+      ns.ui.drawPrompt()
+      E2E_NAME = "Testalpha"
+      E2E_GUID = "Player-4395-00000041"
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", "Player-4395-00000001", 2, true },
+        { "Testalpha Warlock", "WARLOCK", E2E_GUID, 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 }
+      C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    end""", ns_wl)
+
+    lua_ml.execute("E2E_SENT = {}")
+    click(bagw(ns_ml, "msos"))
+    sent_mlps = [m["msg"] for m in F._py(lua_ml.globals().E2E_SENT) if m["msg"].startswith("MLP:1:")]
+    check(len(sent_mlps) == 1, label, "pw-ui: Priest broadcasts MLP on Start MS / OS roll", sent_mlps)
+    check(ns_ml.ui.rollPrompt is not None and shown(ns_ml.ui.rollPrompt),
+          label, "pw-ui: Priest sees RollPrompt")
+
+    pre_wl = ev(lua_wl, "function(ns) return ns.prefix end", ns_wl)
+    lua_wl.globals().E2E_DELIVER(pre_wl, sent_mlps[0], "RAID", "Testalpha Priest-Testrealm")
+    check(ns_wl.ui.rollPrompt is not None and shown(ns_wl.ui.rollPrompt),
+          label, "pw-ui: Warlock sharing first word ALSO sees RollPrompt")
+
+    # Priest clicks Pass, Warlock rolls 74 -> timer stops immediately (0s advanced!) and Ready to trade · 1 appears
+    click(promptw(ns_ml, "pass"))
+    check(not shown(ns_ml.ui.rollPrompt), label, "pw-ui: Priest RollPrompt closes on Pass")
+    check(shown(ns_wl.ui.rollPrompt), label, "pw-ui: Warlock RollPrompt stays open after Priest passes")
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() ~= nil end", ns_ml) is True,
+          label, "pw-ui: timer still open while Warlock has not rolled")
+    lua_ml.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testalpha Warlock rolls 74 (1-100)")
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() end", ns_ml) is None,
+          label, "pw-ui: timer stops immediately once both eligible players answered")
+    check(shown(bagw(ns_ml, "tabTradeBar")) and text(bagw(ns_ml, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns_ml, "tr1Name")) == "Testalpha Warlock",
+          label, "pw-ui: bag dialog switches immediately to Ready to trade · 1 for Warlock",
+          text(bagw(ns_ml, "tabTrade")))
+    check(not errors(ns_ml) and not errors(ns_wl), label, "pw-ui: zero errors", errors(ns_ml), errors(ns_wl))
+
+
+TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_raids, t_loot, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_skip_reason, t_ml_review, t_ml_settings,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,
-         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_who, t_invite_all_convert, t_settings_characters,
+         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_secret_flags, t_invite_all_who, t_invite_all_convert, t_settings_characters,
          t_invite_all_sequential, t_invite_all_onupdate, t_invite_all_solo_to_raid, t_invite_all_group_match,
          t_invite_all_joined_midway, t_invite_all_cancel, t_invite_all_errors, t_roster_in_group_color,
          t_roster_self_frame, t_invite_all_realm_names, t_invite_all_guild_roster_ask, t_invite_all_unreadable,

@@ -410,6 +410,9 @@ def _f_e(label):
     fire = lua.eval("function(e, ...) E2E_FIRE(e, ...) end")
     fire("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
     fire("LOOT_OPENED")
+    # A chat line only names the winner of a row the master looter's loot window (or Add an item) made: this one is a row
+    # added by hand, so the popup above keeps showing the three window items.
+    lua.eval("function(ns) ns.loot.addRow({ item = 17066, name = 'Drillborer Disk', quality = 4 }) end")(ns)
     fire("CHAT_MSG_LOOT", "Testdagger receives loot: |cffa335ee|Hitem:17066::::::::60:::::|h[Drillborer Disk]|h|r.")
     return lua, ns
 
@@ -552,7 +555,7 @@ def ml_list(name, entries, groups=(1,), priority=None):
 def wishlists():
     """The `wishlists` feed section (contract/SPEC.md 3.8.5) for the master-loot fixtures and tests:
     cape: rank 1 Testaxe, Testblade, Testwin (3 tied); Testabsent (not in the raid), Testhymn (struck through), Teststab
-    (group 2) and Testrime (no priority) are left out at rank 1; rank 2 Testcurse, Testfrost (Testlight received it);
+    (other guild) and Testrime (no priority) are left out at rank 1; rank 2 Testcurse, Testfrost (Testlight received it);
     rank 4 Testchar (the master looter), Testknife, Testspark. Staff: Testspark alone at rank 1. Bindings (BoE): nobody.
     Sulfuras: council. Testtotem has an empty list (no priority); Teststorm and Testmend have none."""
     lists = [
@@ -600,6 +603,12 @@ def _ml_rt(label, data=True, ml=True, banker="Testtide", enchanter="Testfrost"):
     if not ml:  # Testwin (raid unit 2) is the master looter
         lua.execute("E2E_LOOT_METHOD = 'master' E2E_ML_PARTY = nil E2E_ML_RAID = 2")
     lua.execute(ML_STUBS)
+    lua.execute("""
+    GetGuildInfo = function(u)
+      if u and u ~= "player" and UnitName(u) == "Teststab" then return "Other Guild", "Member", 3 end
+      return "Example Guild", "Officer", 1
+    end
+    """)
     g = lua.globals()
     g.E2E_ITEMS = lua.table_from({k: lua.table_from(v) for k, v in ML_ITEMS.items()})
     return lua, ns
@@ -738,8 +747,6 @@ def _f_ml_d2_raider(label):
 
 def _f_ml_d2_raider_min(label):
     lua, ns = _f_ml_d2_raider(label)
-    lua.eval("function(ns) ns.ml.answer('b0b0b0', 'ms') end")(ns)
-    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testchar rolls 88 (1-100)")
     lua.eval("function(ns) ns.ml.minimize('b0b0b0', true) end")(ns)
     lua.globals().E2E_ADVANCE(10)                      # 0:12 left
     return lua, ns

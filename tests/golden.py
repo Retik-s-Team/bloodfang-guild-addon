@@ -252,6 +252,7 @@ def build(made, secret):
                              "error": "too_large"}
     files["strings/bad/expected.json"] = json.dumps(expected, indent=2, sort_keys=True) + "\n"
     files["feed/wishlists.v1.json"] = wishlists_file()
+    files["feed/wishlists.window.v1.json"] = wishlists_window_file()
     return files, errors
 
 
@@ -298,6 +299,21 @@ WISHLISTS_BODY = {
 }
 
 
+WISHLISTS_WINDOW_BODY = {
+    "phase": {"id": "phase1", "name": "Phase 1", "raids": [2], "lockAt": 1766016000},
+    "window": {"from": "2026-12-15T16:00:00Z", "until": "2026-12-16T01:00:00Z"},
+    "council": [17182],
+    "items": [{"id": 17107, "unique": False, "boe": False}, {"id": 16799, "unique": False, "boe": True},
+              {"id": 18842, "unique": True, "boe": False}, {"id": 17182, "unique": True, "boe": False}],
+    "lists": [
+        {"guid": "Player-1234-0ABCDEF2", "name": "Testwin", "class": "WARRIOR", "groups": [2], "lockedAt": 1765814400, "priority": True,
+         "entries": [[17107, 1, 1, 0], [18842, 3, 1, 0], [16799, 9, 1, 1]]},
+        {"guid": "Player-1234-0ABCDEF3", "name": "Testalt", "class": "MAGE", "groups": [2], "lockedAt": 1765814400, "priority": True,
+         "entries": [[17107, 2, 1, 0]]},
+    ],
+}
+
+
 def wishlists_file():
     """feed/wishlists.v1.json: one signed `wishlists` section (test key, SPEC 3.7.3) and the exact signed message."""
     import signing  # noqa: E402 (signing imports this module)
@@ -305,6 +321,17 @@ def wishlists_file():
     msg = "BF-FEED-1\n%s\n%s\n%d\n%s" % (sec["name"], sec["scope"], sec["t"], sec["body"])
     return json.dumps({"spec": "contract/SPEC.md 3.8.5", "section": sec, "signedMessage": msg,
                        "rules": {"priority": "missing means true", "states": {"0": "wanted", "1": "struck through", "2": "received"}}},
+                      indent=2, ensure_ascii=False) + "\n"
+
+
+def wishlists_window_file():
+    """feed/wishlists.window.v1.json: signed `wishlists` section during a pre-deadline raid lock window (SPEC 3.8.5)."""
+    import signing  # noqa: E402 (signing imports this module)
+    sec = signing.section("wishlists", "guild", WISHLISTS_T, WISHLISTS_WINDOW_BODY)
+    msg = "BF-FEED-1\n%s\n%s\n%d\n%s" % (sec["name"], sec["scope"], sec["t"], sec["body"])
+    return json.dumps({"spec": "contract/SPEC.md 3.8.5", "section": sec, "signedMessage": msg,
+                       "rules": {"priority": "true for every list during a raid lock window", "window": "optional; present only during a pre-deadline raid lock window",
+                                 "states": {"0": "wanted", "1": "struck through", "2": "received"}}},
                       indent=2, ensure_ascii=False) + "\n"
 
 
@@ -420,7 +447,7 @@ def manifest(files):
                        "strings/signup.v2.*, strings/loot.v1.*, feed/feed.v1.*.json, feed/feed.v1.msg.txt, feed/feed.v1.pub.hex":
                            "made by the site (npm run gen:addon-sync-golden), copied unchanged",
                        "feed/feed.v1.lua": "tests/golden.py feed_lua (the uploader's Feed.lua rules), checked by the cargo golden test",
-                       "strings/loot.v2.*, feed/wishlists.v1.json": "made by the addon repo (python tests/run.py --write-golden) until the site has a generator"},
+                       "strings/loot.v2.*, feed/wishlists.*.json": "made by the addon repo (python tests/run.py --write-golden) until the site has a generator"},
         "pending": ["link-ok, signup v1, attendance, kills, signups strings: produced or read only by the site; added by a site PR",
                     "oauth-* http pairs: A5", "stale and bad-envelope strings: need the site's rules"],
         "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in sorted(entries.items())},

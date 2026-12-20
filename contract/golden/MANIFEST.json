@@ -28,7 +28,7 @@
     "http/*.response.json": "written by hand from contract/SPEC.md section 4.2; checked by the site",
     "strings/signup.v2.*, strings/loot.v1.*, feed/feed.v1.*.json, feed/feed.v1.msg.txt, feed/feed.v1.pub.hex": "made by the site (npm run gen:addon-sync-golden), copied unchanged",
     "feed/feed.v1.lua": "tests/golden.py feed_lua (the uploader's Feed.lua rules), checked by the cargo golden test",
-    "strings/loot.v2.*, feed/wishlists.v1.json": "made by the addon repo (python tests/run.py --write-golden) until the site has a generator"
+    "strings/loot.v2.*, feed/wishlists.*.json": "made by the addon repo (python tests/run.py --write-golden) until the site has a generator"
   },
   "pending": [
     "link-ok, signup v1, attendance, kills, signups strings: produced or read only by the site; added by a site PR",
@@ -43,6 +43,7 @@
     "feed/feed.v1.msg.txt": "0e92a7ccc548a29cd44247ff53f6a35cb2971430dbcc3d4e1ecfc3e0f0cbb785",
     "feed/feed.v1.pub.hex": "ef5d759f7608f49322bcb47de61380c1e69890140bd298a3d594a569cd11d195",
     "feed/wishlists.v1.json": "bb5f404a91c2cb3676ae88c73024df12d53a94bc1a88f7ab1ca7009152e06079",
+    "feed/wishlists.window.v1.json": "27cb464b85ac36154134fa055a46200c6123ed6b1d6a4c193d9757b3bc2e4956",
     "http/addon-latest/not-published.request.json": "20a13df8466e51929bd2f642f284b40e68fa155db031c7c8e063a0e3ffb686fb",
     "http/addon-latest/not-published.response.json": "97cfff46952d3fec79055bf829bec6a4f447c016ed8ef5683729cb2e88500354",
     "http/addon-latest/ok.request.json": "20a13df8466e51929bd2f642f284b40e68fa155db031c7c8e063a0e3ffb686fb",
