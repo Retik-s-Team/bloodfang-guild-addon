@@ -56,12 +56,41 @@ local function locMsg()
   return ("LOC:%s:%s:%d:%d"):format(zone:gsub(":", ""), sub:gsub(":", ""), x, y)
 end
 
+local function isOwnSender(sender)
+  local me = ns.me()
+  local rawName = ns.usableStr and ns.usableStr(me and me.name) or (type(me and me.name) == "string" and me.name or nil)
+  local rawRealm = ns.usableStr and ns.usableStr(me and me.realm) or (type(me and me.realm) == "string" and me.realm or nil)
+  if rawName and (sender == rawName or (rawRealm and sender == rawName .. "-" .. rawRealm)) then return true end
+  local sf = ns.fullNameKey and ns.fullNameKey(sender)
+  if not sf then return false end
+  local roster = (ns.group and ns.group.members and ns.group.members()) or {}
+  local myRosterName
+  for _, m in ipairs(roster) do
+    if m.isMe and m.name then myRosterName = m.name break end
+  end
+  local rf = myRosterName and ns.fullNameKey and ns.fullNameKey(myRosterName) or nil
+  local mf = rawName and ns.fullNameKey and ns.fullNameKey(rawName) or nil
+  if (rf and sf == rf) or (mf and sf == mf) then return true end
+  -- Never drop messages from another group member whose full name explicitly matches sender.
+  for _, m in ipairs(roster) do
+    if not m.isMe and m.name and ns.fullNameKey and ns.fullNameKey(m.name) == sf then return false end
+  end
+  -- WoW Forever surname fallback when UnitFullName("player") omits the surname (e.g. me="Testchar",
+  -- sender="Testchar Surname-Realm"): only match by first word when at least one side has no surname,
+  -- so two characters sharing a first word with different surnames never drop each other's messages.
+  local myRef = rf or mf
+  if myRef and not (myRef:find("%s") and sf:find("%s")) then
+    local myKey = ns.nameKey and ns.nameKey(myRosterName or rawName)
+    local senderKey = ns.nameKey and ns.nameKey(sender)
+    if myKey and myKey == senderKey then return true end
+  end
+  return false
+end
+
 ns.on("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
   if ns.unusable(prefix) or ns.unusable(msg) or ns.unusable(sender) then return end
   if prefix ~= ns.prefix or type(msg) ~= "string" then return end
-  local me = ns.me()
-  local myKey, senderKey = ns.nameKey and ns.nameKey(me.name), ns.nameKey and ns.nameKey(sender)
-  if (myKey and myKey == senderKey) or sender == me.name .. "-" .. me.realm or sender == me.name then return end
+  if isOwnSender(sender) then return end
   local cmd, rest = msg:match("^(%u+):?(.*)$")
   if channel == "RAID" or channel == "PARTY" then
     local h = cmd and ns.comms.handlers[cmd]

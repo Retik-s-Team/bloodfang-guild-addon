@@ -2382,6 +2382,230 @@ def r31_msos_surname_trade_and_reconcile(label):
           label, "R31 duplicate auto-slotted item does not double-count second recipient's copy on trade complete", rem7)
 
 
+def r32_msos_popup_delivery_and_timer_stop(label):
+    """Regression test for MS/OS popup delivery to a second character (shared first name / secret ML unit / nil raidIdx)
+    and immediate roll timer auto-stop once every eligible online player has rolled or passed."""
+    # 1. Two live clients sharing a first word: Priest ("Testalpha Priest", raid1, ML) & Warlock ("Testalpha Warlock", raid2, non-ML).
+    #    Both must get the MS/OS roll popup, Priest rolling must NOT dismiss Warlock's popup, and Warlock passing via MLA
+    #    must reach Priest and immediately stop the roll timer.
+    lua_ml, ns_ml, _ = rt(label)
+    ev(lua_ml, """function(ns)
+      E2E_NAME = "Testalpha"
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", E2E_GUID, 2, true },
+        { "Testalpha Warlock", "WARLOCK", "Player-4395-00000041", 0, false },
+      }
+      C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+      GiveMasterLoot = function(slot, i) E2E_FIRE("LOOT_SLOT_CLEARED", slot) end
+      E2E_LOOT = {
+        { item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506 },
+        { item = 19138, name = "Band of Sulfuras", quality = 4, icon = 133345 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootAllToSelf()
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+    end""", ns_ml)
+
+    lua_wl, ns_wl = F._ml_rt(label, ml=False)
+    ev(lua_wl, """function(ns)
+      E2E_NAME = "Testalpha"
+      E2E_GUID = "Player-4395-00000041"
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", "Player-4395-00000001", 2, true },
+        { "Testalpha Warlock", "WARLOCK", E2E_GUID, 0, false },
+      }
+      C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    end""", ns_wl)
+
+    pend = L(ev(lua_ml, "function(ns) return ns.loot.bagQueue('pending') end", ns_ml))
+    by_id = {e["itemId"]: e["rowKey"] for e in pend}
+    k1, k2 = by_id[19137], by_id[19138]
+    pre_ml = ev(lua_ml, "function(ns) return ns.prefix end", ns_ml)
+    pre_wl = ev(lua_wl, "function(ns) return ns.prefix end", ns_wl)
+    sent(lua_ml)
+    check(ev(lua_ml, "function(ns, k) return ns.ml.msosStart(k) end", ns_ml, k1) is True,
+          label, "R32 1 Priest msosStart succeeds")
+    ml_msgs = sent(lua_ml)
+    mlp = [m.split("|", 1)[1] for m in ml_msgs if m.startswith("RAID|MLP:1:")]
+    check(len(mlp) == 1 and ev(lua_ml, "function(ns) return ns.ml.myPrompt() ~= nil end", ns_ml) is True,
+          label, "R32 1 Priest gets roll popup and broadcasts MLP", ml_msgs)
+    # Deliver MLP from Priest to Warlock (sharing first word "Testalpha")
+    lua_wl.globals().E2E_DELIVER(pre_wl, mlp[0], "RAID", "Testalpha Priest-Testrealm")
+    wl_p = L(ev(lua_wl, "function(ns) local p = ns.ml.myPrompt() return p and { id = p.id, kind = p.kind, mine = p.mine } end", ns_wl))
+    check(wl_p is not None and wl_p["kind"] == "B" and wl_p["mine"] is True,
+          label, "R32 1 Warlock sharing first word ALSO receives MS/OS roll popup", wl_p)
+    # Priest rolls 42 -> Priest's own popup dismisses, Warlock's popup stays open, timer still open waiting for Warlock
+    sys_roll(lua_ml, "Testalpha Priest", 42)
+    sys_roll(lua_wl, "Testalpha Priest", 42)
+    check(ev(lua_ml, "function(ns) return ns.ml.myPrompt() end", ns_ml) is None,
+          label, "R32 1 Priest's own popup dismisses on Priest roll")
+    check(ev(lua_wl, "function(ns) return ns.ml.myPrompt() ~= nil end", ns_wl) is True,
+          label, "R32 1 Priest rolling does NOT dismiss Warlock's popup")
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() ~= nil end", ns_ml) is True,
+          label, "R32 1 timer stays open while Warlock has not answered")
+    # Warlock passes via ml.answer -> MLA delivered to Priest -> timer stops IMMEDIATELY (0s advanced!)
+    sent(lua_wl)
+    ev(lua_wl, "function(ns, pid) ns.ml.answer(pid, 'pass') end", ns_wl, wl_p["id"])
+    wl_msgs = sent(lua_wl)
+    mla = [m.split("|", 1)[1] for m in wl_msgs if m.startswith("RAID|MLA:1:")]
+    check(len(mla) == 1, label, "R32 1 Warlock sends MLA pass", wl_msgs)
+    lua_ml.globals().E2E_DELIVER(pre_ml, mla[0], "RAID", "Testalpha Warlock-Testrealm")
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() end", ns_ml) is None,
+          label, "R32 1 timer stops immediately once Priest rolled and Warlock passed via MLA")
+    r1 = row(lua_ml, ns_ml, k1)
+    check((r1.get("decision"), r1.get("wname"), r1.get("roll")) == ("ms-roll", "Testalpha Priest", 42),
+          label, "R32 1 Priest wins ms-roll 42 immediately", r1)
+
+    # 1b. Second item: Priest passes, Warlock rolls 88 -> timer stops immediately, Warlock moves to Ready to trade
+    sent(lua_ml)
+    ev(lua_ml, "function(ns, k) ns.ml.msosStart(k) end", ns_ml, k2)
+    mlp2 = [m.split("|", 1)[1] for m in sent(lua_ml) if m.startswith("RAID|MLP:1:")][0]
+    lua_wl.globals().E2E_DELIVER(pre_wl, mlp2, "RAID", "Testalpha Priest-Testrealm")
+    check(ev(lua_wl, "function(ns) return ns.ml.myPrompt() ~= nil end", ns_wl) is True,
+          label, "R32 1b Warlock gets second roll popup")
+    pid2_ml = ev(lua_ml, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns_ml)
+    ev(lua_ml, "function(ns, pid) ns.ml.answer(pid, 'pass') end", ns_ml, pid2_ml)
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() ~= nil end", ns_ml) is True,
+          label, "R32 1b timer stays open after Priest passes while Warlock hasn't answered")
+    sys_roll(lua_ml, "Testalpha Warlock", 88)
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() end", ns_ml) is None,
+          label, "R32 1b timer stops immediately once Warlock rolls after Priest passed")
+    e2 = L(ev(lua_ml, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns_ml, k2))
+    check(e2 is not None and e2["state"] == "decided" and e2["recipientName"] == "Testalpha Warlock",
+          label, "R32 1b Warlock winner moves to Ready to trade", e2)
+    ev(lua_ml, "function(ns, id) ns.loot.markBagTraded(id, 'test') end", ns_ml, e2["id"])
+
+    # 2. Secret raid unit names on WoW Forever:
+    #    2a. On Warlock: raid1 (Priest ML) name is SECRET -> Warlock STILL accepts MLP from Priest (and rejects known non-ML)!
+    #    2b. On Priest: raid2 (Warlock) name is SECRET (online=true) -> Priest rolling stays open (1/2),
+    #        Warlock rolling stops the timer IMMEDIATELY (2/2) without waiting for full timer expiry!
+    ev(lua_wl, """function()
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", "Player-4395-00000001", 2, true },
+        { "Testalpha Warlock", "WARLOCK", E2E_GUID, 0, false },
+        { "Testaxe", "WARRIOR", "Player-4395-00000042", 0, false },
+      }
+      local SECRET = setmetatable({}, { __index = function() error("secret") end })
+      issecretvalue = function(v) return rawequal(v, SECRET) end
+      canaccessvalue = function(v) return not rawequal(v, SECRET) end
+      local origUN, origGRI = UnitName, GetRaidRosterInfo
+      E2E_ORIG_UN_32W, E2E_ORIG_GRI_32W = origUN, origGRI
+      UnitName = function(u) if u == "raid1" then return SECRET end return origUN(u) end
+      GetRaidRosterInfo = function(i)
+        if i == 1 then return SECRET, 2, 1, 60, "Priest", "PRIEST", "Zone", true, false, nil, true end
+        return origGRI(i)
+      end
+    end""")
+    ev(lua_wl, "function(ns) ns.ml.reset() end", ns_wl)
+    lua_wl.globals().E2E_DELIVER(pre_wl, "MLP:1:secbad:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testaxe-Testrealm")
+    check(ev(lua_wl, "function(ns) return ns.ml.myPrompt() end", ns_wl) is None,
+          label, "R32 2a secret ML unit still rejects MLP from known non-ML raider")
+    lua_wl.globals().E2E_DELIVER(pre_wl, "MLP:1:secok1:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testalpha Priest-Testrealm")
+    check(ev(lua_wl, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns_wl) == "secok1",
+          label, "R32 2a Warlock accepts MLP when ML raid unit name is secret")
+    ev(lua_wl, "function() UnitName = E2E_ORIG_UN_32W GetRaidRosterInfo = E2E_ORIG_GRI_32W issecretvalue = nil canaccessvalue = nil end")
+
+    # 2b. Priest side with secret raid2 (online=true): stops immediately on 2nd roll (0 seconds advanced!)
+    ev(lua_ml, """function(ns)
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", E2E_GUID, 2, true },
+        { "Testalpha Warlock", "WARLOCK", "Player-4395-00000041", 0, false },
+      }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 19139, name = "Flameguard Gauntlets", quality = 4, icon = 132960 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+      local SECRET = setmetatable({}, { __index = function() error("secret") end })
+      issecretvalue = function(v) return rawequal(v, SECRET) end
+      canaccessvalue = function(v) return not rawequal(v, SECRET) end
+      E2E_ORIG_UN_32M, E2E_ORIG_GRI_32M = UnitName, GetRaidRosterInfo
+      UnitName = function(u) if u == "raid2" then return SECRET end return E2E_ORIG_UN_32M(u) end
+      GetRaidRosterInfo = function(i)
+        if i == 2 then return SECRET, 0, 1, 60, "Warlock", "WARLOCK", "Zone", true, false, nil, false end
+        return E2E_ORIG_GRI_32M(i)
+      end
+    end""", ns_ml)
+    k3 = ev(lua_ml, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns_ml)
+    ev(lua_ml, "function(ns, k) ns.ml.msosStart(k) end", ns_ml, k3)
+    sys_roll(lua_ml, "Testalpha Priest", 25)
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() ~= nil end", ns_ml) is True,
+          label, "R32 2b secret raid2 online: timer stays open after Priest alone rolls (1 of 2)")
+    sys_roll(lua_ml, "Testalpha Warlock", 79)
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() end", ns_ml) is None,
+          label, "R32 2b secret raid2 online: timer STOPS IMMEDIATELY once both online players roll (2 of 2)")
+    r3 = row(lua_ml, ns_ml, k3)
+    check((r3.get("decision"), r3.get("wname"), r3.get("roll")) == ("ms-roll", "Testalpha Warlock", 79),
+          label, "R32 2b secret raid2 winner awarded immediately", r3)
+
+    # 3. Single eligible online roller cases:
+    #    3a. raid2 is OFFLINE with SECRET name -> onlineCount() == 1 -> Priest rolling stops timer IMMEDIATELY!
+    ev(lua_ml, """function(ns)
+      UnitName = E2E_ORIG_UN_32M
+      GetRaidRosterInfo = E2E_ORIG_GRI_32M
+      issecretvalue = nil
+      canaccessvalue = nil
+      for _, e in ipairs(ns.loot.bagQueue("decided")) do ns.loot.markBagTraded(e.id, "test") end
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 19140, name = "Cauterizing Band", quality = 4, icon = 133345 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+      local SECRET = setmetatable({}, { __index = function() error("secret") end })
+      issecretvalue = function(v) return rawequal(v, SECRET) end
+      canaccessvalue = function(v) return not rawequal(v, SECRET) end
+      UnitName = function(u) if u == "raid2" then return SECRET end return E2E_ORIG_UN_32M(u) end
+      GetRaidRosterInfo = function(i)
+        if i == 2 then return SECRET, 0, 1, 60, "Warlock", "WARLOCK", "Offline", false, false, nil, false end
+        return E2E_ORIG_GRI_32M(i)
+      end
+    end""", ns_ml)
+    k4 = ev(lua_ml, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns_ml)
+    ev(lua_ml, "function(ns, k) ns.ml.msosStart(k) end", ns_ml, k4)
+    sys_roll(lua_ml, "Testalpha Priest", 61)
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() end", ns_ml) is None,
+          label, "R32 3a single online roller (secret offline raid2): timer stops immediately on Priest roll")
+    ev(lua_ml, "function() UnitName = E2E_ORIG_UN_32M GetRaidRosterInfo = E2E_ORIG_GRI_32M issecretvalue = nil canaccessvalue = nil end")
+
+    #    3b. Single online roller passing via ml.answer() after loot method switched off master loot (in-bag roll):
+    ev(lua_ml, """function(ns)
+      E2E_RAID = { { "Testalpha Priest", "PRIEST", E2E_GUID, 2, true } }
+      GetMasterLootCandidate = function(slot, i) return E2E_RAID[i] and E2E_RAID[i][1] end
+      E2E_LOOT = { { item = 19141, name = "Test Ring", quality = 4, icon = 133345 } }
+      E2E_FIRE("LOOT_OPENED")
+      ns.loot.lootToSelf(1)
+      E2E_FIRE("LOOT_CLOSED")
+      GetMasterLootCandidate = function() return nil end
+      C_PartyInfo = { GetLootMethod = function() return 3, nil, nil end, GetLootThreshold = function() return 3 end }
+    end""", ns_ml)
+    k5 = ev(lua_ml, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns_ml)
+    ev(lua_ml, "function(ns, k) ns.ml.msosStart(k) end", ns_ml, k5)
+    pid5 = ev(lua_ml, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns_ml)
+    ev(lua_ml, "function(ns, pid) ns.ml.answer(pid, 'pass') end", ns_ml, pid5)
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() end", ns_ml) is None,
+          label, "R32 3b single online roller passing via ml.answer stops timer immediately even off master loot")
+
+    # 4. Raid GetLootMethod() returning (2, 0, nil) while GetRaidRosterInfo(1) has isML == true:
+    #    Warlock must NOT misidentify self as ML and must accept MLP from Priest!
+    ev(lua_wl, """function(ns)
+      ns.ml.reset()
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", "Player-4395-00000001", 2, true },
+        { "Testalpha Warlock", "WARLOCK", E2E_GUID, 0, false },
+      }
+      C_PartyInfo = { GetLootMethod = function() return 2, 0, nil end, GetLootThreshold = function() return 3 end }
+    end""", ns_wl)
+    ml_info4 = list(ev(lua_wl, "function(ns) return ns.group.masterLooter() end", ns_wl))
+    check(ml_info4 == ["Testalpha Priest", "raid1", False],
+          label, "R32 4 raid masterLooter recovers raidIdx from GetRaidRosterInfo isML when GetLootMethod raidIdx is nil", ml_info4)
+    lua_wl.globals().E2E_DELIVER(pre_wl, "MLP:1:nilidx:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testalpha Priest-Testrealm")
+    check(ev(lua_wl, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns_wl) == "nilidx",
+          label, "R32 4 Warlock gets popup when GetLootMethod omits raidIdx")
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
@@ -2389,7 +2613,7 @@ TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, 
          r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
          r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
          r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
-         r31_msos_surname_trade_and_reconcile]
+         r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop]
 
 
 def main():

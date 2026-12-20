@@ -126,8 +126,30 @@ function ml.mlName()
 end
 function ml.isMasterLoot() return ns.getLootMethod() == "master" end
 local function fromML(sender)
-  local m = ml.mlName()
-  return m ~= nil and sameName(sender, m)
+  local m, unit, isMe
+  if ns.group and ns.group.masterLooter then
+    m, unit, isMe = ns.group.masterLooter()
+  else
+    m = ml.mlName()
+  end
+  if m ~= nil then return sameName(sender, m) end
+  -- On WoW Forever, the master looter's unit name (UnitName/GetRaidRosterInfo) can be secret/unreadable on non-ML
+  -- clients even while GetLootMethod confirms master loot on another unit (unit ~= nil, isMe == false).
+  -- Accept the sender when it does not match any known non-ML group member.
+  if unit ~= nil and isMe == false and ml.isMasterLoot() then
+    local sf = fkey(sender)
+    if not sf then return false end
+    for _, mem in ipairs(ml.roster()) do
+      if mem.unit ~= unit and not mem.isML and mem.name then
+        local mf = fkey(mem.name)
+        if mf == sf or (not mem.isMe and sameName(sender, mem.name)) then
+          return false
+        end
+      end
+    end
+    return true
+  end
+  return false
 end
 
 -- Characters in the group now: { name, guid, class, unit }.
@@ -252,6 +274,19 @@ local function selfRosterName()
     end
   end
   return me()
+end
+local function isSelfName(who)
+  local wf = fkey(who)
+  if not wf then return false end
+  local my = selfRosterName()
+  local myf = fkey(my)
+  if myf and wf == myf then return true end
+  local roster = ml.roster()
+  for _, m in ipairs(roster) do
+    if not m.isMe and m.name and fkey(m.name) == wf then return false end
+  end
+  if my and sameName(who, my) then return true end
+  return false
 end
 local function usableStr(v)
   if ns.usableStr then return ns.usableStr(v) end
@@ -769,7 +804,7 @@ local function open(k, kind, names, f)
   local it = itemOf(k)
   local p = { id = ns.randomHex(3), k = k, item = r.item, iname = r.name, kind = kind, names = {}, set = {}, answers = {}, rolls = {},
     secs = ml.rollTime(), rank = f.rank, tied = f.tied, round = f.round or 1, all = f.all, incompleteRoster = f.incompleteRoster and true or false,
-    open = true, link = slotLink(k) }
+    expectedCount = f.expectedCount, open = true, link = slotLink(k) }
   for _, n in ipairs(names) do
     local fk = fkey(n)
     if fk and not p.set[fk] then
@@ -885,8 +920,14 @@ function ml.msosStart(k, reason)
   local it = itemOf(k)
   it.early = early
   local roster = ml.roster()
+  local onlineNames = onlineNamesOf(roster)
   local groupSize = (ns.group and ns.group.size and ns.group.size()) or #roster
-  open(k, "B", onlineNamesOf(roster), { all = true, incompleteRoster = groupSize > #roster })
+  local onlineTotal = (ns.group and ns.group.onlineCount and ns.group.onlineCount()) or #onlineNames
+  open(k, "B", onlineNames, {
+    all = true,
+    incompleteRoster = groupSize > #roster,
+    expectedCount = math.max(#onlineNames, onlineTotal),
+  })
   return true
 end
 
@@ -962,8 +1003,15 @@ end
 ml.finish = finish
 
 local function allAnswered(p)
-  if p.incompleteRoster then return false end
-  for _, n in ipairs(p.names) do local fk = fkey(n) if fk and not p.answers[fk] then return false end end
+  local answered = 0
+  for _, n in ipairs(p.names) do
+    local fk = fkey(n)
+    if fk then
+      if not p.answers[fk] then return false end
+      answered = answered + 1
+    end
+  end
+  if p.expectedCount and answered < p.expectedCount then return false end
   return true
 end
 local function ensurePromptMember(p, who)
@@ -1026,7 +1074,7 @@ end
 function ml.onRoll(who, roll, lo, hi)
   -- this raider's own roll: dismiss their local prompt immediately when it matches a valid range for the round
   local mine = ml.myPrompt and ml.myPrompt()
-  if mine and not mine.myRoll and sameName(who, selfRosterName()) and lo == 1 and (hi == 100 or hi == 99) then
+  if mine and not mine.myRoll and isSelfName(who) and lo == 1 and (hi == 100 or hi == 99) then
     local valid = (mine.kind == "R" and hi == 100)
       or (mine.kind == "B" and (hi == 100 or hi == 99))
       or (mine.kind == "M" and hi == 100)
@@ -1172,9 +1220,10 @@ function ml.answer(pid, what)
   p.answered = what
   p.dismissed = true
   if what == "pass" then
-    local m = ml.mlName()
     local my = selfRosterName() or me()
-    if m and my and sameName(m, my) then ml.onPass(my) end
+    local own = prompts[pid] and prompts[pid].open
+    local m = ml.mlName()
+    if my and (own or (m and sameName(m, my))) then ml.onPass(my) end
   else
     local hi = (what == "os") and 99 or 100
     p.rolled = hi
@@ -1218,7 +1267,7 @@ local function onChat(msg, sender)
   if ns.unusable(msg) or ns.unusable(sender) or type(msg) ~= "string" then return end
   if msg:lower():gsub("^%s+", ""):gsub("%s+$", "") ~= "pass" then return end
   local mine = ml.myPrompt and ml.myPrompt()
-  if mine and sameName(sender, selfRosterName()) then
+  if mine and isSelfName(sender) then
     mine.answered = mine.answered or "pass"
     mine.dismissed = true
     changed()

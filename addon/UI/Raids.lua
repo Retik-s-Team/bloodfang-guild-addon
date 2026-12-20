@@ -37,13 +37,13 @@ end
 local FRESH = { fresh = { "ok", "Fresh", true }, aging = { "warn", "Aging" }, stale = { "bad", "Stale" } }
 function page.right(c, x, y, st)
   if st.view == "roster" then
-    local status = K.signupStatus(st.group)
+    local status, d = K.signupStatus(st.group)
     local r = raidOf(st.group)
     local label = (status == "signed" or status == "pending") and "Edit my signup" or "Sign up"
     local w
     if K.isStatic(r) and status ~= "pending" and status ~= "bench" then
-      -- officers set a static roster: no Sign up (nor Edit); an On roster chip when you are placed, else nothing
-      local _, lw = K.staticLabel(c, "rStatic", x, y, status, { right = true, mid = 26 })
+      -- officers set a static roster: no Sign up (nor Edit); a character-name chip (or On roster) when you are placed, else nothing
+      local _, lw = K.staticLabel(c, "rStatic", x, y, status, { right = true, mid = 26, name = K.charName(d.guid) })
       w = lw or 0
     elseif K.isStatic(r) and status == "bench" then
       local _, cw = c:chip("rBench", x, y, "mute", "On Bench", { right = true, mid = 26 })
@@ -691,6 +691,7 @@ local function card(c, key, x, y, w, u, h)
     cy = cy + 16
   end
   local by = cy + 26
+  if h then by = math.max(cy + 26, y + h - 32) end
   if h then
     c:box(key, x, y, w, h, "171211", "edge2")
     local status, d = K.signupStatus(r.group)
@@ -715,7 +716,7 @@ local function card(c, key, x, y, w, u, h)
       if not tip then c.w[key .. "StTip"]:Hide() end
     end
     if static and (status == "signed" or status == "none") then
-      K.staticLabel(c, key .. "St", x + 12, by, status, { mid = 22 })
+      K.staticLabel(c, key .. "St", x + 12, by, status, { mid = 22, name = who, maxW = room })
     elseif status == "signed" then
       chip("ok", (who or "Signed up") .. (d.spec and (" · " .. d.spec) or ""), who or "Signed up", { check = true, mid = 22 })
     elseif status == "pending" then
@@ -737,7 +738,7 @@ local function nights(r)
   return table.concat(out, ", ")
 end
 
-local function drawTable(c, st, y, bw, bh, list, upcomingSet)
+local function drawTable(c, st, y, bw, bh, list)
   local xs, ws = K.cols(bw, { "fr", 70, 70, 64, 150, 64 })
   c:hline("tTop", 0, y, bw)
   local hd = { "Raid", "Nights", "Mode", "Signed", "You" }
@@ -756,11 +757,11 @@ local function drawTable(c, st, y, bw, bh, list, upcomingSet)
     c:text(key .. "Nights", nights(r), xs[2], ry, { size = 12, color = "ink3", mid = 32, w = ws[2] })
     c:text(key .. "Mode", r.mode == "static" and "Static" or "Open", xs[3], ry, { size = 12, color = "ink3", mid = 32 })
     c:text(key .. "Signed", ("%d/%s"):format(r.counts and r.counts.total or 0, tostring(r.size or "?")), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 32 })
-    local status = K.signupStatus(r.group)
+    local status, d = K.signupStatus(r.group)
     if K.isStatic(r) and (status == "none" or status == "signed") then
-      K.staticLabel(c, key .. "You", xs[5], ry, status, { mid = 32 })
+      K.staticLabel(c, key .. "You", xs[5], ry, status, { mid = 32, name = K.charName(d.guid), maxW = ws[5] })
     elseif status == "none" then
-      K.raidStatusCell(c, key .. "You", xs[5], ry, r, { mid = 32, primary = upcomingSet[r.group] })
+      K.raidStatusCell(c, key .. "You", xs[5], ry, r, { mid = 32, primary = true })
       local b = c.w[key .. "YouBtn"]
       if b then b:ClearAllPoints() b:SetPoint("TOPLEFT", c.frame, "TOPLEFT", xs[5], -(ry + 5)) end
     else
@@ -799,8 +800,6 @@ local function drawList(c, st, bw, bh)
   local raids = api("feed", "raids") or {}
   local last = api("feed", "lastUpdate")
   local up = K.upcoming(3)
-  local upcomingSet = {}
-  for _, u in ipairs(up) do if not K.isStatic(u.raid) and K.signupStatus(u.raid.group) == "none" then upcomingSet[u.raid.group] = true break end end
   if st.tab ~= "mine" then
     y = c:sec("upSec", 0, y, bw, "Upcoming raids", last and ("from the site, " .. K.when(last)) or nil)
     local cw = math.floor((bw - 20) / 3)
@@ -815,7 +814,7 @@ local function drawList(c, st, bw, bh)
     if st.tab ~= "mine" or K.signupStatus(r.group) ~= "none" then list[#list + 1] = r end
   end
   y = c:sec("allSec", 0, y, bw, st.tab == "mine" and "My signups" or "All raids", #list .. " active")
-  drawTable(c, st, y, bw, bh, list, upcomingSet)
+  drawTable(c, st, y, bw, bh, list)
 end
 
 -- ---------------------------------------------------------------- c3: roster

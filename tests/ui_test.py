@@ -822,6 +822,11 @@ def t_raids(label):
     cr, er = rect(lua, body(ns, "card1St").bg), rect(lua, body(ns, "card1Edit"))
     check(cr[0] + cr[2] + 4 <= er[0], label, "card status chip left of Edit", cr, er)
     check(shown(body(ns, "card2Sign")) and shown(body(ns, "card2Roster")), label, "card buttons")
+    sign_btns = [body(ns, "t%dYouBtn" % i) for i in range(1, 7) if shown(body(ns, "t%dYouBtn" % i))]
+    check(len(sign_btns) >= 2, label, "all raids table has multiple Sign up rows (upcoming + non-upcoming)", len(sign_btns))
+    pri_bg = kcol(lua, ns, "pri")
+    for b in sign_btns:
+        check(b.variant == "pri" and tex_col(lua, b.bg) == pri_bg, label, "all raids Sign up button is primary/red", b.variant, tex_col(lua, b.bg))
     check(text(body(ns, "t4You").label) == "Pending · Testchar", label, "pending chip from the outbox", text(body(ns, "t4You").label))
     check(text(body(ns, "allSecR")) == "6 active", label, "all raids count")
     xs = [rect(lua, body(ns, "t%dNights" % i))[0] for i in range(1, 6)]
@@ -1793,7 +1798,7 @@ def t_button_styles(label):
 
 def t_static_raids(label):
     """Static raids have no Sign up anywhere and no "Roster set by officers" text (it only repeated what the missing button
-    says); "On roster" still shows when I'm placed."""
+    says); when placed, the chip shows the placed character's name (falling back to "On roster" if no name is known)."""
     # not on the roster of static raid 3: card, table and roster header show the muted label, no Sign up
     lua, ns = polish_rt(label, static=(3,), drop_me=(3,))
     F._show(lua, ns, "raids", tab="raids")
@@ -1812,16 +1817,16 @@ def t_static_raids(label):
     ns.ui.openRoster(3)
     check(not shown(head(ns, "rEdit")) and not shown(head(ns, "rStaticStatic")), label, "static roster header: no Sign up, no label")
     check(shown(head(ns, "rBack")), label, "Back to raids still there")
-    # placed on the static roster by an officer: On roster
+    # placed on the static roster by an officer: shows the character's name
     lua, ns = polish_rt(label, static=(3,), place_me={3: 2})
     F._show(lua, ns, "raids", tab="raids")
     ch = body(ns, "card3St")
-    check(shown(ch.bg) and text(ch.label) == "On roster", label, "static card: On roster", text(ch.label))
-    check(not shown(body(ns, "card3Sign")) and not shown(body(ns, "card3Edit")), label, "On roster: no Sign up or Edit")
+    check(shown(ch.bg) and text(ch.label) == "Testchar", label, "static card: character name", text(ch.label))
+    check(not shown(body(ns, "card3Sign")) and not shown(body(ns, "card3Edit")), label, "static placed: no Sign up or Edit")
     yo = body(ns, "t%dYou" % i)
-    check(text(yo.label) == "On roster", label, "static table: On roster", text(yo.label))
+    check(text(yo.label) == "Testchar", label, "static table: character name", text(yo.label))
     ns.ui.openRoster(3)
-    check(not shown(head(ns, "rEdit")) and text(head(ns, "rStatic").label) == "On roster", label, "static roster header: On roster")
+    check(not shown(head(ns, "rEdit")) and text(head(ns, "rStatic").label) == "Testchar", label, "static roster header: character name", text(head(ns, "rStatic").label))
     # Home: the next raid (1) static, not on it: tile and list show the label; the crimson Sign up goes to the next open raid
     lua, ns = polish_rt(label, static=(1,), drop_me=(1,))
     F._show(lua, ns, "home")
@@ -1832,7 +1837,37 @@ def t_static_raids(label):
     check(shown(b2) and b2.variant == "pri", label, "first open raid gets the crimson Sign up", b2.variant if b2 else None)
     lua, ns = polish_rt(label, static=(1,), place_me={1: 1})
     F._show(lua, ns, "home")
-    check(text(body(ns, "tile1Chip").label) == "On roster" and text(body(ns, "up1St").label) == "On roster", label, "home: On roster")
+    check(text(body(ns, "tile1Chip").label) == "Testchar" and text(body(ns, "up1St").label) == "Testchar", label, "home: character name",
+          text(body(ns, "tile1Chip").label), text(body(ns, "up1St").label))
+    # Fallback to "On roster" when no character name is available for the placed character (all screens)
+    anon_guid = "Player-9999-00000099"
+    raids_anon = [dict(r, mode="static" if r["group"] in (1, 3) else "open") for r in F.RAIDS]
+    ros_anon = []
+    for r in F.rosters()["rosters"]:
+        g = r["group"]
+        ms = [m for m in r["members"] if not (m["name"] == "Testchar" and g in (1, 3))]
+        if g in (1, 3):
+            ms.append({"guid": anon_guid, "class": "WARRIOR", "party": 1, "slot": 5, "signed": False})
+        ros_anon.append({"group": g, "members": ms})
+    me_anon = F.me_section(signups=[s for s in F.me_section()["signups"] if s["group"] not in (1, 3)])
+    me_anon["chars"] = list(me_anon["chars"]) + [{"guid": anon_guid, "class": "WARRIOR", "level": 60}]
+    t = F.T0 - 540
+    secs_anon = []
+    for sec in F.feed(t, F.T0 - 600, me=me_anon):
+        if sec["name"] == "raids":
+            sec = F.section("raids", "guild", t, {"raids": raids_anon})
+        elif sec["name"] == "rosters":
+            sec = F.section("rosters", "guild", t, {"rosters": ros_anon})
+        secs_anon.append(sec)
+    lua, ns = F._runtime(label, feed_secs=secs_anon)
+    F._show(lua, ns, "raids", tab="raids")
+    check(text(body(ns, "card3St").label) == "On roster", label, "static card fallback: On roster", text(body(ns, "card3St").label))
+    check(text(body(ns, "t%dYou" % i).label) == "On roster", label, "static table fallback: On roster", text(body(ns, "t%dYou" % i).label))
+    ns.ui.openRoster(3)
+    check(text(head(ns, "rStatic").label) == "On roster", label, "static roster header fallback: On roster", text(head(ns, "rStatic").label))
+    F._show(lua, ns, "home")
+    check(text(body(ns, "tile1Chip").label) == "On roster" and text(body(ns, "up1St").label) == "On roster",
+          label, "home fallback: On roster", text(body(ns, "tile1Chip").label), text(body(ns, "up1St").label))
     # every raid static: no Sign up button on Home or Raids at all
     lua, ns = polish_rt(label, static=(1, 2, 3, 4, 5, 6), drop_me=(1, 2, 3, 4, 5, 6))
     for page in ("home", "raids"):
@@ -3100,6 +3135,25 @@ def t_roleless_flag(label):
           label, "role-less warrior is not guessed", cells(lua, ns, ev(lua, "function(ns) return ns.ui.K.upcoming(1)[1].raid end", ns)))
     check(text(body(ns, "card1None")) == "1 without a role", label, "card flags a seat with no role", text(body(ns, "card1None")))
     check(ev(lua, "function(ns) return ns.ui.K.rolelessCount(ns.ui.K.upcoming(1)[1].raid) end", ns) == 1, label, "rolelessCount is 1")
+    # Mixed-content row (card1 has the roleless line, card2/card3 do not): action buttons align at the same bottom y.
+    r1y, r2y, s2y, r3y = (rect(lua, body(ns, k))[1] for k in ("card1Roster", "card2Roster", "card2Sign", "card3Roster"))
+    check(abs(r1y - r2y) < EPS and abs(r1y - s2y) < EPS and abs(r1y - r3y) < EPS,
+          label, "mixed-height cards align action buttons at bottom", (r1y, r2y, s2y, r3y))
+    # Also verify status chip + Edit + Roster on a card without the roleless line align with a sibling that has it.
+    lua2, ns2 = F.build(label, "c1")
+    ev(lua2, """function(ns)
+      local r = ns.ui.K.upcoming(2)[2].raid
+      r.counts = { TANK = 0, HEALER = 0, DPS = 0, MELEE = 0, RANGED = 0, none = 1, total = 1 }
+    end""", ns2)
+    ns2.ui.redraw()
+    check(text(body(ns2, "card2None")) == "1 without a role", label, "card2 flags a seat with no role")
+    e1, r1, s2, r2, st1 = (rect(lua2, o) for o in (
+        body(ns2, "card1Edit"), body(ns2, "card1Roster"),
+        body(ns2, "card2Sign"), body(ns2, "card2Roster"), body(ns2, "card1St").bg))
+    check(abs(e1[1] - r2[1]) < EPS and abs(r1[1] - r2[1]) < EPS and abs(s2[1] - r2[1]) < EPS,
+          label, "Edit/Roster/Sign up align across mixed-height cards", (e1[1], r1[1], s2[1], r2[1]))
+    check(abs((st1[1] + st1[3] / 2) - (r2[1] + r2[3] / 2)) < EPS,
+          label, "status chip centered on aligned action row", (st1[1], st1[3], r2[1], r2[3]))
 
 
 def t_sync_fresh_chip_padding(label):
@@ -5667,11 +5721,75 @@ def t_ml_bag_timer_expiry(label):
     check(not errors(ns), label, "bag-timer-expiry zero errors", errors(ns))
 
 
+def t_ml_priest_warlock_popup_and_timer(label):
+    """UI regression: Priest (ML) + Warlock (non-ML) sharing a given name both get the RollPrompt UI frame when ML
+    clicks Start MS / OS roll, and the roll timer stops immediately once all eligible online raiders roll/pass
+    (including when the second raider's raid unit name is secret)."""
+    lua_ml, ns_ml = F.build(label, "ml-e")
+    ev(lua_ml, """function(ns)
+      E2E_NAME = "Testalpha"
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", E2E_GUID, 2, true },
+        { "Testalpha Warlock", "WARLOCK", "Player-4395-00000041", 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 }
+      C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+      GiveMasterLoot = function(slot, i) E2E_FIRE("LOOT_SLOT_CLEARED", slot) end
+      E2E_LOOT = { { item = 10839, name = "Chasm Walkers", quality = 4, icon = 132541 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""", ns_ml)
+    click(popw(ns_ml, "lootSelf"))
+    ev(lua_ml, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
+
+    lua_wl, ns_wl = F.build(label, "ml-e-raider")
+    ev(lua_wl, """function(ns)
+      ns.ml.reset()
+      ns.ui.drawPrompt()
+      E2E_NAME = "Testalpha"
+      E2E_GUID = "Player-4395-00000041"
+      E2E_RAID = {
+        { "Testalpha Priest", "PRIEST", "Player-4395-00000001", 2, true },
+        { "Testalpha Warlock", "WARLOCK", E2E_GUID, 0, false },
+      }
+      E2E_ITEMS = E2E_ITEMS or {}
+      E2E_ITEMS[10839] = { "Chasm Walkers", 4, 132541, 1 }
+      C_PartyInfo = { GetLootMethod = function() return 2, 0, 1 end, GetLootThreshold = function() return 3 end }
+    end""", ns_wl)
+
+    lua_ml.execute("E2E_SENT = {}")
+    click(bagw(ns_ml, "msos"))
+    sent_mlps = [m["msg"] for m in F._py(lua_ml.globals().E2E_SENT) if m["msg"].startswith("MLP:1:")]
+    check(len(sent_mlps) == 1, label, "pw-ui: Priest broadcasts MLP on Start MS / OS roll", sent_mlps)
+    check(ns_ml.ui.rollPrompt is not None and shown(ns_ml.ui.rollPrompt),
+          label, "pw-ui: Priest sees RollPrompt")
+
+    pre_wl = ev(lua_wl, "function(ns) return ns.prefix end", ns_wl)
+    lua_wl.globals().E2E_DELIVER(pre_wl, sent_mlps[0], "RAID", "Testalpha Priest-Testrealm")
+    check(ns_wl.ui.rollPrompt is not None and shown(ns_wl.ui.rollPrompt),
+          label, "pw-ui: Warlock sharing first word ALSO sees RollPrompt")
+
+    # Priest clicks Pass, Warlock rolls 74 -> timer stops immediately (0s advanced!) and Ready to trade · 1 appears
+    click(promptw(ns_ml, "pass"))
+    check(not shown(ns_ml.ui.rollPrompt), label, "pw-ui: Priest RollPrompt closes on Pass")
+    check(shown(ns_wl.ui.rollPrompt), label, "pw-ui: Warlock RollPrompt stays open after Priest passes")
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() ~= nil end", ns_ml) is True,
+          label, "pw-ui: timer still open while Warlock has not rolled")
+    lua_ml.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testalpha Warlock rolls 74 (1-100)")
+    check(ev(lua_ml, "function(ns) return ns.ml.openPrompt() end", ns_ml) is None,
+          label, "pw-ui: timer stops immediately once both eligible players answered")
+    check(shown(bagw(ns_ml, "tabTradeBar")) and text(bagw(ns_ml, "tabTrade")) == "Ready to trade · 1"
+          and text(bagw(ns_ml, "tr1Name")) == "Testalpha Warlock",
+          label, "pw-ui: bag dialog switches immediately to Ready to trade · 1 for Warlock",
+          text(bagw(ns_ml, "tabTrade")))
+    check(not errors(ns_ml) and not errors(ns_wl), label, "pw-ui: zero errors", errors(ns_ml), errors(ns_wl))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

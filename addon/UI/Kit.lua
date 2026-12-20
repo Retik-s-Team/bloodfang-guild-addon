@@ -1412,17 +1412,20 @@ function K.guildName()
   local ok, g = pcall(GetGuildInfo, "player")
   if ok and type(g) == "string" and g ~= "" then return g end
 end
--- A static raid (mode "static"): officers set the roster on the site, so there is no Sign up. The raid shows an "On roster"
--- chip when one of my characters is placed in a group, and nothing at all otherwise (the old muted "Roster set by
--- officers" line is gone, owner 2026-12-03). Bench and pending keep their own chips (K.raidStatusCell).
+-- A static raid (mode "static"): officers set the roster on the site, so there is no Sign up. The raid shows a chip
+-- with the placed character's name (falling back to "On roster" if no name is known) when one of my characters is
+-- placed in a group, and nothing at all otherwise (the old muted "Roster set by officers" line is gone, owner
+-- 2026-12-03). Bench and pending keep their own chips (K.raidStatusCell).
 K.STATIC_ON = "On roster"
 function K.isStatic(raid) return type(raid) == "table" and raid.mode == "static" end
--- Draws the static-raid chip at (x, y): o.right (x is the right edge), o.mid (row height). Returns the widget and its
--- width, or nil and 0 when there is nothing to show.
+-- Draws the static-raid chip at (x, y): o.right (x is the right edge), o.mid (row height), o.name (placed character's
+-- name, else K.STATIC_ON), o.maxW (optional maximum chip width). Returns the widget and its width, or nil and 0 when
+-- there is nothing to show.
 function K.staticLabel(c, key, x, y, status, o)
   o = o or {}
   if status == "signed" then
-    return c:chip(key, x, y, "ok", K.STATIC_ON, { check = true, right = o.right, mid = o.mid })
+    local label = (type(o.name) == "string" and o.name ~= "") and o.name or K.STATIC_ON
+    return c:chip(key, x, y, "ok", label, { check = true, right = o.right, mid = o.mid, maxW = o.maxW })
   end
   return nil, 0
 end
@@ -1436,7 +1439,7 @@ function K.raidStatusCell(c, key, x, y, raid, o)
   elseif status == "bench" then
     return c:chip(key, x, y, "mute", o.short and "Bench" or "Static roster · on Bench", { right = true, mid = o.mid })
   elseif K.isStatic(raid) then
-    return K.staticLabel(c, key, x, y, status, { right = true, mid = o.mid })
+    return K.staticLabel(c, key, x, y, status, { right = true, mid = o.mid, name = who, maxW = o.maxW })
   elseif status == "signed" then
     return c:chip(key, x, y, "ok", o.short and (who or "Signed up") or ("Signed up" .. (who and (" · " .. who) or "")), { check = true, right = true, mid = o.mid })
   end

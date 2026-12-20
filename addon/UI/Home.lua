@@ -98,7 +98,7 @@ local function drawTiles(c, bw)
   if up then
     local status, d = K.signupStatus(up.raid.group)
     if K.isStatic(up.raid) and (status == "signed" or status == "none") then
-      K.staticLabel(c, "tile1Chip", xs[1] + x, chipY, status, { mid = 19 })
+      K.staticLabel(c, "tile1Chip", xs[1] + x, chipY, status, { mid = 19, name = K.charName(d.guid), maxW = tw - x - 12 })
     elseif status == "signed" then c:chip("tile1Chip", xs[1] + x, chipY, "ok", "Signed up" .. (d.spec and (" · " .. d.spec) or ""), { check = true })
     elseif status == "pending" then c:chip("tile1Chip", xs[1] + x, chipY, "warn", "Pending" .. (d.spec and (" · " .. d.spec) or ""))
     elseif status == "bench" then c:chip("tile1Chip", xs[1] + x, chipY, "mute", "On Bench")
@@ -136,7 +136,7 @@ local function drawRaids(c, y, bw)
       { size = 12, color = "ink3", mid = 34 })
     c:text(key .. "Time", K.range(u.start, u["end"]), xs[3], ry, { size = 12, color = "ink3", mid = 34 })
     local status = K.signupStatus(r.group)
-    K.raidStatusCell(c, key .. "St", xs[4] + ws[4], ry, r, { mid = 34, primary = firstOpen and status == "none" and not K.isStatic(r) })
+    K.raidStatusCell(c, key .. "St", xs[4] + ws[4], ry, r, { mid = 34, maxW = ws[4], primary = firstOpen and status == "none" and not K.isStatic(r) })
     if status == "none" and not K.isStatic(r) then firstOpen = false end
     c:hline(key .. "Line", 0, ry + 34, bw)
   end

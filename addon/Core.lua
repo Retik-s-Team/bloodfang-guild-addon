@@ -412,6 +412,14 @@ function group.masterLooter()
   if method ~= "master" then return nil end
   local raidIdx = (type(raid) == "number" and not ns.unusable(raid) and raid > 0) and raid or nil
   local partyIdx = (type(party) == "number" and not ns.unusable(party)) and party or nil
+  if raidIdx == nil and group.isInRaid() and type(GetRaidRosterInfo) == "function" then
+    local n = group.size()
+    local limit = n > 0 and n or 40
+    for i = 1, limit do
+      local _, _, _, _, _, _, _, _, _, _, isML = gCall(GetRaidRosterInfo, i)
+      if not ns.unusable(isML) and isML == true then raidIdx = i break end
+    end
+  end
   if raidIdx ~= nil then
     local unit = "raid" .. raidIdx
     local isMeVal = gYes(UnitIsUnit, unit, "player")
@@ -528,6 +536,75 @@ function group.members()
     end
   end
   return out
+end
+-- Count of online (non-offline) members in the current raid or party, including slots whose unit name is secret/unreadable.
+function group.onlineCount()
+  if group.isInRaid() then
+    local n = group.size()
+    local limit = n > 0 and n or 40
+    local pg = gUnitGuid("player")
+    local pn = gShort(gUnitName("player"))
+    local pnKey = ns.fullNameKey(pn)
+    local pnFirst = ns.nameKey and ns.nameKey(pn)
+    local pnHasSpace = pnKey and pnKey:find("%s") ~= nil
+    local hasMe = false
+    local surnameMeIdx, surnameMeCount = nil, 0
+    local slotOnline = {}
+    local onlineCount = 0
+    for i = 1, limit do
+      local unit = "raid" .. i
+      local rname, _, _, _, _, _, rzone, ronline = gCall(GetRaidRosterInfo, i)
+      local hasSlot = (i <= n) or (rname ~= nil) or (gUnitName(unit) ~= nil)
+      if not hasSlot then break end
+      local isMeVal
+      if type(UnitIsUnit) == "function" then
+        local okMe, rawMe = pcall(UnitIsUnit, unit, "player")
+        if okMe and type(rawMe) == "boolean" and not ns.unusable(rawMe) then isMeVal = rawMe end
+      end
+      local isMeUnit = isMeVal == true
+      local name = (type(rname) == "string" and not ns.unusable(rname) and rname ~= "") and rname or gUnitName(unit)
+      local sn = gShort(name)
+      local ug = gUnitGuid(unit) or (isMeUnit and pg or nil)
+      local isMeEntry = isMeUnit or (ug and pg and ug == pg) or (sn and pnKey and ns.fullNameKey(sn) == pnKey)
+      if isMeEntry then hasMe = true end
+      local notMe = (isMeVal == false) or (ug ~= nil and pg ~= nil and ug ~= pg)
+      if not isMeEntry and not notMe and pnFirst and sn then
+        local snKey = ns.fullNameKey(sn)
+        local snHasSpace = snKey and snKey:find("%s") ~= nil
+        if ns.nameKey(sn) == pnFirst and not (pnHasSpace and snHasSpace) then
+          surnameMeIdx, surnameMeCount = i, surnameMeCount + 1
+        end
+      end
+      local online = true
+      if not isMeEntry then
+        if not ns.unusable(ronline) and ronline == false then online = false
+        elseif gYes(UnitIsConnected, unit) == false then online = false
+        elseif not ns.unusable(rzone) and type(rzone) == "string" and rzone:lower() == "offline" then online = false end
+      end
+      slotOnline[i] = online
+      if online then onlineCount = onlineCount + 1 end
+    end
+    if not hasMe and surnameMeCount == 1 and surnameMeIdx and slotOnline[surnameMeIdx] == false then
+      onlineCount = onlineCount + 1
+    end
+    if onlineCount == 0 and pn then onlineCount = 1 end
+    return onlineCount
+  end
+  if group.isInGroup() then
+    local n = group.size()
+    local onlineCount = 1
+    for i = 1, 4 do
+      local unit = "party" .. i
+      local exists = gYes(UnitExists, unit)
+      local name = gUnitName(unit)
+      local present = (exists == true) or (exists == nil and (name ~= nil or i <= math.max(0, n - 1)))
+      if present and gYes(UnitIsConnected, unit) ~= false then
+        onlineCount = onlineCount + 1
+      end
+    end
+    return onlineCount
+  end
+  return gUnitName("player") and 1 or 0
 end
 ev:SetScript("OnEvent", function(_, event, ...) for _, fn in ipairs(ns.events[event]) do fn(...) end end)
 -- This WoW account's id: random, made once, kept in the account-wide SavedVariables. It doesn't use math.random, so the
