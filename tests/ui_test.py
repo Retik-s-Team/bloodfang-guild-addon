@@ -4739,19 +4739,27 @@ def t_ml_popup_decided_layout(label):
 
 
 def t_ml_frame_backdrop(label):
-    """MasterLooterFrame polish adds an opaque dark backdrop and DIALOG strata when present, and is a no-op when absent."""
+    """MasterLooterFrame polish adds an opaque dark child-frame backdrop above Blizzard's Bg and DIALOG strata when present, and is a no-op when absent."""
     # 1. Absent MasterLooterFrame: login and ADDON_LOADED succeed with no errors.
     lua0, ns0 = harness.new(label, strict=True)
     harness.login(lua0)
     lua0.globals().E2E_FIRE("ADDON_LOADED", "Blizzard_LootFrame")
     check(not errors(ns0), label, "ml frame absent: no errors", errors(ns0))
 
-    # 2. Present MasterLooterFrame (initially hidden, MEDIUM strata): HookScript("OnShow") applies backdrop + DIALOG.
+    # 2. Present MasterLooterFrame (initially hidden, MEDIUM strata, with Blizzard Bg on BACKGROUND -6 and a child button):
+    #    HookScript("OnShow") + MasterLooterFrame_Show apply an unnamed mouse-transparent child backdrop at f's level
+    #    (above f's own Bg regions, below child buttons at level + 1) and re-apply it on every show.
     lua, ns = harness.new(label, strict=True)
     lua.execute("""
       local f = CreateFrame("Frame", "MasterLooterFrame", UIParent)
       f:SetSize(180, 220)
       f:SetFrameStrata("MEDIUM")
+      local blizzBg = f:CreateTexture(nil, "BACKGROUND", nil, -6)
+      blizzBg:SetAllPoints(f)
+      E2E_ML_BLIZZ_BG = blizzBg
+      local btn = CreateFrame("Button", nil, f)
+      btn:SetSize(120, 20)
+      E2E_ML_BTN = btn
       f:Hide()
       E2E_ORIG_ONSHOW = 0
       f:SetScript("OnShow", function() E2E_ORIG_ONSHOW = E2E_ORIG_ONSHOW + 1 end)
@@ -4760,30 +4768,68 @@ def t_ml_frame_backdrop(label):
     harness.login(lua)
     res = list(ev(lua, """function()
       local f = MasterLooterFrame
-      local before = f:GetNumRegions()
+      local btn = E2E_ML_BTN
+      local beforeChildren, beforeRegions = f:GetNumChildren(), f:GetNumRegions()
       MasterLooterFrame_Show()
-      local after1 = f:GetNumRegions()
+      local after1Children, after1Regions = f:GetNumChildren(), f:GetNumRegions()
+      local bg
+      for i = 1, f:GetNumChildren() do
+        local c = select(i, f:GetChildren())
+        if c ~= btn then bg = c end
+      end
+      local tex = bg and select(1, bg:GetRegions()) or nil
+      local p1, rp1, x1, y1, p2, rp2, x2, y2
+      if bg then
+        p1, _, rp1, x1, y1 = bg:GetPoint(1)
+        p2, _, rp2, x2, y2 = bg:GetPoint(2)
+      end
+      local colA = tex and tex._color and tex._color[4] or 0
+      local bgName = bg and bg:GetName() or nil
+      local bgMouse = bg and bg:IsMouseEnabled() or false
+      local bgWheel = bg and bg:IsMouseWheelEnabled() or false
+      local fLvl = f:GetFrameLevel()
+      local bgLvl = bg and bg:GetFrameLevel() or -1
+      local btnLvl = btn:GetFrameLevel()
+      local bgStrata = bg and bg:GetFrameStrata() or ""
+
+      -- Simulate a UI skin hiding/fading the backdrop, enabling mouse, changing level, and lowering strata.
+      if bg then
+        bg:Hide()
+        bg:SetAlpha(0)
+        bg:EnableMouse(true)
+        bg:SetFrameLevel(btnLvl + 5)
+      end
+      if tex then
+        tex:Hide()
+        tex:SetAlpha(0)
+      end
+      f:SetFrameStrata("LOW")
       f:Hide()
       MasterLooterFrame_Show()
-      local after2 = f:GetNumRegions()
-      local tex = select(1, f:GetRegions())
-      local layer, sub
-      local p1, rp1, x1, y1, p2, rp2, x2, y2
-      if tex then
-        layer, sub = tex:GetDrawLayer()
-        p1, _, rp1, x1, y1 = tex:GetPoint(1)
-        p2, _, rp2, x2, y2 = tex:GetPoint(2)
-      end
-      local a = tex and tex._color and tex._color[4] or 0
-      return before, after1, after2, f:GetFrameStrata(), layer, sub, a, E2E_ORIG_ONSHOW, p1, x1, y1, p2, x2, y2
+      local after2Children = f:GetNumChildren()
+      local restoredShown = (bg and bg:IsShown() and tex and tex:IsShown()) and true or false
+      local restoredAlpha = (bg and bg:GetAlpha() == 1 and tex and tex:GetAlpha() == 1) and true or false
+      local restoredColA = tex and tex._color and tex._color[4] or 0
+      local restoredMouse = bg and bg:IsMouseEnabled() or false
+      local restoredBgLvl = bg and bg:GetFrameLevel() or -1
+      return beforeChildren, after1Children, after2Children, beforeRegions, after1Regions,
+             f:GetFrameStrata(), bgStrata, bgName == nil, bgMouse, bgWheel,
+             fLvl, bgLvl, btnLvl, colA, E2E_ORIG_ONSHOW,
+             p1, x1, y1, p2, x2, y2,
+             restoredShown, restoredAlpha, restoredColA, restoredMouse, restoredBgLvl
     end"""))
-    check(res[0] == 0 and res[1] == 1 and res[2] == 1, label, "ml frame creates exactly one backdrop texture", res[:3])
-    check(res[3] == "DIALOG", label, "ml frame strata raised to DIALOG", res[3])
-    check(res[4] == "BACKGROUND" and res[5] == -8, label, "ml frame backdrop on BACKGROUND -8", res[4], res[5])
-    check(res[6] >= 0.95, label, "ml frame backdrop alpha high", res[6])
-    check(res[7] == 2, label, "ml frame original OnShow preserved", res[7])
-    check((res[8], res[9], res[10]) == ("TOPLEFT", 4, -4) and (res[11], res[12], res[13]) == ("BOTTOMRIGHT", -4, 4),
-          label, "ml frame backdrop inset 4 px inside border", res[8:])
+    check(res[0] == 1 and res[1] == 2 and res[2] == 2, label, "ml frame creates exactly one child backdrop frame", res[:3])
+    check(res[3] == 1 and res[4] == 1, label, "ml frame does not add texture regions directly onto MasterLooterFrame", res[3:5])
+    check(res[5] == "DIALOG" and res[6] == "DIALOG", label, "ml frame and backdrop strata raised to DIALOG", res[5:7])
+    check(res[7] is True, label, "ml frame backdrop child is unnamed", res[7])
+    check(res[8] is False and res[9] is False, label, "ml frame backdrop is not mouse or wheel enabled", res[8:10])
+    check(res[11] == res[10] and res[11] < res[12], label, "ml frame backdrop sits at parent level (above Blizzard Bg) and below child buttons", res[10:13])
+    check(res[13] >= 0.95, label, "ml frame backdrop alpha high", res[13])
+    check(res[14] == 2, label, "ml frame original OnShow preserved", res[14])
+    check((res[15], res[16], res[17]) == ("TOPLEFT", 4, -4) and (res[18], res[19], res[20]) == ("BOTTOMRIGHT", -4, 4),
+          label, "ml frame backdrop inset 4 px inside border", res[15:21])
+    check(res[21] is True and res[22] is True and res[23] >= 0.95 and res[24] is False and res[25] == res[10],
+          label, "ml frame backdrop restored on re-show after hide/fade/strata/level changes", res[21:26])
     check(not errors(ns), label, "ml frame present: no errors", errors(ns))
 
     # 3. Already-shown MasterLooterFrame loaded via ADDON_LOADED + SetTexture fallback when SetColorTexture is absent.
@@ -4793,18 +4839,25 @@ def t_ml_frame_backdrop(label):
       local f = CreateFrame("Frame", "MasterLooterFrame", UIParent)
       f:SetSize(180, 220)
       f:SetFrameStrata("LOW")
-      local origCreate = f.CreateTexture
-      f.CreateTexture = function(self, ...)
-        local t = origCreate(self, ...)
-        t.SetColorTexture = false
-        return t
+      local origCreateFrame = CreateFrame
+      CreateFrame = function(...)
+        local fr = origCreateFrame(...)
+        local origCreateTex = fr.CreateTexture
+        fr.CreateTexture = function(self, ...)
+          local t = origCreateTex(self, ...)
+          t.SetColorTexture = false
+          return t
+        end
+        return fr
       end
       f:Show()
       E2E_FIRE("ADDON_LOADED", "Blizzard_LootFrame")
-      local tex = select(1, f:GetRegions())
+      CreateFrame = origCreateFrame
+      local bg = select(1, f:GetChildren())
+      local tex = bg and select(1, bg:GetRegions()) or nil
       local va = 0
       if tex then _, _, _, va = tex:GetVertexColor() end
-      return f:GetNumRegions(), f:GetFrameStrata(), tex and tex:GetTexture(), va or 0
+      return f:GetNumChildren(), f:GetFrameStrata(), tex and tex:GetTexture(), va or 0
     end"""))
     check(res2[0] == 1 and res2[1] == "DIALOG", label, "ml frame already-shown via ADDON_LOADED", res2[:2])
     check(res2[2] == "Interface\\Buttons\\WHITE8X8" and res2[3] >= 0.95, label, "ml frame SetTexture fallback", res2[2:])
