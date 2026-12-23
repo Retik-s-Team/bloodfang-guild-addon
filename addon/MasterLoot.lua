@@ -96,12 +96,13 @@ function ml.reason(s)
   return t
 end
 
--- Seconds raiders have to answer: the client's own group-loot roll time when the addon has seen a START_LOOT_ROLL (kept
--- in the account's saved variables), else 60 s.
+-- Seconds raiders have to answer: half of the client's own group-loot roll time when the addon has seen a
+-- START_LOOT_ROLL (kept in the account's saved variables), else half of DEFAULT_ROLL_TIME (30 s), rounded half up and
+-- never below 5 s.
 function ml.rollTime()
   local t = tonumber(store().rollTime)
-  if t and t >= 5 and t <= 600 then return t end
-  return ml.DEFAULT_ROLL_TIME
+  local base = (t and t >= 5 and t <= 600) and t or ml.DEFAULT_ROLL_TIME
+  return math.max(5, math.floor(base / 2 + 0.5))
 end
 ns.on("START_LOOT_ROLL", function(_, rollTime)
   local t = tonumber(rollTime)
