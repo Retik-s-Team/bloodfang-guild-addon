@@ -4888,26 +4888,60 @@ def t_ml_popup_change_decided(label):
     click(popw(ns, "chSave"))
     check(len(F._py(lua.globals().E2E_GIVEN)) == 0, label, "chg: mockup 6 Save did not give item")
     tag1 = text(popw(ns, "d1Tag"))
-    check("Testfrost" in tag1 and tag1.endswith(" · Disenchant"), label, "chg: mockup 6 row shows enchanter · Disenchant", tag1)
+    check("Testfrost" in tag1 and tag1.endswith(" · Disenchant") and "Override" not in tag1,
+          label, "chg: mockup 6 row shows enchanter · Disenchant", tag1)
     check(text(popw(ns, "d1Give").label) == "Give to Testfrost", label, "chg: mockup 6 Give to enchanter")
     check(shown(popw(ns, "d1Change")), label, "chg: mockup 6 Change still present after Save")
-    r_saved = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) return { d = r.decision, m = r.method, w = r.wname, f = r.overFrom, rs = r.reason, n = r.note } end", ns, k_boe))
-    check(r_saved == {"d": "disenchant", "m": "DE", "w": "Testfrost", "f": "Testaxe", "rs": note_text, "n": note_text},
-          label, "chg: loot tracker row updated", r_saved)
+    r_saved = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { d = r.decision, m = r.method, w = r.wname, f = r.overFrom, rs = r.reason, n = r.note, dt = dt, g = g } end", ns, k_boe))
+    check(r_saved == {"d": "disenchant", "m": "DE", "w": "Testfrost", "n": note_text, "dt": "Disenchant"},
+          label, "chg: loot tracker row updated cleanly as Disenchant (no override)", r_saved)
     check(not text_problems(lua, ns), label, "chg: mockup 6 text_problems", text_problems(lua, ns))
 
-    # Existing note is prefilled on reopen and counts as filled once destination changes (Pick another roller)
+    # Existing note is prefilled on reopen and counts as filled once destination changes (Pick MS roller Testblade)
     click(popw(ns, "d1Change"))
     check(popw(ns, "chNote").GetText(popw(ns, "chNote")) == note_text, label, "chg: existing note prefilled")
     check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save disabled before changing destination")
     click(popw(ns, "chR2Pick"))
     check(popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: prefilled note enables Save on Pick")
     click(popw(ns, "chSave"))
+    tag_ms = text(popw(ns, "d1Tag"))
+    check("Testblade" in tag_ms and tag_ms.endswith(" · MS 61") and "Override" not in tag_ms,
+          label, "chg: decided row after Pick MS roller reads Testblade · MS 61 (not Override)", tag_ms)
+    trk_ms = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g, d = r.decision, roll = r.roll, f = r.overFrom, rs = r.reason, n = r.note } end", ns, k_boe))
+    check(trk_ms == {"dt": "MS roll · 61", "d": "ms-roll", "roll": 61, "n": note_text},
+          label, "chg: loot tracker shows MS roll · 61 (not Override / early)", trk_ms)
     check(text(popw(ns, "d1Give").label) == "Give to Testblade", label, "chg: Give updated to picked roller")
     check(len(F._py(lua.globals().E2E_GIVEN)) == 0, label, "chg: Save after Pick still did not give")
     check(shown(popw(ns, "d1Change")), label, "chg: Change still present after second Save")
 
-    # Give item -> GiveMasterLoot targets Testblade -> after CHAT_MSG_LOOT, Change is hidden -> after LOOT_SLOT_CLEARED, item leaves popup
+    # Change to OS roller (Testtotem OS 77) -> decided row & tracker read OS 77, not Override
+    click(popw(ns, "d1Change"))
+    check("Testblade" in text(popw(ns, "chDecided")) and "MS 61" in text(popw(ns, "chDecided")) and "Override" not in text(popw(ns, "chDecided")),
+          label, "chg: reopened status line reads Testblade · MS 61", text(popw(ns, "chDecided")))
+    click(popw(ns, "chR3Pick"))
+    click(popw(ns, "chSave"))
+    tag_os = text(popw(ns, "d1Tag"))
+    check("Testtotem" in tag_os and tag_os.endswith(" · OS 77") and "Override" not in tag_os,
+          label, "chg: decided row after Pick OS roller reads Testtotem · OS 77 (not Override)", tag_os)
+    trk_os = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g } end", ns, k_boe))
+    check(trk_os == {"dt": "OS roll · 77"}, label, "chg: loot tracker shows OS roll · 77", trk_os)
+
+    # Change via Destination dropdown to a raid member who did not roll (Testfrost) -> reads Testfrost · MS, not Override
+    click(popw(ns, "d1Change"))
+    click(popw(ns, "chDestDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testfrost') end", ns))
+    click(popw(ns, "chSave"))
+    tag_dd = text(popw(ns, "d1Tag"))
+    check("Testfrost" in tag_dd and tag_dd.endswith(" · MS") and "Override" not in tag_dd,
+          label, "chg: decided row after dropdown player reads Testfrost · MS (not Override)", tag_dd)
+    trk_dd = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g } end", ns, k_boe))
+    check(trk_dd == {"dt": "MS roll"}, label, "chg: loot tracker shows MS roll (not Override)", trk_dd)
+
+    # Switch back to Testblade and Give item -> GiveMasterLoot targets Testblade -> after CHAT_MSG_LOOT, Change is hidden -> after LOOT_SLOT_CLEARED, item leaves popup
+    click(popw(ns, "d1Change"))
+    click(popw(ns, "chR2Pick"))
+    click(popw(ns, "chSave"))
+    check(text(popw(ns, "d1Give").label) == "Give to Testblade", label, "chg: Give back to Testblade")
     click(popw(ns, "d1Give"))
     given = F._py(lua.globals().E2E_GIVEN)
     check(len(given) == 1 and given[0]["slot"] == 1, label, "chg: Give calls GiveMasterLoot", given)

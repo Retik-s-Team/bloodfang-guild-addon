@@ -615,7 +615,7 @@ local function drawChange(c, st, it, y, iw)
         c:text("chR" .. i .. "Win", "Recorded winner", W - 12, ry, { size = 12, color = "ink3", right = true, mid = 31 })
       elseif kind ~= "Pass" then
         local picked = chg.destKind == "player" and chg.destName and sameName(chg.destName, rl.name)
-        local who, wcl, rkind = rl.name, cl, (kind == "OS") and "os" or "ms"
+        local who, wcl, rkind = rl.name, cl, (kind == "OS") and "os" or ((kind == "Roll") and "rank" or "ms")
         c:button("chR" .. i .. "Pick", W - 12, ry, "Pick", {
           variant = picked and "on" or "gold",
           sm = true,
@@ -698,7 +698,7 @@ local function drawChange(c, st, it, y, iw)
         local rkind = nil
         for _, rl in ipairs(rolls) do
           if rl.kind ~= "Pass" and rl.name and sameName(rl.name, v) then
-            rkind = (rl.kind == "OS") and "os" or "ms"
+            rkind = (rl.kind == "OS") and "os" or ((rl.kind == "Roll") and "rank" or "ms")
             break
           end
         end
@@ -776,7 +776,7 @@ local function drawChange(c, st, it, y, iw)
 
   -- Note (optional unless destination changes; required when destination changes)
   local destChanged = isDestChanged(r, chg)
-  local noteValid = api("ml", "reason", chg.note or "") ~= nil
+  local noteValid = api("ml", "changeNote", chg.note or "") ~= nil
   local canSave = destChanged and noteValid
   local noteLText = destChanged
     and (K.paint("ink", "Note") .. " · " .. K.paint("gold", "required: why it changes"))
@@ -798,21 +798,21 @@ local function drawChange(c, st, it, y, iw)
     ph = oldDest and ("Why it goes to " .. newDest .. " instead of " .. oldDest) or ("Why it goes to " .. newDest)
   end
   local eb = c:edit("chNote", x, y, iw, 30, {
-    maxLetters = 200,
+    maxLetters = 140,
     placeholder = ph,
     focusLook = destChanged and not noteValid,
     onChange = function(t, user)
       if not user then return end
       chg.note = t
       chg.err = nil
-      local nowCan = destChanged and (api("ml", "reason", t) ~= nil)
+      local nowCan = destChanged and (api("ml", "changeNote", t) ~= nil)
       if nowCan ~= canSave then
         UI.drawPopup()
       else
         K.setButtonEnabled(c.w.chSave, nowCan)
         if destChanged and not nowCan and c.w.chNoteWarn then
           local trimmed = (t or ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
-          c.w.chNoteWarn:SetText(trimmed == "" and "Save stays off until the note says why." or "Save stays off until the note says why (3 to 200 characters).")
+          c.w.chNoteWarn:SetText(trimmed == "" and "Save stays off until the note says why." or "Save stays off until the note says why (3 to 140 characters).")
         end
       end
     end,
@@ -823,7 +823,7 @@ local function drawChange(c, st, it, y, iw)
   if destChanged and not noteValid then
     local trimmed = (chg.note or ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
     local warnText = trimmed == "" and "Save stays off until the note says why."
-      or "Save stays off until the note says why (3 to 200 characters)."
+      or "Save stays off until the note says why (3 to 140 characters)."
     c:text("chNoteWarn", warnText, x, y, { size = 12, color = "ink3", w = iw })
     y = y + 22
   end
@@ -842,7 +842,7 @@ local function drawChange(c, st, it, y, iw)
         K.closeMenu()
       else
         chg.err = (err == "boe" and "Bank takes only bind-on-equip items.")
-          or (err == "reason" and "Type a note of 3 to 200 characters saying why it changes.")
+          or (err == "reason" and "Type a note of 3 to 140 characters saying why it changes.")
           or (err == "absent" and "That player must be in the raid.")
           or (err == "given" and "This item was already given out.")
           or ("Could not save (" .. tostring(err) .. ").")
@@ -990,7 +990,7 @@ function UI.drawPopup()
         local _, cw = c:button(key .. "Change", rightEdge - 8, row2Y, "Change", { sm = true, right = true, variant = "gold",
           onClick = function()
             local row = api("loot", "row", k)
-            local initNote = (row and row.note and row.note ~= "" and row.note) or (row and row.reason and row.reason ~= "" and row.reason) or ""
+            local initNote = (row and row.note and row.note ~= "" and row.note) or ""
             chg = { k = k, note = initNote }
             ovr = nil
             K.closeMenu()
