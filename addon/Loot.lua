@@ -151,11 +151,11 @@ function loot.canSend(s)
   end
   return false
 end
--- Q9: the loot toast is on for senders and off for everyone else unless Settings says otherwise.
+-- Q9: the loot toast is on by default for everyone unless Settings turns it off.
 function loot.toastEnabled()
   local t = db().settings.toast
   if t ~= nil then return t end
-  return (loot.canSend())
+  return true
 end
 
 -- Strip "-Realm" and NFC-normalize common Latin combining accents in winner names (contract/SPEC.md C4 / X4).
