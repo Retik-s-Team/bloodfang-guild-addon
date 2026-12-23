@@ -2618,6 +2618,88 @@ def r32_msos_popup_delivery_and_timer_stop(label):
           label, "R32 4 Warlock gets popup when GetLootMethod omits raidIdx")
 
 
+def r33_announce_single_and_early_close(label):
+    # 1. Initial single-player wishlist award posts exactly one raid-chat line (rank 1, only one listed, no roll).
+    lua, ns, ks = rt(label)
+    chat(lua)
+    ok = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, ks[F.STAFF]))
+    check(ok == [True, "single"], label, "R33 initial single award ok", ok)
+    lines = chat(lua)
+    check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Staff of Dominance]" in lines[0]
+          and lines[0].endswith(" goes to Testspark (rank 1, only one listed, no roll)."),
+          label, "R33 initial single award announces once", lines)
+
+    # 2. Later-rank single award after earlier ranks all passed posts "everyone passed" then the single-award line once.
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    # Remove Testfrost from the raid so rank 2 on CAPE has only Testcurse.
+    ev(lua, """function()
+      local kept = {}
+      for _, u in ipairs(E2E_RAID or {}) do
+        if u[1] ~= 'Testfrost' then kept[#kept + 1] = u end
+      end
+      E2E_RAID = kept
+    end""")
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    lua.globals().E2E_ADVANCE(31)
+    lines = chat(lua)
+    check(len(lines) == 2
+          and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
+          and lines[0].endswith(" rank 1: everyone passed. Rank 2 is next.")
+          and lines[1].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[1]
+          and lines[1].endswith(" goes to Testcurse (rank 2, only one listed, no roll)."),
+          label, "R33 later-rank single award after earlier rank passed", lines)
+    r = row(lua, ns, k)
+    check((r["decision"], r["wname"], r["rank"], r["tied"], r.get("roll")) == ("rank-roll", "Testcurse", 2, 1, None),
+          label, "R33 later-rank single award row", r)
+    check(prompt(lua, ns) is None, label, "R33 no open prompt after later-rank single award")
+
+    # 3a. Prompt closed early by deciding the item with a winner and reason announces once (and timer expiry does not double-announce).
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    ok = ev(lua, "function(ns, k) return ns.ml.record(k, { decision = 'ms-roll', name = 'Teststorm', reason = 'Rank 1 passed offline' }) end", ns, k)
+    check(ok is True, label, "R33 early decide ok", ok)
+    check(prompt(lua, ns) is None, label, "R33 prompt closed early")
+    lines = chat(lua)
+    check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
+          and lines[0].endswith(" goes to Teststorm (Rank 1 passed offline)."),
+          label, "R33 early decide announces once", lines)
+    lua.globals().E2E_ADVANCE(31)
+    check(chat(lua) == [], label, "R33 no duplicate line after early-closed prompt timer fires")
+
+    # 3b. Prompt closed early by Disenchant with a reason does not post a "goes to" line.
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    ev(lua, "function(ns, k) ns.ml.disenchant(k, 'Nobody listed needs it') end", ns, k)
+    check(chat(lua) == [], label, "R33 early disenchant does not post a goes-to line")
+
+    # 3c. Prompt closed early by a decision without a reason does not announce.
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    ev(lua, "function(ns, k) ns.ml.record(k, { decision = 'rank-roll', name = 'Testaxe' }) end", ns, k)
+    check(chat(lua) == [], label, "R33 early decide without reason does not announce")
+
+    # 3d. Normal roll finishing with a winner posts the existing result line once (no duplicate).
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    sys_roll(lua, "Testaxe", 84)
+    sys_roll(lua, "Testblade", 22)
+    sys_roll(lua, "Testwin", 51)
+    lines = chat(lua)
+    check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
+          and lines[0].endswith(" goes to Testaxe (rank 1 roll 84)."),
+          label, "R33 normal roll finish announces once with existing format", lines)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
@@ -2625,7 +2707,8 @@ TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, 
          r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
          r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
          r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
-         r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop]
+         r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop,
+         r33_announce_single_and_early_close]
 
 
 def main():

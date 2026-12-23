@@ -459,7 +459,7 @@ local function itemOf(k) items[k] = items[k] or { passed = {} } return items[k] 
 local function settings() return db().settings or {} end
 function ml.banker() local n = settings().banker return (type(n) == "string" and n ~= "") and n or nil end
 function ml.enchanter() local n = settings().enchanter return (type(n) == "string" and n ~= "") and n or nil end
-local send, finish
+local send, finish, result
 function ml.prompt(pid) return prompts[pid] end
 function ml.closePrompt(k)
   if not k then return end
@@ -472,6 +472,12 @@ function ml.closePrompt(k)
     it.last = p.id
     if send then send(table.concat({ ml.MSG.ended, V, p.id }, ":")) end
     if ml.endPrompt then ml.endPrompt(p.id, true) end
+    local r = loot.row(k)
+    if result and not p.resulted and r and not r.gone and r.decision and r.decision ~= "bank" and r.decision ~= "disenchant"
+        and r.wname and r.wname ~= "" and r.reason and r.reason ~= "" then
+      p.closedEarly = true
+      result(p, ("goes to %s (%s)."):format(r.wname, r.reason))
+    end
   end
 end
 function ml.expirePrompts()
@@ -756,6 +762,12 @@ local function slotLink(k)
   local r = loot.row and loot.row(k)
   if r and r.link then return r.link end
 end
+local function rowItemText(k)
+  local link = slotLink(k)
+  if link then return link end
+  local r = loot.row(k)
+  return "[" .. ((r and r.name) or ("Item " .. tostring(r and r.item or ""))) .. "]"
+end
 local function receive(p) -- the master looter's own copy of a prompt (rules 8: the same prompt as everyone else)
   ml.receivePrompt(p.id, p.kind, p.item, p.secs, p.rank, p.tied, p.all and "*" or table.concat(p.names, ","), p.iname)
 end
@@ -875,7 +887,9 @@ local function nextRank(k)
   if not top then it.allPassed = true changed() return nil, "none" end
   if #top.raiders == 1 then
     local x = top.raiders[1]
+    local itemStr = rowItemText(k)
     apply(k, { decision = "rank-roll", name = x.name, rank = top.rank, copy = x.copy, tied = 1 })
+    chat(("%s goes to %s (rank %d, only one listed, no roll)."):format(itemStr, x.name, top.rank))
     return true, "single"
   end
   open(k, "R", namesOf(top.raiders), { rank = top.rank, tied = #top.raiders })
@@ -932,7 +946,7 @@ function ml.msosStart(k, reason)
   return true
 end
 
-local function result(p, text) if not p.resulted then p.resulted = true chat(itemText(p) .. " " .. text) end end
+result = function(p, text) if not p.resulted then p.resulted = true chat(itemText(p) .. " " .. text) end end
 
 -- Highest roll among rolls of the wanted kind (nil = any): best value and every name that rolled it.
 local function top(p, kind)
