@@ -4,6 +4,10 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
+## 0.3.8 (Dec 22, 2026)
+
+- Fix: Master Looter now announces single-player wishlist awards with no roll in raid/party chat (`<item> goes to <winner> (rank <N>, only one listed, no roll).`) for both initial rank awards and later ranks after earlier ranks pass, and announces once when an open roll prompt is closed early by a decision with a winner and recorded reason without double-announcing normal roll finishes (not verified in game).
+
 ## 0.3.7 (Dec 15, 2026)
 
 - Change: Loot > Review & send now removes the redundant Back button, persists the "Ready to send." / "Uploaded." banner across tab switches based on actual unsent changes (`loot.readyState`), switches the primary footer action from "Mark ready to send" to "Sync now (reloads UI)" once the list is ready, and shows "Mark ready to send" only when items or edits still need to be marked ready (not verified in game).
