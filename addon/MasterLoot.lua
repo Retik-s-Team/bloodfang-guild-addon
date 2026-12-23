@@ -1288,32 +1288,66 @@ ns.on("LOOT_OPENED", function()
   hello()
 end)
 
--- Blizzard's MasterLooterFrame ("Assign Loot" menu) can appear semi-transparent over other windows.
--- Attach a solid dark background texture inset inside its border and raise its strata to DIALOG, without
--- touching protected buttons, replacing handlers, or writing fields onto the Blizzard frame.
-local mlBg, mlBgFrame, mlHookedFrame, mlShowHooked
+-- Blizzard's MasterLooterFrame ("Assign Loot" menu) can appear semi-transparent over other windows,
+-- and UI skins can fade or hide textures directly on the frame. Attach an unnamed, mouse-transparent
+-- child frame at MasterLooterFrame's own frame level (above Blizzard's panel Bg regions, below child
+-- buttons at level + 1) with an opaque dark texture inset 4 px inside the border, and re-apply it
+-- and DIALOG strata every time the dialog opens without touching protected buttons, replacing
+-- handlers, or writing fields onto the Blizzard frame.
+local mlBg, mlBgTex, mlBgParent, mlHookedFrame, mlShowHooked
+local function applyMlBgColor(tex)
+  if type(tex.SetColorTexture) == "function" then
+    pcall(tex.SetColorTexture, tex, 0.05, 0.04, 0.035, 0.97)
+  elseif type(tex.SetTexture) == "function" then
+    pcall(tex.SetTexture, tex, "Interface\\Buttons\\WHITE8X8")
+    if type(tex.SetVertexColor) == "function" then
+      pcall(tex.SetVertexColor, tex, 0.05, 0.04, 0.035, 0.97)
+    end
+  end
+end
+
 local function polishMasterLooterFrame(f)
   f = f or _G.MasterLooterFrame
   if not f then return end
-  if (not mlBg or mlBgFrame ~= f) and f.CreateTexture then
-    local ok, tex = pcall(f.CreateTexture, f, nil, "BACKGROUND", nil, -8)
-    if ok and tex then
-      if type(tex.SetColorTexture) == "function" then
-        pcall(tex.SetColorTexture, tex, 0.05, 0.04, 0.035, 0.97)
-      elseif type(tex.SetTexture) == "function" then
-        pcall(tex.SetTexture, tex, "Interface\\Buttons\\WHITE8X8")
-        if type(tex.SetVertexColor) == "function" then pcall(tex.SetVertexColor, tex, 0.05, 0.04, 0.035, 0.97) end
-      end
-      if tex.ClearAllPoints then pcall(tex.ClearAllPoints, tex) end
-      if tex.SetPoint then
-        pcall(tex.SetPoint, tex, "TOPLEFT", f, "TOPLEFT", 4, -4)
-        pcall(tex.SetPoint, tex, "BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 4)
-      end
-      mlBg, mlBgFrame = tex, f
-    end
-  end
   if f.SetFrameStrata then
     pcall(f.SetFrameStrata, f, "DIALOG")
+  end
+  if (not mlBg or mlBgParent ~= f) and type(_G.CreateFrame) == "function" then
+    local ok, bg = pcall(_G.CreateFrame, "Frame", nil, f)
+    if ok and bg then
+      local tex
+      if bg.CreateTexture then
+        local tok, t = pcall(bg.CreateTexture, bg, nil, "BACKGROUND")
+        if tok and t then tex = t end
+      end
+      if tex then
+        mlBg, mlBgTex, mlBgParent = bg, tex, f
+      end
+    end
+  end
+  if mlBg and mlBgParent == f then
+    if mlBg.EnableMouse then pcall(mlBg.EnableMouse, mlBg, false) end
+    if mlBg.EnableMouseWheel then pcall(mlBg.EnableMouseWheel, mlBg, false) end
+    if mlBg.SetFrameStrata then pcall(mlBg.SetFrameStrata, mlBg, "DIALOG") end
+    if f.GetFrameLevel and mlBg.SetFrameLevel then
+      local ok, lvl = pcall(f.GetFrameLevel, f)
+      if ok and type(lvl) == "number" then
+        pcall(mlBg.SetFrameLevel, mlBg, lvl)
+      end
+    end
+    if mlBg.ClearAllPoints then pcall(mlBg.ClearAllPoints, mlBg) end
+    if mlBg.SetPoint then
+      pcall(mlBg.SetPoint, mlBg, "TOPLEFT", f, "TOPLEFT", 4, -4)
+      pcall(mlBg.SetPoint, mlBg, "BOTTOMRIGHT", f, "BOTTOMRIGHT", -4, 4)
+    end
+    if mlBg.SetAlpha then pcall(mlBg.SetAlpha, mlBg, 1) end
+    if mlBg.Show then pcall(mlBg.Show, mlBg) end
+    if mlBgTex then
+      applyMlBgColor(mlBgTex)
+      if mlBgTex.SetAllPoints then pcall(mlBgTex.SetAllPoints, mlBgTex, mlBg) end
+      if mlBgTex.SetAlpha then pcall(mlBgTex.SetAlpha, mlBgTex, 1) end
+      if mlBgTex.Show then pcall(mlBgTex.Show, mlBgTex) end
+    end
   end
 end
 
