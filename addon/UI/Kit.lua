@@ -786,6 +786,37 @@ function K.tipLine(tt, text, color, wrap)
   local r, g, b = K.col(color or "ink2")
   tt:AddLine(text, r, g, b, wrap and true or false)
 end
+
+local function tipUnusable(v)
+  return ns.unusable and ns.unusable(v) or false
+end
+local function tipStr(v)
+  if v == nil or tipUnusable(v) or type(v) ~= "string" or v == "" then return nil end
+  return v
+end
+local function tipNum(v)
+  if v == nil or tipUnusable(v) then return nil end
+  local n = tonumber(v)
+  if n == nil or n ~= n then return nil end
+  return n
+end
+local function tipInt(v)
+  local n = tipNum(v)
+  if n and n > 0 and math.floor(n) == n then return n end
+end
+local function tipClear(tt)
+  if type(tt.ClearLines) == "function" then pcall(tt.ClearLines, tt) end
+end
+local function tipFilled(tt, ok)
+  if not ok then return false end
+  if type(tt.NumLines) == "function" then
+    local okN, n = pcall(tt.NumLines, tt)
+    if not okN then return false end
+    return (tipNum(n) or 0) > 0
+  end
+  return true
+end
+
 -- GameTooltip on hover. fn(tooltip) fills it. The tooltip takes the owner's scale (the window's), so its text matches the
 -- window at any window scale; its own scale comes back when it hides, for whoever uses it next.
 local tipScaled
@@ -797,24 +828,274 @@ local function tipRestore()
   end
 end
 K.tipRestore = tipRestore
-function K.tip(frame, fn)
-  if not fn then frame:SetScript("OnEnter", nil) frame:SetScript("OnLeave", nil) return end
+
+local function isDescendant(frame, ancestor)
+  local cur = frame
+  while cur do
+    if cur == ancestor then return true end
+    cur = cur.GetParent and cur:GetParent() or nil
+  end
+  return false
+end
+-- Hides GameTooltip only when it is owned by `container` or one of its descendants, restoring scale.
+function K.hideTipFor(container)
+  if not (GameTooltip and container) then return end
+  if GameTooltip.GetOwner then
+    local ok, owner = pcall(GameTooltip.GetOwner, GameTooltip)
+    if not ok or not owner or not isDescendant(owner, container) then return end
+  end
+  pcall(GameTooltip.Hide, GameTooltip)
+  tipRestore()
+end
+
+-- Picks ANCHOR_RIGHT by default, flipping to ANCHOR_LEFT when near the right edge of the screen so tooltips on
+-- side panels and popups docked beside LootFrame/TradeFrame stay on screen.
+local TIP_EST_W = 320
+function K.tipAnchor(frame)
+  if not (frame and UIParent) then return "ANCHOR_RIGHT" end
+  local okR, right = pcall(function() return frame.GetRight and frame:GetRight() end)
+  local okL, left = pcall(function() return frame.GetLeft and frame:GetLeft() end)
+  local okFS, fScale = pcall(function() return frame.GetEffectiveScale and frame:GetEffectiveScale() end)
+  local okUS, uiScale = pcall(function() return UIParent.GetEffectiveScale and UIParent:GetEffectiveScale() end)
+  local okUR, uiRight = pcall(function()
+    return (UIParent.GetRight and UIParent:GetRight()) or (GetScreenWidth and GetScreenWidth())
+  end)
+  right = okR and tipNum(right) or nil
+  left = okL and tipNum(left) or nil
+  fScale = okFS and tipNum(fScale) or nil
+  uiScale = okUS and tipNum(uiScale) or nil
+  uiRight = okUR and tipNum(uiRight) or nil
+  if not (right and left and fScale and fScale > 0 and uiScale and uiScale > 0 and uiRight and uiRight > 0) then
+    return "ANCHOR_RIGHT"
+  end
+  local screenRight = uiRight * uiScale
+  local spaceRight = screenRight - (right * fScale)
+  local spaceLeft = left * fScale
+  if spaceRight < (TIP_EST_W * fScale) and spaceLeft > spaceRight then
+    return "ANCHOR_LEFT"
+  end
+  return "ANCHOR_RIGHT"
+end
+
+function K.tip(frame, fn, key)
+  local prevKey = frame._tipKey
+  frame._tipKey = fn and key or nil
+  if GameTooltip and GameTooltip.IsOwned then
+    local okOwn, owned = pcall(GameTooltip.IsOwned, GameTooltip, frame)
+    if okOwn and owned and (not fn or (prevKey ~= nil and key ~= prevKey)) then
+      pcall(GameTooltip.Hide, GameTooltip)
+      tipRestore()
+    end
+  end
+  if not fn then
+    frame:SetScript("OnEnter", nil)
+    frame:SetScript("OnLeave", nil)
+    return
+  end
+  if not frame._tipHideHooked then
+    frame._tipHideHooked = true
+    local onHide = function(self) K.hideTipFor(self) end
+    if frame.HookScript then frame:HookScript("OnHide", onHide) else frame:SetScript("OnHide", onHide) end
+  end
   frame:SetScript("OnEnter", function(self)
     if not GameTooltip then return end
     if not K.tipHooked and GameTooltip.HookScript then
       K.tipHooked = true
       GameTooltip:HookScript("OnHide", tipRestore)
     end
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT") -- may hide it (and restore an earlier scale) first
+    GameTooltip:SetOwner(self, K.tipAnchor(self)) -- may hide it (and restore an earlier scale) first
     tipRestore()
-    local ui = UIParent:GetEffectiveScale()
-    local s = (ui and ui > 0) and self:GetEffectiveScale() / ui or 1
+    local ui = UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()
+    local fs = self.GetEffectiveScale and self:GetEffectiveScale()
+    local s = (ui and ui > 0 and fs and fs > 0) and (fs / ui) or 1
     tipScaled = GameTooltip:GetScale()
     GameTooltip:SetScale(s)
-    fn(GameTooltip)
-    GameTooltip:Show()
+    local res = fn(GameTooltip)
+    if res == false then
+      GameTooltip:Hide()
+      tipRestore()
+    else
+      GameTooltip:Show()
+    end
   end)
-  frame:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end tipRestore() end)
+  frame:SetScript("OnLeave", function(self) K.hideTipFor(self) end)
+end
+
+-- Fills a GameTooltip with an item from the best available source, guarding missing APIs and secret values:
+--   1. Corpse loot slot (SetLootItem / SetLootSlot) when the corpse loot window is open and the slot still holds this item
+--   2. Bag slot (SetBagItem) when known or resolved for an in-bag item
+--   3. Full stored item link (SetHyperlink, preserving enchants/suffixes)
+--   4. Numeric item ID (SetItemByID, else SetHyperlink("item:" .. id))
+--   5. Item name as plain text so a tooltip still appears
+function K.fillItemTooltip(tt, info)
+  if not (tt and type(info) == "table") then return false, nil end
+  local rowKey = tipStr(info.k)
+  local link = tipStr(info.link)
+  if link and not link:find("item:%d+") then link = nil end
+  local itemId = tipInt(info.item or info.itemId)
+  if not itemId and link then itemId = tipInt(link:match("item:(%d+)")) end
+
+  -- 1. Corpse loot slot (only while that corpse's loot window is open and the slot still holds this item)
+  local slot = tipInt(info.slot)
+  if not slot and rowKey then
+    slot = tipInt(api("loot", "slotForRow", rowKey))
+  end
+  if slot then
+    local slotOk = true
+    if ns.loot and type(ns.loot.isLootOpen) == "function" then
+      local okOpen, isOpen = pcall(ns.loot.isLootOpen)
+      if not okOpen or isOpen ~= true then slotOk = false end
+    end
+    local rowMatched = false
+    if slotOk and rowKey and ns.loot and type(ns.loot.slotRow) == "function" then
+      local okRow, sr = pcall(ns.loot.slotRow, slot)
+      if okRow and sr == rowKey then rowMatched = true else slotOk = false end
+    end
+    if slotOk and type(GetNumLootItems) == "function" then
+      local okN, n = pcall(GetNumLootItems)
+      local count = okN and tipNum(n) or nil
+      if not count or slot > count then slotOk = false end
+    end
+    if slotOk and type(GetLootSlotLink) == "function" then
+      local okL, rawSlotLink = pcall(GetLootSlotLink, slot)
+      if not okL or rawSlotLink == nil then
+        slotOk = false
+      else
+        local sLink = tipStr(rawSlotLink)
+        if sLink then
+          local sId = tipInt(sLink:match("item:(%d+)"))
+          if itemId and sId and sId ~= itemId then
+            slotOk = false
+          elseif not link and sLink:find("item:%d+") then
+            link = sLink
+            if not itemId then itemId = sId end
+          end
+        elseif not rowMatched then
+          -- Secret slot link without row verification: check the slot isn't empty before calling SetLootItem.
+          if type(GetLootSlotInfo) == "function" then
+            local okI, ic, nm = pcall(GetLootSlotInfo, slot)
+            if not okI or (ic == nil and nm == nil) then slotOk = false end
+          else
+            slotOk = false
+          end
+        end
+      end
+    end
+    if slotOk then
+      if type(tt.SetLootItem) == "function" then
+        tipClear(tt)
+        if tipFilled(tt, (pcall(tt.SetLootItem, tt, slot))) then return true, "loot" end
+      end
+      if type(tt.SetLootSlot) == "function" then
+        tipClear(tt)
+        if tipFilled(tt, (pcall(tt.SetLootSlot, tt, slot))) then return true, "loot" end
+      end
+    end
+  end
+
+  -- 2. Bag slot (explicit or resolved for items held in bags)
+  local bag, bagSlot = tipNum(info.bag), tipInt(info.bagSlot)
+  if bag == nil or bagSlot == nil then
+    local checkBag = info.inBag == true or (rowKey ~= nil and api("loot", "bagEntryForRow", rowKey) ~= nil)
+    if checkBag and ns.loot and type(ns.loot.findBagSlotForItem) == "function" then
+      local okB, b, bs = pcall(ns.loot.findBagSlotForItem, link, itemId, nil, true)
+      if okB then bag, bagSlot = tipNum(b), tipInt(bs) end
+    end
+  end
+  if bag ~= nil and bag >= 0 and math.floor(bag) == bag and bagSlot ~= nil and type(tt.SetBagItem) == "function" then
+    tipClear(tt)
+    if tipFilled(tt, (pcall(tt.SetBagItem, tt, bag, bagSlot))) then return true, "bag" end
+  end
+
+  -- 3. Full stored item link (preserves enchants / random suffixes)
+  if link and type(tt.SetHyperlink) == "function" then
+    tipClear(tt)
+    if tipFilled(tt, (pcall(tt.SetHyperlink, tt, link))) then return true, "link" end
+  end
+
+  -- 4. Numeric item ID (SetItemByID, else SetHyperlink("item:" .. id))
+  if itemId then
+    if type(tt.SetItemByID) == "function" then
+      tipClear(tt)
+      if tipFilled(tt, (pcall(tt.SetItemByID, tt, itemId))) then return true, "id" end
+    end
+    if type(tt.SetHyperlink) == "function" then
+      tipClear(tt)
+      if tipFilled(tt, (pcall(tt.SetHyperlink, tt, "item:" .. tostring(itemId)))) then return true, "id-link" end
+    end
+  end
+
+  -- 5. Fallback: item name as text so a tooltip still appears
+  tipClear(tt)
+  local label = tipStr(info.name or info.itemName or info.iname) or (itemId and ("Item " .. tostring(itemId)) or nil)
+  if label then
+    local q = tipNum(info.quality)
+    local r, g, b = 1, 1, 1
+    if q ~= nil then r, g, b = K.col(K.qualityHex(q)) end
+    if type(tt.SetText) == "function" then
+      if (pcall(tt.SetText, tt, label, r, g, b)) then return true, "name" end
+    elseif type(tt.AddLine) == "function" then
+      if (pcall(tt.AddLine, tt, label, r, g, b)) then return true, "name" end
+    end
+  end
+  return false, nil
+end
+
+local function itemTipKey(info)
+  if type(info) ~= "table" then return nil end
+  return table.concat({
+    tostring(tipInt(info.slot) or ""),
+    tipStr(info.k) or "",
+    tostring(tipNum(info.bag) or ""),
+    tostring(tipInt(info.bagSlot) or ""),
+    info.inBag and "1" or "",
+    tipStr(info.link) or "",
+    tostring(tipInt(info.item or info.itemId) or ""),
+    tipStr(info.name or info.itemName or info.iname) or "",
+  }, "\0")
+end
+
+-- Attaches a hover item tooltip to an existing frame/button without replacing its click handler.
+function K.itemTip(frame, info)
+  if type(info) ~= "table" then K.tip(frame, nil) return end
+  local copy = {
+    slot = info.slot, k = info.k, bag = info.bag, bagSlot = info.bagSlot, inBag = info.inBag,
+    link = info.link, item = info.item or info.itemId,
+    name = info.name or info.itemName or info.iname, quality = info.quality,
+  }
+  K.tip(frame, function(tt)
+    return K.fillItemTooltip(tt, copy)
+  end, itemTipKey(copy))
+end
+
+-- Invisible mouse-enabled hover overlay covering an item icon + name. Forwards drags when the canvas frame is
+-- movable (e.g. BagLootFrame, RollPrompt) so hovering an item never blocks dragging the popup, and never takes focus.
+function Canvas:itemHit(key, x, y, w, h, info, onClick)
+  local b = self:hit(key, x, y, w, h, onClick, nil, onClick == nil)
+  if type(info) == "table" then
+    K.itemTip(b, info)
+    b:EnableMouse(true)
+  else
+    K.tip(b, nil)
+    b:EnableMouse(onClick ~= nil)
+  end
+  local parent = self.frame
+  if parent and parent.IsMovable and parent:IsMovable() and parent.GetScript and parent:GetScript("OnDragStart") then
+    if b.RegisterForDrag then b:RegisterForDrag("LeftButton") end
+    b:SetScript("OnDragStart", function(selfBtn, ...)
+      K.hideTipFor(selfBtn)
+      local fn = parent:GetScript("OnDragStart")
+      if fn then fn(parent, ...) end
+    end)
+    b:SetScript("OnDragStop", function(_, ...)
+      local fn = parent:GetScript("OnDragStop")
+      if fn then fn(parent, ...) end
+    end)
+  else
+    b:SetScript("OnDragStart", nil)
+    b:SetScript("OnDragStop", nil)
+  end
+  return b
 end
 
 -- ---------------------------------------------------------------- inputs
