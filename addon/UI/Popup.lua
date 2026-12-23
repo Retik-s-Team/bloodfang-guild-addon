@@ -589,6 +589,10 @@ local function drawChange(c, st, it, y, iw)
   local availW = math.max(60, W - 12 - cancelW - 10 - 56)
   c:text("itN", "[" .. (it.name or r.name or "?") .. "]", 56, y + 8, { size = 14, color = K.qualityHex(it.quality or r.quality), w = availW })
   c:text("itBind", bindText(st), 56, y + 27, { size = 12, color = "ink3", w = availW })
+  c:itemHit("itTip", x, y + 8, 44 + availW, 34, {
+    slot = it.slot, k = it.k, link = it.link or (r and r.link),
+    item = it.item or (r and r.item), name = it.name or (r and r.name), quality = it.quality or (r and r.quality),
+  })
   y = y + 50
 
   -- Current decision status line

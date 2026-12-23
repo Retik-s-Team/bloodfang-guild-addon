@@ -6185,7 +6185,7 @@ def t_item_tooltip_helper_priority(label):
 
 def t_item_tooltips_popups(label):
     """Every popup item surface shows a hover GameTooltip without stealing clicks or blocking popup drag:
-    corpse popup (active, undecided queue, decided queue, Bank-disabled text tip preserved),
+    corpse popup (active, undecided queue, decided queue, Change view, Bank-disabled text tip preserved),
     BagLootFrame (Decide active, Also-in-bags pending/decided, Ready-to-trade rows, drag preserved),
     RollPrompt (expanded & minimized, drag preserved), and LootToast (hover & hide on fade)."""
     lua, ns = F.build(label, "ml-e")
@@ -6243,10 +6243,44 @@ def t_item_tooltips_popups(label):
           label, "corpse decided d1Tip covers icon and name")
     check(not rects_overlap(rect(lua, d1_tip), rect(lua, popw(ns, "d1Give"))),
           label, "corpse decided d1Tip does not overlap Give button")
+    check(not rects_overlap(rect(lua, d1_tip), rect(lua, popw(ns, "d1Change"))),
+          label, "corpse decided d1Tip does not overlap Change button")
     g.E2E_ENTER(d1_tip)
     check(tip.IsVisible(tip) and tip_source(lua) == "loot" and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
           label, "corpse decided row tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
-    # Hiding corpse popup hides tooltip & restores scale
+
+    # Change view for a decided item (clicking Change hides stale d1Tip; Change header has hover item tooltip)
+    click(popw(ns, "d1Change"))
+    check(not tip.IsVisible(tip), label, "opening Change view hides previous decided-row tooltip")
+    ch_tip = popw(ns, "itTip")
+    check(shown(ch_tip) and ch_tip.IsMouseEnabled(ch_tip), label, "Change view itTip shown & mouse-enabled")
+    check(rect_covers(rect(lua, ch_tip), rect(lua, popw(ns, "itIc").frame))
+          and rect_covers(rect(lua, ch_tip), rect(lua, popw(ns, "itN")))
+          and rect_covers(rect(lua, ch_tip), rect(lua, popw(ns, "itBind"))),
+          label, "Change view itTip covers icon, name, and bind text")
+    check(not rects_overlap(rect(lua, ch_tip), rect(lua, popw(ns, "chCancel"))),
+          label, "Change view itTip does not overlap Cancel button")
+    # Hovering Change view item header populates GameTooltip from corpse loot slot without stealing Note focus
+    ch_note = popw(ns, "chNote")
+    ch_note.SetFocus(ch_note)
+    g.E2E_ENTER(ch_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and tip_source(lua) == "loot"
+          and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
+          label, "Change view item tooltip filled from corpse loot slot", tip_source(lua), text(tip.GetLine(tip, 1)))
+    check(abs(tip.GetEffectiveScale(tip) - pop.GetEffectiveScale(pop)) < 1e-5, label, "Change view tooltip scale synced")
+    check(ch_note.HasFocus(ch_note), label, "Change view item tooltip hover does not steal Note focus")
+    g.E2E_LEAVE(ch_tip)
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "Change view tooltip hidden & scale restored on leave")
+    # Re-hover then click Cancel: returns to decided list and hides stale Change-view tooltip
+    g.E2E_ENTER(ch_tip)
+    check(tip.IsVisible(tip), label, "Change view tooltip visible before Cancel")
+    click(popw(ns, "chCancel"))
+    check(shown(popw(ns, "d1Change")) and not tip.IsVisible(tip),
+          label, "Cancel from Change view restores decided list and hides tooltip")
+    # Re-open Change view, hover, and hide popup: OnHide hides tooltip & restores scale
+    click(popw(ns, "d1Change"))
+    g.E2E_ENTER(popw(ns, "itTip"))
+    check(tip.IsVisible(tip), label, "Change view tooltip visible before popup Hide")
     pop.Hide(pop)
     check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "corpse popup OnHide hides tooltip & restores scale")
 
