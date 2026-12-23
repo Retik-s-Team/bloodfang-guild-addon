@@ -8,7 +8,7 @@ local K = UI.K
 local api = K.api
 
 local page = { id = "raids", label = "Raids & Signups" }
-local LIST_TABS = { { label = "Raids", id = "raids" }, { label = "My signups", id = "mine" } }
+local LIST_TABS = { { label = "Raids", id = "raids" }, { label = "My signups", id = "mine" }, { label = "Addon versions", id = "versions" } }
 local ROSTER_TABS = { { label = "Roster", id = "roster" }, { label = "Signups", id = "signups" } }
 
 local function raidOf(group) return api("feed", "raid", group) or (function()
@@ -18,9 +18,14 @@ local function modeText(r) return r.mode == "static" and "Static roster" or "Ope
 
 -- The list has no Past raids tab any more (past raids are on the site); a tab id that no longer exists (such as "past"
 -- from before) shows the Raids tab.
-local LIST_TAB = { raids = true, mine = true }
+local LIST_TAB = { raids = true, mine = true, versions = true }
 local function listTab(st) if st.view ~= "roster" and st.tab and not LIST_TAB[st.tab] then st.tab = "raids" end end
 function page.tabs(st) listTab(st) return st.view == "roster" and ROSTER_TABS or LIST_TABS end
+function page.onTab(st, id)
+  if st.view ~= "roster" and id == "versions" then
+    api("versionAudit", "startCheck")
+  end
+end
 function page.head(st)
   if st.view == "roster" then
     local r = raidOf(st.group) or {}
@@ -31,6 +36,18 @@ function page.head(st)
     parts[#parts + 1] = modeText(r)
     if count then parts[#parts + 1] = count .. (r.mode == "static" and " on roster" or " signed up") end
     return (r.instance or "Raid") .. " · " .. (r.name or ""), table.concat(parts, " · ")
+  end
+  listTab(st)
+  if st.tab == "versions" then
+    local snap = api("versionAudit", "snapshot")
+    if snap and snap.scope == "raid" then
+      local n = snap.counts.total
+      return "Raids & Signups", ("Addon versions of the %d %s in your raid"):format(n, n == 1 and "player" or "players")
+    elseif snap and snap.scope == "party" then
+      local n = snap.counts.total
+      return "Raids & Signups", ("Addon versions of the %d %s in your party"):format(n, n == 1 and "player" or "players")
+    end
+    return "Raids & Signups", "Join a raid or party to check addon versions"
   end
   return "Raids & Signups", "Sign up, check who's going, see the roster"
 end
@@ -79,6 +96,8 @@ function page.right(c, x, y, st)
     end
     return
   end
+  listTab(st)
+  if st.tab == "versions" then return end
   local f = api("feed", "freshness", "raids") or "none"
   local s = api("feed", "section", "raids")
   local t = FRESH[f]
@@ -634,7 +653,10 @@ function page.badge()
   for _, u in ipairs(K.upcoming(3)) do if u.raid.mode ~= "static" and K.signupStatus(u.raid.group) == "none" then n = n + 1 end end
   if n > 0 then return "amb", n end
 end
-function page.wheel(st, d) st.scroll = math.max(0, (st.scroll or 0) - d) end
+function page.wheel(st, d)
+  if st.view ~= "roster" and st.tab == "versions" then return false end
+  st.scroll = math.max(0, (st.scroll or 0) - d)
+end
 
 -- ---------------------------------------------------------------- c1: cards and table
 local COUNT_TIP = { TANK = "Tanks", HEALER = "Healers", MELEE = "Melee DPS", RANGED = "Ranged DPS", DPS = "DPS" }
@@ -1186,9 +1208,160 @@ local function drawPanel(o, st, ow, oh)
   o.w.veilHit:SetFrameLevel(o.frame:GetFrameLevel())
 end
 
+-- ---------------------------------------------------------------- addon version audit tab (mockup 01)
+local AUD_STATUS_LABEL = { none = "No response", old = "Out of date", ok = "Up to date", pending = "Checking..." }
+local AUD_VER_COLOR = { none = "bad", old = "warn", ok = "ink2", pending = "ink3" }
+local AUD_ST_COLOR = { none = "bad", old = "warn", ok = "ink3", pending = "ink3" }
+local EM_DASH = "\226\128\148"
+
+local function drawVersions(c, st, bw, bh)
+  local audit = ns.versionAudit
+  if audit and audit.scope() ~= "solo" and not audit.hasChecked() then
+    audit.startCheck()
+  end
+  local snap = (audit and audit.snapshot()) or {
+    scope = "solo", newest = tostring(ns.version or "0.0.0"), checking = false, checkedAt = nil,
+    rows = {}, counts = { total = 0, none = 0, old = 0, ok = 0, pending = 0 },
+  }
+  local inGrp = snap.scope ~= "solo"
+  local SUM_H = 24
+  -- Summary line: left "Newest version seen in the guild <ver>", right counts + Check again button
+  local lbl = c:text("vaNewL", "Newest version seen in the guild", 2, 0, { size = 12.5, color = "ink3", mid = SUM_H })
+  c:text("vaNewV", snap.newest, 2 + math.ceil(lbl:GetStringWidth()) + 5, 0, { size = 14, narrow = true, color = "gold", mid = SUM_H })
+
+  local rx = bw
+  local _, btnW = c:button("vaCheck", rx, 0, "Check again", {
+    variant = "default", sm = true, right = true, mid = SUM_H,
+    icon = K.TEX.refresh, iconSize = 12, iconGap = 6,
+    disabled = not inGrp,
+    onClick = function()
+      if audit then audit.startCheck({ force = true }) end
+      UI.redraw()
+    end,
+    tip = not inGrp and function(tt)
+      tt:SetText("Check again", 1, 1, 1)
+      K.tipLine(tt, "Join a raid or party to check addon versions.", "ink2", true)
+    end or nil,
+  })
+  rx = rx - btnW - 18
+
+  if inGrp then
+    local function drawCount(key, n, word, numCol, wordCol)
+      local wfs = c:text(key .. "W", word, rx, 0, { size = 12.5, narrow = true, color = wordCol, right = true, mid = SUM_H })
+      rx = rx - math.ceil(wfs:GetStringWidth()) - 5
+      local nfs = c:text(key .. "N", tostring(n), rx, 0, { size = 14, narrow = true, color = numCol, right = true, mid = SUM_H })
+      rx = rx - math.ceil(nfs:GetStringWidth()) - 18
+    end
+    local cnt = snap.counts
+    drawCount("vaCntOk", cnt.ok, "up to date", "ink2", "ink3")
+    drawCount("vaCntOld", cnt.old, "out of date", "warn", "warn")
+    if snap.checking and cnt.pending > 0 then
+      drawCount("vaCntNone", cnt.pending, "checking", "ink2", "ink3")
+    else
+      drawCount("vaCntNone", cnt.none, "no response", "bad", "bad")
+    end
+  end
+
+  local y = SUM_H + 12
+  if not inGrp then
+    local ownVer = tostring(ns.version or "0.0.0")
+    local ownStatus = audit and audit.classify(ownVer, snap.newest, false) or "ok"
+    local detail = ("Join a raid or party to check who is running an out-of-date addon. Your addon version is %s."):format(ownVer)
+    if ownStatus == "old" then
+      detail = detail .. (" A newer version (%s) has been seen in the guild."):format(snap.newest)
+    end
+    local _, banH = c:banner("vaSolo", 0, y, bw, "info", "You aren't in a raid or party.", detail)
+    y = y + banH + 12
+    local cmdStr = (ns.cmd or ("/" .. ADDON:lower())) .. " audit"
+    local cf = c:text("vaCmd", cmdStr, bw, y, { size = 12, narrow = true, color = "ink2", right = true })
+    c:text("vaChk", "Same list:", bw - math.ceil(cf:GetStringWidth()) - 4, y, { size = 12, narrow = true, color = "ink3", right = true })
+    return
+  end
+
+  -- Two side-by-side columns, split with first half in left column.
+  local COL_GAP, HD_H, ROW_H = 28, 24, 27
+  local colW = math.floor((bw - COL_GAP) / 2)
+  local xs, ws = K.cols(colW, { "fr", 60, 98 }, 10, 8)
+  local rows = snap.rows
+  local half = math.ceil(#rows / 2)
+  local cols = {
+    { x = 0, start = 1, stop = half },
+    { x = colW + COL_GAP, start = half + 1, stop = #rows },
+  }
+  for ci, col in ipairs(cols) do
+    local cx = col.x
+    local pfx = "vc" .. ci
+    c:hline(pfx .. "Top", cx, y, colW)
+    c:text(pfx .. "Hd1", "CHARACTER", cx + xs[1], y + 1, { size = 10.5, color = "ink3", mid = HD_H })
+    c:text(pfx .. "Hd2", "VERSION", cx + xs[2], y + 1, { size = 10.5, color = "ink3", mid = HD_H })
+    c:text(pfx .. "Hd3", "STATUS", cx + xs[3], y + 1, { size = 10.5, color = "ink3", mid = HD_H })
+    c:hline(pfx .. "HdL", cx, y + HD_H, colW)
+    local rowIndex = 0
+    for ri = col.start, col.stop do
+      rowIndex = rowIndex + 1
+      local r = rows[ri]
+      local ry = y + HD_H + 1 + (rowIndex - 1) * (ROW_H + 1)
+      local rk = pfx .. "r" .. rowIndex
+      if r.status == "none" then
+        c:rect(rk .. "Bg", cx, ry, colW, ROW_H, "bad", 0.07, "BACKGROUND", -4)
+      elseif r.status == "old" then
+        c:rect(rk .. "Bg", cx, ry, colW, ROW_H, "warn", 0.07, "BACKGROUND", -4)
+      end
+      c:classIcon(rk .. "I", cx + xs[1], ry, 16, r.class, { mid = ROW_H })
+      local nameX = cx + xs[1] + 23
+      local maxNameW = ws[1] - 23 - (r.isMe and 40 or 0)
+      local nfs = c:text(rk .. "N", r.name or "?", nameX, ry, { size = 13, color = K.classHex(r.class), mid = ROW_H })
+      local nw = math.ceil(nfs:GetStringWidth())
+      if maxNameW > 0 and nw > maxNameW then
+        nfs:SetWidth(maxNameW)
+        nw = maxNameW
+      end
+      if r.isMe then
+        c:chip(rk .. "You", nameX + nw + 7, ry, "gold", "YOU", { mid = ROW_H, h = 16, size = 10.5, narrow = true, pad = 5 })
+      end
+      c:text(rk .. "V", r.version or EM_DASH, cx + xs[2], ry, { size = 13, narrow = true, color = AUD_VER_COLOR[r.status] or "ink2", mid = ROW_H })
+      c:text(rk .. "S", AUD_STATUS_LABEL[r.status] or "", cx + xs[3], ry, { size = 12.5, narrow = true, color = AUD_ST_COLOR[r.status] or "ink3", mid = ROW_H })
+      c:hline(rk .. "L", cx, ry + ROW_H, colW)
+    end
+  end
+
+  -- Footer legend
+  local fy = y + HD_H + 1 + half * (ROW_H + 1) + 12
+  local fx = 0
+  c:box("vaLegOldSw", fx, fy + 2, 22, 12, "warn", "warn", { bgAlpha = 0.18, borderAlpha = 0.40 })
+  fx = fx + 29
+  local l1 = c:text("vaLegOld", "Out of date: older than " .. snap.newest, fx, fy, { size = 12, narrow = true, color = "ink3" })
+  fx = fx + math.ceil(l1:GetStringWidth()) + 22
+  c:box("vaLegNoneSw", fx, fy + 2, 22, 12, "bad", "bad", { bgAlpha = 0.18, borderAlpha = 0.45 })
+  fx = fx + 29
+  local l2 = c:text("vaLegNone", "No response: addon didn't answer, or isn't installed", fx, fy, { size = 12, narrow = true, color = "ink3" })
+  local leftEnd = fx + math.ceil(l2:GetStringWidth())
+
+  local cmdStr = (ns.cmd or ("/" .. ADDON:lower())) .. " audit"
+  local chkPrefix
+  if snap.checkedAt then
+    chkPrefix = "Checked " .. K.time(snap.checkedAt) .. " · same list:"
+  elseif snap.checking then
+    chkPrefix = "Checking... · same list:"
+  else
+    chkPrefix = "Same list:"
+  end
+  local cf = c:text("vaCmd", cmdStr, bw, fy, { size = 12, narrow = true, color = "ink2", right = true })
+  local cw = math.ceil(cf:GetStringWidth())
+  local pf = c:text("vaChk", chkPrefix, bw - cw - 4, fy, { size = 12, narrow = true, color = "ink3", right = true })
+  local rightStart = bw - cw - 4 - math.ceil(pf:GetStringWidth())
+  if leftEnd + 10 > rightStart then
+    local fy2 = fy + 20
+    c:text("vaCmd", cmdStr, bw, fy2, { size = 12, narrow = true, color = "ink2", right = true })
+    c:text("vaChk", chkPrefix, bw - cw - 4, fy2, { size = 12, narrow = true, color = "ink3", right = true })
+  end
+end
+
 function page.render(c, st, bw, bh, o, ow, oh)
   listTab(st)
-  if st.view == "roster" then drawRoster(c, st, bw, bh) else drawList(c, st, bw, bh) end
+  if st.view == "roster" then drawRoster(c, st, bw, bh)
+  elseif st.tab == "versions" then drawVersions(c, st, bw, bh)
+  else drawList(c, st, bw, bh) end
   if st.panel then drawPanel(o, st, ow, oh) end
 end
 

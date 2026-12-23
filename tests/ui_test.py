@@ -3189,10 +3189,10 @@ def t_home_next_raid_count_line(label):
 
 # ---------------------------------------------------------------- Raids: no Past raids tab
 def t_raids_no_past_tab(label):
-    """The Raids & Signups list has two tabs, Raids and My signups; a stored "past" tab shows Raids."""
+    """The Raids & Signups list has Raids, My signups, and Addon versions (no Past raids); a stored "past" tab shows Raids."""
     lua, ns = F.build(label, "c1")
-    tabs = [text(head(ns, "tab%d" % i)) for i in (1, 2, 3) if shown(head(ns, "tab%d" % i))]
-    check(tabs == ["Raids", "My signups"], label, "list tabs", tabs)
+    tabs = [text(head(ns, "tab%d" % i)) for i in (1, 2, 3, 4) if shown(head(ns, "tab%d" % i))]
+    check(tabs == ["Raids", "My signups", "Addon versions"], label, "list tabs", tabs)
     alltext = " ".join(texts(F.dump_json(lua)))
     check("Past raids" not in alltext, label, "no Past raids anywhere on the list")
     F._show(lua, ns, "raids", tab="past")

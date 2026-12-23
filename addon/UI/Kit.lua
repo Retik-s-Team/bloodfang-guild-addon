@@ -66,6 +66,7 @@ K.TEX = {
   relay = "Interface\\Icons\\Spell_Holy_PrayerOfSpirit",
   uploader = "Interface\\Icons\\INV_Misc_Note_02",
   clock = "Interface\\Icons\\INV_Misc_PocketWatch_01",
+  refresh = "Interface\\Buttons\\UI-RefreshButton",
 }
 -- Sidebar icons (client icon textures stand in for the mockup's line icons).
 K.NAV_ICON = { home = "Interface\\Icons\\INV_Misc_Rune_01", chars = "Interface\\Icons\\INV_Misc_Head_Human_01",
@@ -548,13 +549,14 @@ function Canvas:chip(key, x, y, tone, text, o)
     return comp({ bg = K.tex(f, "BORDER", 0), t = e[1], b = e[2], l = e[3], r = e[4], ic = K.tex(f, "OVERLAY", 1), label = K.fs(f, 11.5) })
   end)
   local tn = TONES[tone] or TONES.mute
-  K.styleText(ch.label, 11.5, false, tn[1])
+  K.styleText(ch.label, o.size or 11.5, o.narrow, tn[1])
   ch.label:SetText(text or "")
   ch.label:SetWidth(0)
   local h = o.h or 19
+  local pad = o.pad or 7
   local tw = math.ceil(ch.label:GetStringWidth())
-  local w = tw + 14 + (o.check and 15 or 0)
-  if o.maxW and w > o.maxW then w = math.max(o.maxW, 14 + (o.check and 15 or 0)) end
+  local w = tw + pad * 2 + (o.check and 15 or 0)
+  if o.maxW and w > o.maxW then w = math.max(o.maxW, pad * 2 + (o.check and 15 or 0)) end
   if o.right then x = x - w end
   if o.mid then y = y + (o.mid - h) / 2 end
   K.color(ch.bg, tn[2], tn[3]) at(ch.bg, self.frame, x, y, w, h)
@@ -567,9 +569,9 @@ function Canvas:chip(key, x, y, tone, text, o)
     at(ch.ic, self.frame, x + 5, y + (h - 12) / 2, 12, 12)
   else ch.ic:Hide() end
   ch.label:ClearAllPoints()
-  local lx = x + 7 + (o.check and 15 or 0)
+  local lx = x + pad + (o.check and 15 or 0)
   ch.label:SetPoint("LEFT", self.frame, "TOPLEFT", lx, -(y + h / 2))
-  ch.label:SetWidth(math.max(0, w - (lx - x) - 7))
+  ch.label:SetWidth(math.max(0, w - (lx - x) - pad))
   ch.x, ch.y, ch.w, ch.h = x, y, w, h
   return ch, w
 end
@@ -682,8 +684,10 @@ function K.styleButton(b, text, o)
   b.label:SetText(text or "")
   b.label:SetWidth(0)
   local pad = (o.variant == "link" or o.variant == "plain") and 0 or (o.sm and 9 or 13)
-  local icon = o.role and K.ROLE_ICON[o.role]
-  local iw = icon and (ROLE_ICON_SIZE + ROLE_ICON_GAP) or 0
+  local icon = o.icon or (o.role and K.ROLE_ICON[o.role])
+  local iconSize = o.iconSize or ROLE_ICON_SIZE
+  local iconGap = o.iconGap or ROLE_ICON_GAP
+  local iw = icon and (iconSize + iconGap) or 0
   local tw = math.ceil(b.label:GetStringWidth())
   local w = o.w or math.max(o.minW or 0, tw + iw + pad * 2)
   local h = o.h or (o.sm and 22 or 26)
@@ -691,8 +695,12 @@ function K.styleButton(b, text, o)
   b:SetSize(w, h)
   if icon then
     b.ic = b.ic or K.tex(b, "ARTWORK")
-    b.ic:SetTexture(icon) b.ic:SetTexCoord(.07, .93, .07, .93) b.ic:SetSize(ROLE_ICON_SIZE, ROLE_ICON_SIZE)
+    b.ic:SetTexture(icon)
+    local tc = o.iconCoord or (o.icon and { 0, 1, 0, 1 } or { .07, .93, .07, .93 })
+    b.ic:SetTexCoord(tc[1], tc[2], tc[3], tc[4])
+    b.ic:SetSize(iconSize, iconSize)
     if b.ic.SetDesaturated then b.ic:SetDesaturated(o.disabled and true or false) end
+    b.ic:SetVertexColor(col(o.iconTint or (o.disabled and "ink3" or "white")))
     local start = math.floor((w - tw - iw) / 2)
     b.ic:ClearAllPoints() b.ic:SetPoint("LEFT", b, "LEFT", start, 0) b.ic:Show()
     b.label:ClearAllPoints() b.label:SetPoint("LEFT", b, "LEFT", start + iw, 0)
@@ -1301,7 +1309,7 @@ ns.ui.redraw = ns.ui.redraw or function() end
 function K.hook()
   if K.hooked then return end
   K.hooked = true
-  for _, t in ipairs({ "feed", "outbox", "loot", "relay" }) do
+  for _, t in ipairs({ "feed", "outbox", "loot", "relay", "versionAudit" }) do
     local m = ns[t]
     if m and type(m.onChange) == "table" then
       m.onChange[#m.onChange + 1] = function() if ns.ui.redraw then ns.ui.redraw() end end

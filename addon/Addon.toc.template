@@ -24,6 +24,7 @@ TestRaids.lua
 Loot.lua
 MasterLoot.lua
 Relay.lua
+VersionAudit.lua
 UI\Kit.lua
 UI\Confirm.lua
 UI\Window.lua
