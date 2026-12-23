@@ -1032,20 +1032,27 @@ def t_popup_toast(label):
     check(shown(pop.c.w.promptChip) and text(pop.c.w.promptChip.label).startswith("Prompt open"), label, "prompt chip")
     click(pop.c.w.close)
     check(not pop.IsVisible(pop), label, "close")
-    # not the master looter: no popup; raider toast off by default
+    # not the master looter: no popup; raider toast on by default
     lua2, ns2 = F._loot_rt(label, ml=False)
     lua2.globals().E2E_LOOT = lua2.table_from([lua2.table_from({"item": 17076, "name": "Bonereaver's Edge", "quality": 4})])
     lua2.globals().E2E_FIRE("LOOT_OPENED")
     check(ns2.ui.popup is None or not ns2.ui.popup.IsVisible(ns2.ui.popup), label, "no popup for raiders")
-    check(ev(lua2, "function(ns) return ns.loot.toastEnabled() end", ns2) is False, label, "raider toast off by default")
+    check(ev(lua2, "function(ns) return ns.loot.toastEnabled() end", ns2) is True, label, "raider toast on by default")
     lua2.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testdagger receives loot: |cffa335ee|Hitem:17066::::::::60:::::|h[Drillborer Disk]|h|r.")
-    check(ns2.ui.toast is None or not ns2.ui.toast.IsVisible(ns2.ui.toast), label, "no raider toast")
-    # Settings turns it on (Settings > Loot)
+    check(ns2.ui.toast is not None and ns2.ui.toast.IsVisible(ns2.ui.toast), label, "raider toast shown by default")
+    lua2.globals().E2E_ADVANCE(5)
+    check(not ns2.ui.toast.IsVisible(ns2.ui.toast), label, "raider toast fades after 4 s")
+    # Settings turns it off, then back on (Settings > Loot)
     ns2.ui.show("set", lua2.table_from({"tab": "loot"}))
+    check(body(ns2, "toastToggle").on is True and ns2.db().settings.toast is None, label, "raider toast toggle on by default")
     click(body(ns2, "toastToggle"))
-    check(ns2.db().settings.toast is True, label, "toast setting")
+    check(ns2.db().settings.toast is False, label, "toast setting off")
     lua2.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testblade receives loot: |cffa335ee|Hitem:17076::::::::60:::::|h[Bonereaver's Edge]|h|r.")
-    check(ns2.ui.toast is not None and ns2.ui.toast.IsVisible(ns2.ui.toast), label, "raider toast when turned on")
+    check(not ns2.ui.toast.IsVisible(ns2.ui.toast), label, "no raider toast when turned off")
+    click(body(ns2, "toastToggle"))
+    check(ns2.db().settings.toast is True, label, "toast setting on")
+    lua2.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testblade receives loot: |cffa335ee|Hitem:17076::::::::60:::::|h[Bonereaver's Edge]|h|r.")
+    check(ns2.ui.toast is not None and ns2.ui.toast.IsVisible(ns2.ui.toast), label, "raider toast when turned back on")
 
 
 def t_sync_page(label):
@@ -1127,10 +1134,17 @@ def t_settings(label):
     check(s.location is False, label, "location off")
     click(body(ns, "locToggle"))
     check(s.location is True, label, "location on")
-    # Q9: not the master looter, raid leader or an officer here, so the toast is off by default (Settings > Loot)
+    # Q9: loot toast is on by default for everyone (Settings > Loot); explicit off/on overrides for raiders and senders
     ns.ui.show("set", lua.table_from({"tab": "loot"}))
-    check(ev(lua, "function(ns) return ns.loot.canSend() end", ns) is False and body(ns, "toastToggle").on is False, label, "toast off by default for raiders")
+    check(ev(lua, "function(ns) return ns.loot.canSend() end", ns) is False and s.toast is None and body(ns, "toastToggle").on is True, label, "toast on by default for raiders")
+    click(body(ns, "toastToggle"))
+    check(s.toast is False and ev(lua, "function(ns) return ns.loot.toastEnabled() end", ns) is False and body(ns, "toastToggle").on is False, label, "toast explicit off for raiders")
     lua.execute("E2E_LEADER = true")
+    ns.ui.redraw()
+    check(ev(lua, "function(ns) return (ns.loot.canSend()) end", ns) is True and ev(lua, "function(ns) return ns.loot.toastEnabled() end", ns) is False and body(ns, "toastToggle").on is False, label, "toast stays off for sender when explicitly off")
+    click(body(ns, "toastToggle"))
+    check(s.toast is True and ev(lua, "function(ns) return ns.loot.toastEnabled() end", ns) is True and body(ns, "toastToggle").on is True, label, "toast explicit on")
+    lua.execute("GuildaddonDB.settings.toast = nil")
     ns.ui.redraw()
     check(body(ns, "toastToggle").on is True and s.toast is None, label, "toast on by default for the raid leader")
 
@@ -1373,7 +1387,7 @@ def t_ml_popup(label):
     for part in ("Testabsent (rank 1) is not in the raid", "Testrime (rank 1) has no wishlist priority", "Teststab (rank 1) is not in the guild",
                  "Testhymn struck it through", "Testlight already received it", "gaps are normal"):
         check(part in help_, label, "ml-e left out", part)
-    check(text(popw(ns, "rollBtn").label) == "Roll for the 3 at rank 1" and text(popw(ns, "rollSub")) == "Prompts the 3 (Roll or Pass) · 60 s", label, "ml-e roll")
+    check(text(popw(ns, "rollBtn").label) == "Roll for the 3 at rank 1" and text(popw(ns, "rollSub")) == "Prompts the 3 (Roll or Pass) · 30 s", label, "ml-e roll")
     ms = popw(ns, "msos")
     check(not ms.IsEnabled(ms) and text(popw(ns, "msosSub")).startswith("Locked: MS / OS opens only after every raider listed here has passed"), label, "ml-e MS / OS locked")
     b = popw(ns, "bank")
@@ -1409,7 +1423,7 @@ def t_ml_popup(label):
     check(text(popw(ns, "noLine").label).startswith(ns.ui.K.paint("ink", "No raid member here has this on a locked list.")), label, "ml-e2 nobody listed")
     ms, b = popw(ns, "msos"), popw(ns, "bank")
     check(ms.IsEnabled(ms) and b.IsEnabled(b) and (popw(ns, "bankSub") is None or not shown(popw(ns, "bankSub"))), label, "ml-e2 MS / OS and Bank on")
-    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 60 s" and (popw(ns, "msosHelp") is None or not shown(popw(ns, "msosHelp"))),
+    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 30 s" and (popw(ns, "msosHelp") is None or not shown(popw(ns, "msosHelp"))),
           label, "ml-e2 MS / OS copy")
     click(b)
     r = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.decision, r.wname end end end" % F.BINDINGS, ns)
@@ -1466,7 +1480,7 @@ def t_ml_rounds(label):
     check(ev(lua, "function(ns, k) local p = ns.ml.state(k).prompt return p and p.kind end", ns, k) == "B", label, "e-pass-override MS / OS started")
     check(ns.ui.popup.dc.w.ovTitle is None or not shown(ns.ui.popup.dc.w.ovTitle), label, "e-pass-override dialog closed")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Teststorm rolls 52 (1-100)")
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.reason end", ns, k)
     check(tuple(r) == ("ms-roll", "Teststorm", "Testwin is away from keyboard and said in raid chat he doesn't need it."), label, "e-pass-override reason recorded", tuple(r))
 
@@ -1519,7 +1533,7 @@ def t_ml_tracker(label):
     check(cells["[Striker's Mark]"] == ("Testtotem", "MS roll · 77") and cells["[Arcanist Bindings]"][0] == "None yet", label, "d2 MS row, undecided row")
     check(text(panel(ns, "edMsL")) == "MS / OS roll" and text(panel(ns, "edMsR")) == "Nobody here has it on a locked list", label, "d2 MS / OS head")
     st_ = panel(ns, "edMsStart")
-    check(text(st_.label) == "Start MS / OS roll for everyone" and not st_.IsEnabled(st_) and text(panel(ns, "edMsSub")) == "Running · 60 s", label, "d2 running")
+    check(text(st_.label) == "Start MS / OS roll for everyone" and not st_.IsEnabled(st_) and text(panel(ns, "edMsSub")) == "Running · 30 s", label, "d2 running")
     check(text(panel(ns, "edTlL")) == "0:12 left", label, "d2 countdown")
     rolls = [(text(panel(ns, "edR%dN" % i)), text(panel(ns, "edR%dK" % i).label), text(panel(ns, "edR%dV" % i))) for i in range(1, 5)]
     check(rolls == [("Testtotem", "MS", "88"), ("Testmend", "MS", "41"), ("Testrime", "OS", "97"), ("Teststorm", "Pass", "")], label, "d2 rolls heard", rolls)
@@ -3189,10 +3203,10 @@ def t_home_next_raid_count_line(label):
 
 # ---------------------------------------------------------------- Raids: no Past raids tab
 def t_raids_no_past_tab(label):
-    """The Raids & Signups list has two tabs, Raids and My signups; a stored "past" tab shows Raids."""
+    """The Raids & Signups list has Raids, My signups, and Addon versions (no Past raids); a stored "past" tab shows Raids."""
     lua, ns = F.build(label, "c1")
-    tabs = [text(head(ns, "tab%d" % i)) for i in (1, 2, 3) if shown(head(ns, "tab%d" % i))]
-    check(tabs == ["Raids", "My signups"], label, "list tabs", tabs)
+    tabs = [text(head(ns, "tab%d" % i)) for i in (1, 2, 3, 4) if shown(head(ns, "tab%d" % i))]
+    check(tabs == ["Raids", "My signups", "Addon versions"], label, "list tabs", tabs)
     alltext = " ".join(texts(F.dump_json(lua)))
     check("Past raids" not in alltext, label, "no Past raids anywhere on the list")
     F._show(lua, ns, "raids", tab="past")
@@ -4499,15 +4513,15 @@ def t_ml_fixes_pr51(label):
         check(by_idu["GuildaddonLootPopup.%s.l" % key]["order"] > by_idu["GuildaddonLootPopup.%s.bg" % key]["order"],
               label, "unset button text draws above bg", key)
 
-    # 3. Bug 4: item header bind text never overlaps "Prompt open · 3:03" badge, and MS/OS round omits prHelp.
+    # 3. Bug 4: item header bind text never overlaps "Prompt open · 1:31" badge, and MS/OS round omits prHelp.
     lua_o, ns_o = F._ml_rt(label, ml=True)
-    lua_o.globals().E2E_FIRE("START_LOOT_ROLL", 1, 185000)  # 3:05 roll window
+    lua_o.globals().E2E_FIRE("START_LOOT_ROLL", 1, 185000)  # 3:05 client roll window (1:33 halved)
     F.loot_frame(lua_o)
     F.ml_loot(lua_o, [F.BINDINGS])
     click(popw(ns_o, "msos"))
-    lua_o.globals().E2E_ADVANCE(2)  # Prompt open · 3:03
+    lua_o.globals().E2E_ADVANCE(2)  # Prompt open · 1:31
     ns_o.ui.drawPopup()
-    check(text(popw(ns_o, "promptChip").label) == "Prompt open · 3:03", label, "3:03 badge", text(popw(ns_o, "promptChip").label))
+    check(text(popw(ns_o, "promptChip").label) == "Prompt open · 1:31", label, "1:31 badge", text(popw(ns_o, "promptChip").label))
     check(popw(ns_o, "prHelp") is None or not shown(popw(ns_o, "prHelp")), label, "MS/OS round omits prHelp")
     rn = rect(lua_o, popw(ns_o, "itN"))
     rb = rect(lua_o, popw(ns_o, "itBind"))
@@ -4692,18 +4706,26 @@ def t_ml_popup_decided_layout(label):
     ic1 = rect(lua, popw(ns, "d1Ic").img)
     n1 = rect(lua, popw(ns, "d1N"))
     g1 = rect(lua, popw(ns, "d1Give"))
+    c1 = rect(lua, popw(ns, "d1Change"))
     t1 = rect(lua, popw(ns, "d1Tag"))
     check(text(popw(ns, "d1Give").label) == "Give to " + long_winner, label, "d1 Give button surname", text(popw(ns, "d1Give").label))
+    check(text(popw(ns, "d1Change").label) == "Change", label, "d1 Change button label", text(popw(ns, "d1Change").label))
     check(abs((n1[0] + n1[2]) - (pr[0] + pr[2] - 12)) < 2, label, "d1 item name spans full width to right padding", n1, pr)
     check(n1[1] + n1[3] <= g1[1], label, "d1 item name sits above Give button", n1, g1)
     check(n1[1] + n1[3] <= t1[1], label, "d1 item name sits above winner summary", n1, t1)
     check(abs((t1[1] + t1[3] / 2) - (g1[1] + g1[3] / 2)) <= 2, label, "d1 winner summary vertically aligned with Give button", t1, g1)
+    check(abs((c1[1] + c1[3] / 2) - (g1[1] + g1[3] / 2)) <= 2, label, "d1 Change aligned with Give", c1, g1)
+    check(c1[0] + c1[2] <= g1[0] - 4, label, "d1 Change sits left of Give with gap", c1, g1)
+    check(t1[0] + t1[2] <= c1[0] - 4, label, "d1 winner summary ends before Change with gap", t1, c1)
     check(t1[0] + t1[2] <= g1[0] - 4, label, "d1 winner summary ends before Give button with gap", t1, g1)
     check(g1[0] + g1[2] <= pr[0] + pr[2], label, "d1 Give button inside popup", g1, pr)
     check(not rects_overlap(ic1, n1), label, "d1 icon does not overlap item name", ic1, n1)
     check(not rects_overlap(ic1, t1), label, "d1 icon does not overlap winner summary", ic1, t1)
     check(not rects_overlap(n1, g1), label, "d1 item name does not overlap Give button", n1, g1)
+    check(not rects_overlap(n1, c1), label, "d1 item name does not overlap Change button", n1, c1)
     check(not rects_overlap(n1, t1), label, "d1 item name does not overlap winner summary", n1, t1)
+    check(not rects_overlap(t1, c1), label, "d1 winner summary does not overlap Change button", t1, c1)
+    check(not rects_overlap(c1, g1), label, "d1 Change button does not overlap Give button", c1, g1)
     check(not rects_overlap(t1, g1), label, "d1 winner summary does not overlap Give button", t1, g1)
     # Check decided summary text for MS roll (class-colored), Council, Bank
     tag1 = text(popw(ns, "d1Tag"))
@@ -4711,7 +4733,7 @@ def t_ml_popup_decided_layout(label):
     tag2 = text(popw(ns, "d2Tag"))
     check("Testtotem" in tag2 and "Council" in tag2, label, "d2 Council summary", tag2)
     tag3 = text(popw(ns, "d3Tag"))
-    check(tag3.startswith("Bank · ") and "Testtide" in tag3, label, "d3 Bank summary", tag3)
+    check(tag3.endswith(" · Bank") and "Testtide" in tag3, label, "d3 Bank summary", tag3)
 
     # 3. Other decision types: OS roll, rank-roll tied, rank-roll single, disenchant, override
     ev(lua, """function(ns, wname)
@@ -4723,7 +4745,7 @@ def t_ml_popup_decided_layout(label):
     end""", ns, long_winner)
     check(long_winner in text(popw(ns, "d1Tag")) and "OS 62" in text(popw(ns, "d1Tag")), label, "d1 OS roll summary", text(popw(ns, "d1Tag")))
     check("Testaxe" in text(popw(ns, "d2Tag")) and "Rank 1 · Roll 84" in text(popw(ns, "d2Tag")), label, "d2 rank roll summary", text(popw(ns, "d2Tag")))
-    check(text(popw(ns, "d3Tag")).startswith("Disenchant · ") and "Testfrost" in text(popw(ns, "d3Tag")), label, "d3 Disenchant summary", text(popw(ns, "d3Tag")))
+    check(text(popw(ns, "d3Tag")).endswith(" · Disenchant") and "Testfrost" in text(popw(ns, "d3Tag")), label, "d3 Disenchant summary", text(popw(ns, "d3Tag")))
 
     ev(lua, """function(ns)
       local rows = ns.loot.current().rows
@@ -4738,20 +4760,234 @@ def t_ml_popup_decided_layout(label):
     check(not errors(ns), label, "decided layout errors", errors(ns))
 
 
+def t_ml_popup_change_decided(label):
+    """Change a decided loot item before it is given (mockups 02..06): Change button left of Give, reopened choices
+    without Roll again or Override, BoP disables Bank, required note on destination change, Save records without giving,
+    Cancel keeps decision unchanged, prefilled existing note, Change stays until given and disappears once given."""
+    lua, ns = F._ml_rt(label)
+    F.loot_frame(lua)
+    F.ml_loot(lua, [F.BINDINGS, F.CAPE])
+    pop = ns.ui.popup
+    check(shown(pop), label, "chg: popup shown")
+
+    # Finish an MS/OS roll on the BoE item (F.BINDINGS, slot 1) with MS 84, MS 61, OS 77, and a Pass
+    k_boe = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.k end end end" % F.BINDINGS, ns)
+    k_bop = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.k end end end" % F.CAPE, ns)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_boe)
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testaxe rolls 84 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testblade rolls 61 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testtotem rolls 77 (1-99)")
+    ev(lua, "function(ns) ns.ml.onPass('Testtide') end", ns)
+    lua.globals().E2E_ADVANCE(31)
+    ev(lua, "function(ns) ns.ml.expirePrompts() end", ns)
+    # Also decide the BoP item (F.CAPE) so every item is decided
+    ev(lua, "function(ns, k) ns.ml.record(k, { decision = 'ms-roll', name = 'Testaxe', reason = 'Early test decision.' }) end", ns, k_bop)
+    ns.ui.drawPopup()
+
+    # Mockup 2: decided row has gold-outlined Change button left of Give
+    check(text(popw(ns, "title")) == "Ragnaros · every item decided", label, "chg: title every item decided", text(popw(ns, "title")))
+    check(shown(popw(ns, "d1Change")) and text(popw(ns, "d1Change").label) == "Change", label, "chg: d1 Change shown")
+    check(popw(ns, "d1Change").variant == "gold", label, "chg: d1 Change gold variant", popw(ns, "d1Change").variant)
+    check(shown(popw(ns, "d1Give")) and text(popw(ns, "d1Give").label) == "Give to Testaxe", label, "chg: d1 Give to Testaxe")
+    cr1, gr1 = rect(lua, popw(ns, "d1Change")), rect(lua, popw(ns, "d1Give"))
+    check(cr1[0] + cr1[2] <= gr1[0] - 4 and not rects_overlap(cr1, gr1), label, "chg: Change left of Give", cr1, gr1)
+    check(not text_problems(lua, ns), label, "chg: mockup 2 text_problems", text_problems(lua, ns))
+
+    # Mockup 3: click Change on BoE item -> reopens choices in popup
+    click(popw(ns, "d1Change"))
+    check(text(popw(ns, "itN")) == "[Arcanist Bindings]" and text(popw(ns, "itBind")) == "Binds when equipped",
+          label, "chg: reopened BoE header", text(popw(ns, "itN")), text(popw(ns, "itBind")))
+    check(shown(popw(ns, "chCancel")) and text(popw(ns, "chCancel").label) == "Cancel", label, "chg: Cancel button shown")
+    dec_txt = text(popw(ns, "chDecided"))
+    check("Decided:" in dec_txt and "Testaxe" in dec_txt and "MS 84" in dec_txt and "still on the corpse, not given yet" in dec_txt,
+          label, "chg: decided status line", dec_txt)
+    check(text(popw(ns, "chRollsSec")) == "ROLLS HEARD" and text(popw(ns, "chRollsSecR")) == "Any MS roll beats every OS roll",
+          label, "chg: rolls heard header")
+    # Roller 1 (Testaxe, MS 84) -> Recorded winner, no Pick
+    check(text(popw(ns, "chR1N")) == "Testaxe" and text(popw(ns, "chR1K").label) == "MS" and text(popw(ns, "chR1V")) == "84",
+          label, "chg: roller 1 Testaxe MS 84")
+    check(shown(popw(ns, "chR1Win")) and text(popw(ns, "chR1Win")) == "Recorded winner", label, "chg: roller 1 Recorded winner")
+    check(popw(ns, "chR1Pick") is None or not shown(popw(ns, "chR1Pick")), label, "chg: no Pick on recorded winner")
+    # Roller 2 (Testblade, MS 61) & Roller 3 (Testtotem, OS 77) -> Pick buttons
+    check(text(popw(ns, "chR2N")) == "Testblade" and text(popw(ns, "chR2K").label) == "MS" and text(popw(ns, "chR2V")) == "61"
+          and shown(popw(ns, "chR2Pick")) and text(popw(ns, "chR2Pick").label) == "Pick",
+          label, "chg: roller 2 Pick")
+    check(text(popw(ns, "chR3N")) == "Testtotem" and text(popw(ns, "chR3K").label) == "OS" and text(popw(ns, "chR3V")) == "77"
+          and shown(popw(ns, "chR3Pick")) and text(popw(ns, "chR3Pick").label) == "Pick",
+          label, "chg: roller 3 Pick")
+    # Roller 4 (Testtide, Passed) -> Passed chip, no Pick
+    check(text(popw(ns, "chR4N")) == "Testtide" and text(popw(ns, "chR4K").label) == "Passed", label, "chg: roller 4 Passed")
+    check(popw(ns, "chR4Pick") is None or not shown(popw(ns, "chR4Pick")), label, "chg: no Pick on passer")
+    # Destination controls
+    check(text(popw(ns, "chDestSec")) == "DESTINATION" and text(popw(ns, "chDestSecR")) == "Another player, Bank or Disenchant",
+          label, "chg: destination header")
+    check(text(popw(ns, "chDestDD").label) == "Pick a raid member", label, "chg: dropdown placeholder")
+    bank_b, de_b = popw(ns, "chBank"), popw(ns, "chDe")
+    check(bank_b.IsEnabled(bank_b) and "Bank" in text(bank_b.c.w.l) and text(bank_b.c.w.w) == "Testtide", label, "chg: BoE Bank enabled")
+    check(de_b.IsEnabled(de_b) and "Disenchant" in text(de_b.c.w.l) and text(de_b.c.w.w) == "Testfrost", label, "chg: DE enabled")
+    check(shown(popw(ns, "chTracker")) and text(popw(ns, "chTracker").label) == "Open loot tracker", label, "chg: Open loot tracker link")
+    # Note + Save disabled initially
+    check("optional unless the destination changes" in text(popw(ns, "chNoteL")), label, "chg: optional note label")
+    check(text(popw(ns, "chNoteR")) == "Visible to members once wishlists lock", label, "chg: note right hint")
+    save_b = popw(ns, "chSave")
+    check(shown(save_b) and not save_b.IsEnabled(save_b), label, "chg: Save disabled when nothing changed")
+    check(text(popw(ns, "chSaveSub")) == "Save records the new decision. Nothing is given until you press Give.",
+          label, "chg: Save helper copy")
+    # Verify NO Roll again and NO Override anywhere in the popup
+    bad_btns = ev(lua, """function(ns)
+      local out = {}
+      for k, w in pairs(ns.ui.popup.c.w) do
+        if w and w.IsShown and w:IsShown() and w.label and w.label.GetText then
+          local t = (w.label:GetText() or ""):lower()
+          if t:find("roll again", 1, true) or t:find("override", 1, true) or t:find("start ms", 1, true) then
+            out[#out + 1] = k .. ":" .. t
+          end
+        end
+      end
+      return out
+    end""", ns)
+    check(len(F._py(bad_btns)) == 0, label, "chg: no Roll again / Start MS / Override buttons", F._py(bad_btns))
+    check(popw(ns, "msos") is None or not shown(popw(ns, "msos")), label, "chg: msos hidden")
+    check(popw(ns, "override") is None or not shown(popw(ns, "override")), label, "chg: override hidden")
+    check(not text_problems(lua, ns), label, "chg: mockup 3 text_problems", text_problems(lua, ns))
+
+    # Picking the SAME recorded winner from Destination dropdown keeps Save disabled even with a note
+    click(popw(ns, "chDestDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testaxe') end", ns))
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.popup.c.w.chNote, 'Same person note.') end", ns)
+    check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save stays disabled for same destination")
+
+    # Cancel after selecting another roller + note changes nothing
+    click(popw(ns, "chR2Pick"))
+    check(popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save enabled when destination changed + note filled")
+    click(popw(ns, "chCancel"))
+    check(shown(popw(ns, "d1Give")) and text(popw(ns, "d1Give").label) == "Give to Testaxe", label, "chg: Cancel returns to decided list")
+    r_after_cancel = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) return { d = r.decision, w = r.wname, note = r.note, reason = r.reason } end", ns, k_boe))
+    check(r_after_cancel == {"d": "ms-roll", "w": "Testaxe"}, label, "chg: Cancel left row untouched", r_after_cancel)
+
+    # Mockup 3b: BoP item disables Bank with "Bank · bind-on-equip only"
+    click(popw(ns, "d2Change"))
+    check(text(popw(ns, "itN")) == "[Dragon's Blood Cape]" and text(popw(ns, "itBind")) == "Binds when picked up",
+          label, "chg: BoP reopened header")
+    bop_bank = popw(ns, "chBank")
+    check(not bop_bank.IsEnabled(bop_bank) and text(bop_bank.c.w.l) == "Bank · bind-on-equip only",
+          label, "chg: BoP Bank disabled with bind-on-equip only", text(bop_bank.c.w.l))
+    check(not text_problems(lua, ns), label, "chg: mockup 3b text_problems", text_problems(lua, ns))
+    click(popw(ns, "chCancel"))
+
+    # Mockup 4: reopen BoE item, click Disenchant -> dropdown updates, note required, Save stays off while note empty
+    click(popw(ns, "d1Change"))
+    click(popw(ns, "chDe"))
+    check("Disenchant · " in text(popw(ns, "chDestDD").label) and "Testfrost" in text(popw(ns, "chDestDD").label),
+          label, "chg: mockup 4 dropdown reads Disenchant · enchanter", text(popw(ns, "chDestDD").label))
+    check(shown(popw(ns, "chDestDD").ic), label, "chg: mockup 4 dropdown shows Disenchant icon")
+    check("required: why it changes" in text(popw(ns, "chNoteL")), label, "chg: mockup 4 note required label", text(popw(ns, "chNoteL")))
+    check(text(popw(ns, "chNote").ph) == "Why it goes to Disenchant instead of Testaxe",
+          label, "chg: mockup 4 placeholder", text(popw(ns, "chNote").ph))
+    check(shown(popw(ns, "chNoteWarn")) and text(popw(ns, "chNoteWarn")) == "Save stays off until the note says why.",
+          label, "chg: mockup 4 Save stays off warning")
+    check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: mockup 4 Save disabled with empty note")
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.popup.c.w.chNote, '   ') end", ns)
+    check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save stays disabled with whitespace note")
+    check(not text_problems(lua, ns), label, "chg: mockup 4 text_problems", text_problems(lua, ns))
+
+    # Mockup 5: fill note -> warning hides, Save enabled
+    note_text = "Nobody needed it. Testaxe said he did not need it."
+    ev(lua, "function(ns, t) E2E_TYPE(ns.ui.popup.c.w.chNote, t) end", ns, note_text)
+    check(popw(ns, "chNoteWarn") is None or not shown(popw(ns, "chNoteWarn")), label, "chg: mockup 5 warning hidden")
+    check(popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: mockup 5 Save enabled")
+    check(not text_problems(lua, ns), label, "chg: mockup 5 text_problems", text_problems(lua, ns))
+
+    # Mockup 6: click Save -> back on decided list, new decision recorded, nothing given, Change still present
+    click(popw(ns, "chSave"))
+    check(len(F._py(lua.globals().E2E_GIVEN)) == 0, label, "chg: mockup 6 Save did not give item")
+    tag1 = text(popw(ns, "d1Tag"))
+    check("Testfrost" in tag1 and tag1.endswith(" · Disenchant") and "Override" not in tag1,
+          label, "chg: mockup 6 row shows enchanter · Disenchant", tag1)
+    check(text(popw(ns, "d1Give").label) == "Give to Testfrost", label, "chg: mockup 6 Give to enchanter")
+    check(shown(popw(ns, "d1Change")), label, "chg: mockup 6 Change still present after Save")
+    r_saved = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { d = r.decision, m = r.method, w = r.wname, f = r.overFrom, rs = r.reason, n = r.note, dt = dt, g = g } end", ns, k_boe))
+    check(r_saved == {"d": "disenchant", "m": "DE", "w": "Testfrost", "n": note_text, "dt": "Disenchant"},
+          label, "chg: loot tracker row updated cleanly as Disenchant (no override)", r_saved)
+    check(not text_problems(lua, ns), label, "chg: mockup 6 text_problems", text_problems(lua, ns))
+
+    # Existing note is prefilled on reopen and counts as filled once destination changes (Pick MS roller Testblade)
+    click(popw(ns, "d1Change"))
+    check(popw(ns, "chNote").GetText(popw(ns, "chNote")) == note_text, label, "chg: existing note prefilled")
+    check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save disabled before changing destination")
+    click(popw(ns, "chR2Pick"))
+    check(popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: prefilled note enables Save on Pick")
+    click(popw(ns, "chSave"))
+    tag_ms = text(popw(ns, "d1Tag"))
+    check("Testblade" in tag_ms and tag_ms.endswith(" · MS 61") and "Override" not in tag_ms,
+          label, "chg: decided row after Pick MS roller reads Testblade · MS 61 (not Override)", tag_ms)
+    trk_ms = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g, d = r.decision, roll = r.roll, f = r.overFrom, rs = r.reason, n = r.note } end", ns, k_boe))
+    check(trk_ms == {"dt": "MS roll · 61", "d": "ms-roll", "roll": 61, "n": note_text},
+          label, "chg: loot tracker shows MS roll · 61 (not Override / early)", trk_ms)
+    check(text(popw(ns, "d1Give").label) == "Give to Testblade", label, "chg: Give updated to picked roller")
+    check(len(F._py(lua.globals().E2E_GIVEN)) == 0, label, "chg: Save after Pick still did not give")
+    check(shown(popw(ns, "d1Change")), label, "chg: Change still present after second Save")
+
+    # Change to OS roller (Testtotem OS 77) -> decided row & tracker read OS 77, not Override
+    click(popw(ns, "d1Change"))
+    check("Testblade" in text(popw(ns, "chDecided")) and "MS 61" in text(popw(ns, "chDecided")) and "Override" not in text(popw(ns, "chDecided")),
+          label, "chg: reopened status line reads Testblade · MS 61", text(popw(ns, "chDecided")))
+    click(popw(ns, "chR3Pick"))
+    click(popw(ns, "chSave"))
+    tag_os = text(popw(ns, "d1Tag"))
+    check("Testtotem" in tag_os and tag_os.endswith(" · OS 77") and "Override" not in tag_os,
+          label, "chg: decided row after Pick OS roller reads Testtotem · OS 77 (not Override)", tag_os)
+    trk_os = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g } end", ns, k_boe))
+    check(trk_os == {"dt": "OS roll · 77"}, label, "chg: loot tracker shows OS roll · 77", trk_os)
+
+    # Change via Destination dropdown to a raid member who did not roll (Testfrost) -> reads Testfrost · MS, not Override
+    click(popw(ns, "d1Change"))
+    click(popw(ns, "chDestDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testfrost') end", ns))
+    click(popw(ns, "chSave"))
+    tag_dd = text(popw(ns, "d1Tag"))
+    check("Testfrost" in tag_dd and tag_dd.endswith(" · MS") and "Override" not in tag_dd,
+          label, "chg: decided row after dropdown player reads Testfrost · MS (not Override)", tag_dd)
+    trk_dd = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g } end", ns, k_boe))
+    check(trk_dd == {"dt": "MS roll"}, label, "chg: loot tracker shows MS roll (not Override)", trk_dd)
+
+    # Switch back to Testblade and Give item -> GiveMasterLoot targets Testblade -> after CHAT_MSG_LOOT, Change is hidden -> after LOOT_SLOT_CLEARED, item leaves popup
+    click(popw(ns, "d1Change"))
+    click(popw(ns, "chR2Pick"))
+    click(popw(ns, "chSave"))
+    check(text(popw(ns, "d1Give").label) == "Give to Testblade", label, "chg: Give back to Testblade")
+    click(popw(ns, "d1Give"))
+    given = F._py(lua.globals().E2E_GIVEN)
+    check(len(given) == 1 and given[0]["slot"] == 1, label, "chg: Give calls GiveMasterLoot", given)
+    lua.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testblade receives loot: |cffa335ee|Hitem:%d:0:0:0|h[Arcanist Bindings]|h|r." % F.BINDINGS)
+    check(popw(ns, "d1Change") is None or not shown(popw(ns, "d1Change")), label, "chg: Change hidden once item is given (looted)")
+    lua.globals().E2E_FIRE("LOOT_SLOT_CLEARED", 1)
+    check(text(popw(ns, "d1N")) == "[Dragon's Blood Cape]", label, "chg: cleared item leaves decided list", text(popw(ns, "d1N")))
+    check(not errors(ns), label, "chg: zero UI errors", errors(ns))
+
+
 def t_ml_frame_backdrop(label):
-    """MasterLooterFrame polish adds an opaque dark backdrop and DIALOG strata when present, and is a no-op when absent."""
+    """MasterLooterFrame polish adds an opaque dark child-frame backdrop above Blizzard's Bg and DIALOG strata when present, and is a no-op when absent."""
     # 1. Absent MasterLooterFrame: login and ADDON_LOADED succeed with no errors.
     lua0, ns0 = harness.new(label, strict=True)
     harness.login(lua0)
     lua0.globals().E2E_FIRE("ADDON_LOADED", "Blizzard_LootFrame")
     check(not errors(ns0), label, "ml frame absent: no errors", errors(ns0))
 
-    # 2. Present MasterLooterFrame (initially hidden, MEDIUM strata): HookScript("OnShow") applies backdrop + DIALOG.
+    # 2. Present MasterLooterFrame (initially hidden, MEDIUM strata, with Blizzard Bg on BACKGROUND -6 and a child button):
+    #    HookScript("OnShow") + MasterLooterFrame_Show apply an unnamed mouse-transparent child backdrop at f's level
+    #    (above f's own Bg regions, below child buttons at level + 1) and re-apply it on every show.
     lua, ns = harness.new(label, strict=True)
     lua.execute("""
       local f = CreateFrame("Frame", "MasterLooterFrame", UIParent)
       f:SetSize(180, 220)
       f:SetFrameStrata("MEDIUM")
+      local blizzBg = f:CreateTexture(nil, "BACKGROUND", nil, -6)
+      blizzBg:SetAllPoints(f)
+      E2E_ML_BLIZZ_BG = blizzBg
+      local btn = CreateFrame("Button", nil, f)
+      btn:SetSize(120, 20)
+      E2E_ML_BTN = btn
       f:Hide()
       E2E_ORIG_ONSHOW = 0
       f:SetScript("OnShow", function() E2E_ORIG_ONSHOW = E2E_ORIG_ONSHOW + 1 end)
@@ -4760,30 +4996,68 @@ def t_ml_frame_backdrop(label):
     harness.login(lua)
     res = list(ev(lua, """function()
       local f = MasterLooterFrame
-      local before = f:GetNumRegions()
+      local btn = E2E_ML_BTN
+      local beforeChildren, beforeRegions = f:GetNumChildren(), f:GetNumRegions()
       MasterLooterFrame_Show()
-      local after1 = f:GetNumRegions()
+      local after1Children, after1Regions = f:GetNumChildren(), f:GetNumRegions()
+      local bg
+      for i = 1, f:GetNumChildren() do
+        local c = select(i, f:GetChildren())
+        if c ~= btn then bg = c end
+      end
+      local tex = bg and select(1, bg:GetRegions()) or nil
+      local p1, rp1, x1, y1, p2, rp2, x2, y2
+      if bg then
+        p1, _, rp1, x1, y1 = bg:GetPoint(1)
+        p2, _, rp2, x2, y2 = bg:GetPoint(2)
+      end
+      local colA = tex and tex._color and tex._color[4] or 0
+      local bgName = bg and bg:GetName() or nil
+      local bgMouse = bg and bg:IsMouseEnabled() or false
+      local bgWheel = bg and bg:IsMouseWheelEnabled() or false
+      local fLvl = f:GetFrameLevel()
+      local bgLvl = bg and bg:GetFrameLevel() or -1
+      local btnLvl = btn:GetFrameLevel()
+      local bgStrata = bg and bg:GetFrameStrata() or ""
+
+      -- Simulate a UI skin hiding/fading the backdrop, enabling mouse, changing level, and lowering strata.
+      if bg then
+        bg:Hide()
+        bg:SetAlpha(0)
+        bg:EnableMouse(true)
+        bg:SetFrameLevel(btnLvl + 5)
+      end
+      if tex then
+        tex:Hide()
+        tex:SetAlpha(0)
+      end
+      f:SetFrameStrata("LOW")
       f:Hide()
       MasterLooterFrame_Show()
-      local after2 = f:GetNumRegions()
-      local tex = select(1, f:GetRegions())
-      local layer, sub
-      local p1, rp1, x1, y1, p2, rp2, x2, y2
-      if tex then
-        layer, sub = tex:GetDrawLayer()
-        p1, _, rp1, x1, y1 = tex:GetPoint(1)
-        p2, _, rp2, x2, y2 = tex:GetPoint(2)
-      end
-      local a = tex and tex._color and tex._color[4] or 0
-      return before, after1, after2, f:GetFrameStrata(), layer, sub, a, E2E_ORIG_ONSHOW, p1, x1, y1, p2, x2, y2
+      local after2Children = f:GetNumChildren()
+      local restoredShown = (bg and bg:IsShown() and tex and tex:IsShown()) and true or false
+      local restoredAlpha = (bg and bg:GetAlpha() == 1 and tex and tex:GetAlpha() == 1) and true or false
+      local restoredColA = tex and tex._color and tex._color[4] or 0
+      local restoredMouse = bg and bg:IsMouseEnabled() or false
+      local restoredBgLvl = bg and bg:GetFrameLevel() or -1
+      return beforeChildren, after1Children, after2Children, beforeRegions, after1Regions,
+             f:GetFrameStrata(), bgStrata, bgName == nil, bgMouse, bgWheel,
+             fLvl, bgLvl, btnLvl, colA, E2E_ORIG_ONSHOW,
+             p1, x1, y1, p2, x2, y2,
+             restoredShown, restoredAlpha, restoredColA, restoredMouse, restoredBgLvl
     end"""))
-    check(res[0] == 0 and res[1] == 1 and res[2] == 1, label, "ml frame creates exactly one backdrop texture", res[:3])
-    check(res[3] == "DIALOG", label, "ml frame strata raised to DIALOG", res[3])
-    check(res[4] == "BACKGROUND" and res[5] == -8, label, "ml frame backdrop on BACKGROUND -8", res[4], res[5])
-    check(res[6] >= 0.95, label, "ml frame backdrop alpha high", res[6])
-    check(res[7] == 2, label, "ml frame original OnShow preserved", res[7])
-    check((res[8], res[9], res[10]) == ("TOPLEFT", 4, -4) and (res[11], res[12], res[13]) == ("BOTTOMRIGHT", -4, 4),
-          label, "ml frame backdrop inset 4 px inside border", res[8:])
+    check(res[0] == 1 and res[1] == 2 and res[2] == 2, label, "ml frame creates exactly one child backdrop frame", res[:3])
+    check(res[3] == 1 and res[4] == 1, label, "ml frame does not add texture regions directly onto MasterLooterFrame", res[3:5])
+    check(res[5] == "DIALOG" and res[6] == "DIALOG", label, "ml frame and backdrop strata raised to DIALOG", res[5:7])
+    check(res[7] is True, label, "ml frame backdrop child is unnamed", res[7])
+    check(res[8] is False and res[9] is False, label, "ml frame backdrop is not mouse or wheel enabled", res[8:10])
+    check(res[11] == res[10] and res[11] < res[12], label, "ml frame backdrop sits at parent level (above Blizzard Bg) and below child buttons", res[10:13])
+    check(res[13] >= 0.95, label, "ml frame backdrop alpha high", res[13])
+    check(res[14] == 2, label, "ml frame original OnShow preserved", res[14])
+    check((res[15], res[16], res[17]) == ("TOPLEFT", 4, -4) and (res[18], res[19], res[20]) == ("BOTTOMRIGHT", -4, 4),
+          label, "ml frame backdrop inset 4 px inside border", res[15:21])
+    check(res[21] is True and res[22] is True and res[23] >= 0.95 and res[24] is False and res[25] == res[10],
+          label, "ml frame backdrop restored on re-show after hide/fade/strata/level changes", res[21:26])
     check(not errors(ns), label, "ml frame present: no errors", errors(ns))
 
     # 3. Already-shown MasterLooterFrame loaded via ADDON_LOADED + SetTexture fallback when SetColorTexture is absent.
@@ -4793,18 +5067,25 @@ def t_ml_frame_backdrop(label):
       local f = CreateFrame("Frame", "MasterLooterFrame", UIParent)
       f:SetSize(180, 220)
       f:SetFrameStrata("LOW")
-      local origCreate = f.CreateTexture
-      f.CreateTexture = function(self, ...)
-        local t = origCreate(self, ...)
-        t.SetColorTexture = false
-        return t
+      local origCreateFrame = CreateFrame
+      CreateFrame = function(...)
+        local fr = origCreateFrame(...)
+        local origCreateTex = fr.CreateTexture
+        fr.CreateTexture = function(self, ...)
+          local t = origCreateTex(self, ...)
+          t.SetColorTexture = false
+          return t
+        end
+        return fr
       end
       f:Show()
       E2E_FIRE("ADDON_LOADED", "Blizzard_LootFrame")
-      local tex = select(1, f:GetRegions())
+      CreateFrame = origCreateFrame
+      local bg = select(1, f:GetChildren())
+      local tex = bg and select(1, bg:GetRegions()) or nil
       local va = 0
       if tex then _, _, _, va = tex:GetVertexColor() end
-      return f:GetNumRegions(), f:GetFrameStrata(), tex and tex:GetTexture(), va or 0
+      return f:GetNumChildren(), f:GetFrameStrata(), tex and tex:GetTexture(), va or 0
     end"""))
     check(res2[0] == 1 and res2[1] == "DIALOG", label, "ml frame already-shown via ADDON_LOADED", res2[:2])
     check(res2[2] == "Interface\\Buttons\\WHITE8X8" and res2[3] >= 0.95, label, "ml frame SetTexture fallback", res2[2:])
@@ -5152,7 +5433,7 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
     check(shown(bp) and shown(bagw(ns, "tabDecideBar")), label, "roll-winner: auto-opens on Decide after Loot all to me")
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testwinner Two rolls 94 (1-100)")
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
           label, "roll-winner: auto-switches to Ready to trade · 1 when roll finishes", text(bagw(ns, "tabTrade")))
     check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
@@ -5339,7 +5620,7 @@ def t_ml_bag_msos_award_and_recipe(label):
       local db = ns.db()
       db.settings.banker = "Testbank Two"
       db.settings.enchanter = "Testml One"
-      E2E_FIRE("START_LOOT_ROLL", 1, 150000) -- 2:30 roll timer
+      E2E_FIRE("START_LOOT_ROLL", 1, 150000) -- 2:30 client roll timer (1:15 halved)
       E2E_IN_RANGE = { raid2 = true }
       CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
       InitiateTrade = function(u) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = u end
@@ -5366,7 +5647,7 @@ def t_ml_bag_msos_award_and_recipe(label):
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
-    # Resolves immediately without waiting 2:30 -> switches straight to Ready to trade · 1!
+    # Resolves immediately without waiting 1:15 -> switches straight to Ready to trade · 1!
     check(shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabDecide")) == "Decide · 0"
           and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
           label, "A-repro: 2-person MS/OS resolves immediately and switches to Ready to trade · 1",
@@ -5531,7 +5812,7 @@ def t_ml_bag_timer_expiry(label):
       local db = ns.db()
       db.settings.banker = "Testbank Two"
       db.settings.enchanter = "Testml One"
-      E2E_FIRE("START_LOOT_ROLL", 1, 180000) -- 3-minute roll timer
+      E2E_FIRE("START_LOOT_ROLL", 1, 180000) -- 3-minute client roll timer (90s halved)
       E2E_IN_RANGE = { raid2 = true }
       CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
       InitiateTrade = function(u) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = u end
@@ -5554,7 +5835,7 @@ def t_ml_bag_timer_expiry(label):
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
     check(text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
           label, "timer-expiry-1: still open waiting for timer")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
           and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
           label, "timer-expiry-1: timer expiry switches to Ready to trade · 1",
@@ -5581,7 +5862,7 @@ def t_ml_bag_timer_expiry(label):
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
     ns.ui.hideBagQueue()
     check(not shown(bp), label, "timer-expiry-1b: dialog closed before expiry")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "timer-expiry-1b: timer expiry auto-opens Ready to trade · 1")
@@ -5605,7 +5886,7 @@ def t_ml_bag_timer_expiry(label):
     end""", ns)
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
-    lua.globals().E2E_ADVANCE(183)
+    lua.globals().E2E_ADVANCE(93)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "timer-expiry-2: ticker expiry cleanly switches to Ready to trade · 1 without corruption")
@@ -5641,7 +5922,7 @@ def t_ml_bag_timer_expiry(label):
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
           and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
           and text(bagw(ns, "tr1Name")) == "Testbank Two",
@@ -5671,7 +5952,7 @@ def t_ml_bag_timer_expiry(label):
     click(popw(ns, "lootSelf"))
     ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
     click(bagw(ns, "msos"))
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabDecideBar"))
           and text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
           label, "timer-expiry-4: no rolls keeps item in Decide · 1",
@@ -5687,7 +5968,7 @@ def t_ml_bag_timer_expiry(label):
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 84 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 12 (1-100)")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     counts5 = F._py(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
     check(not shown(bp) and counts5 == {"total": 0, "pending": 0, "decided": 0},
           label, "timer-expiry-5: ML winning completes without trade and auto-closes empty dialog", counts5)
@@ -5711,7 +5992,7 @@ def t_ml_bag_timer_expiry(label):
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 73 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 19 (1-100)")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
           and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and text(bagw(ns, "tr1I1N")) == "[Recipe: Flask of Titans]"
@@ -5785,11 +6066,503 @@ def t_ml_priest_warlock_popup_and_timer(label):
     check(not errors(ns_ml) and not errors(ns_wl), label, "pw-ui: zero errors", errors(ns_ml), errors(ns_wl))
 
 
+def rect_covers(outer, inner, tol=1.5):
+    return (outer[0] <= inner[0] + tol and outer[1] <= inner[1] + tol
+            and outer[0] + outer[2] >= inner[0] + inner[2] - tol
+            and outer[1] + outer[3] >= inner[1] + inner[3] - tol)
+
+
+def tip_source(lua):
+    return ev(lua, "function() local s = GameTooltip._itemSource return s and s.kind or nil end")
+
+
+def t_item_tooltip_helper_priority(label):
+    """K.fillItemTooltip priority: corpse loot slot (open & matching) > bag slot > full hyperlink > item ID > name fallback;
+    clears stale lines, guards missing/failing APIs, flips anchor near screen right edge, restores scale."""
+    lua, ns = F.build(label, "ml-e")
+    tip = lua.globals().GameTooltip
+    K = ns.ui.K
+    ev(lua, """function(ns)
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 18821, hyperlink = "|cffa335ee|Hitem:18821:1894:0:0:0:0:0:0:60|h[Quick Strike Ring]|h|r", isLocked = false, stackCount = 1 },
+          [2] = { itemID = 19137, hyperlink = "|cffa335ee|Hitem:19137:0:0:0:0:0:0:0:60|h[Onslaught Girdle]|h|r", isLocked = true, stackCount = 1 },
+        }
+      }
+      C_Container = {
+        GetContainerNumSlots = function(b) return E2E_BAGS[b] and 4 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] or nil end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink or nil end,
+      }
+    end""", ns)
+    # 1. Corpse loot slot wins while loot window is open and slot matches
+    res = list(ev(lua, """function(ns)
+      GameTooltip:SetOwner(UIParent, "ANCHOR_RIGHT")
+      GameTooltip:AddLine("STALE LINE", 1, 0, 0)
+      local ps = ns.loot.popupState()
+      local it = ps.items[1]
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { slot = it.slot, k = it.k, bag = 0, bagSlot = 1,
+        link = "|cffa335ee|Hitem:18821:1894:0:0:0:0:0:0:60|h[Quick Strike Ring]|h|r", item = it.item, name = it.name, quality = 4 })
+      return ok, src, GameTooltip:NumLines(), GameTooltip:GetLine(1):GetText(), GameTooltip._itemSource and GameTooltip._itemSource.kind
+    end""", ns))
+    check(res[0] is True and res[1] == "loot" and res[2] == 1 and "STALE" not in str(res[3]) and res[4] == "loot",
+          label, "priority-1 SetLootItem wins & clears stale line", res)
+
+    # 1b. SetLootSlot fallback when SetLootItem is unavailable
+    res1b = list(ev(lua, """function(ns)
+      GameTooltip.SetLootItem = false
+      local ps = ns.loot.popupState()
+      local it = ps.items[1]
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { slot = it.slot, k = it.k, item = it.item, name = it.name })
+      GameTooltip.SetLootItem = nil
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind
+    end""", ns))
+    check(res1b == [True, "loot", "lootSlot"], label, "priority-1b SetLootSlot fallback", res1b)
+
+    # 1c. Slot holding a different item is rejected -> falls through to bag slot (Priority 2)
+    res2 = list(ev(lua, """function(ns)
+      local ps = ns.loot.popupState()
+      local it = ps.items[1]
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { slot = it.slot, bag = 0, bagSlot = 1,
+        link = "|cffa335ee|Hitem:18821:1894:0:0:0:0:0:0:60|h[Quick Strike Ring]|h|r", item = 18821, name = "Quick Strike Ring", quality = 4 })
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.bag, GameTooltip._itemSource and GameTooltip._itemSource.slot
+    end""", ns))
+    check(res2 == [True, "bag", "bag", 0, 1], label, "priority-2 SetBagItem when corpse slot mismatches", res2)
+
+    # 2b. Locked bag item resolved via inBag=true still uses SetBagItem
+    res2b = list(ev(lua, """function(ns)
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { inBag = true, item = 19137, name = "Onslaught Girdle", quality = 4 })
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.slot
+    end""", ns))
+    check(res2b == [True, "bag", "bag", 2], label, "priority-2b locked bag item resolved via inBag=true", res2b)
+
+    # 3. Full stored item link (preserves enchants/suffixes) when neither corpse slot nor bag slot applies
+    full_link = "|cffa335ee|Hitem:18821:1894:0:0:0:0:1234:0:60|h[Quick Strike Ring]|h|r"
+    res3 = list(ev(lua, """function(ns, lnk)
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { link = lnk, item = 18821, name = "Quick Strike Ring", quality = 4 })
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.link
+    end""", ns, full_link))
+    check(res3 == [True, "link", "hyperlink", full_link], label, "priority-3 full hyperlink preserves enchant/suffix", res3)
+
+    # 4a. Numeric item ID -> SetItemByID
+    res4a = list(ev(lua, """function(ns)
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { item = 17103, name = "Azuresong Mageblade", quality = 4 })
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.id
+    end""", ns))
+    check(res4a == [True, "id", "itemID", 17103], label, "priority-4a SetItemByID", res4a)
+
+    # 4b. Numeric item ID -> SetHyperlink("item:"..id) when SetItemByID is missing or raises
+    res4b = list(ev(lua, """function(ns)
+      local orig = GameTooltip.SetItemByID
+      GameTooltip.SetItemByID = function() error("no SetItemByID") end
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { item = 17103, name = "Azuresong Mageblade", quality = 4 })
+      GameTooltip.SetItemByID = orig
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.link
+    end""", ns))
+    check(res4b == [True, "id-link", "hyperlink", "item:17103"], label, "priority-4b SetHyperlink item:id fallback on SetItemByID error", res4b)
+
+    # 5. Name fallback when all item tooltip APIs are absent or fail
+    res5 = list(ev(lua, """function(ns)
+      GameTooltip.SetLootItem, GameTooltip.SetLootSlot, GameTooltip.SetBagItem, GameTooltip.SetHyperlink, GameTooltip.SetItemByID = false, false, false, false, false
+      GameTooltip:AddLine("STALE", 1, 0, 0)
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { item = 17103, name = "Azuresong Mageblade", quality = 4 })
+      GameTooltip.SetLootItem, GameTooltip.SetLootSlot, GameTooltip.SetBagItem, GameTooltip.SetHyperlink, GameTooltip.SetItemByID = nil, nil, nil, nil, nil
+      return ok, src, GameTooltip:NumLines(), GameTooltip:GetLine(1):GetText()
+    end""", ns))
+    check(res5 == [True, "name", 1, "Azuresong Mageblade"], label, "priority-5 name fallback clears stale lines", res5)
+
+    # Anchor flips to ANCHOR_LEFT near right edge of screen, stays ANCHOR_RIGHT on left side
+    anchors = list(ev(lua, """function(ns)
+      local fL = CreateFrame("Frame", nil, UIParent)
+      fL:SetSize(100, 30) fL:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 100, -100)
+      local fR = CreateFrame("Frame", nil, UIParent)
+      fR:SetSize(100, 30) fR:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -20, -100)
+      return ns.ui.K.tipAnchor(fL), ns.ui.K.tipAnchor(fR)
+    end""", ns))
+    check(anchors == ["ANCHOR_RIGHT", "ANCHOR_LEFT"], label, "tipAnchor flips near right edge", anchors)
+    check(not errors(ns), label, "helper-priority zero errors", errors(ns))
+
+
+def t_item_tooltips_popups(label):
+    """Every popup item surface shows a hover GameTooltip without stealing clicks or blocking popup drag:
+    corpse popup (active, undecided queue, decided queue, Change view, Bank-disabled text tip preserved),
+    BagLootFrame (Decide active, Also-in-bags pending/decided, Ready-to-trade rows, drag preserved),
+    RollPrompt (expanded & minimized, drag preserved), and LootToast (hover & hide on fade)."""
+    lua, ns = F.build(label, "ml-e")
+    g = lua.globals()
+    tip = g.GameTooltip
+    pop = ns.ui.popup
+
+    # --- 1. Master-loot corpse popup: active item, undecided queue row, decided row ---
+    # Active item header (slot 1)
+    it_tip = popw(ns, "itTip")
+    check(shown(it_tip) and it_tip.IsMouseEnabled(it_tip), label, "corpse active item hit shown & mouse-enabled")
+    check(rect_covers(rect(lua, it_tip), rect(lua, popw(ns, "itIc").frame))
+          and rect_covers(rect(lua, it_tip), rect(lua, popw(ns, "itN"))),
+          label, "corpse active itTip covers icon and name")
+    check(not rects_overlap(rect(lua, it_tip), rect(lua, popw(ns, "lootSelf"))),
+          label, "corpse active itTip does not overlap Loot to me button")
+    g.E2E_ENTER(it_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and tip_source(lua) == "loot"
+          and "Dragon's Blood Cape" in text(tip.GetLine(tip, 1)),
+          label, "corpse active item tooltip filled from corpse loot slot", tip_source(lua), text(tip.GetLine(tip, 1)))
+    check(abs(tip.GetEffectiveScale(tip) - pop.GetEffectiveScale(pop)) < 1e-5, label, "corpse tooltip scale synced")
+    g.E2E_LEAVE(it_tip)
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "corpse tooltip hidden & scale restored on leave")
+
+    # Undecided queue row (slot 2)
+    q1_tip = popw(ns, "q1Tip")
+    check(shown(q1_tip) and rect_covers(rect(lua, q1_tip), rect(lua, popw(ns, "q1Ic").frame))
+          and rect_covers(rect(lua, q1_tip), rect(lua, popw(ns, "q1N"))),
+          label, "corpse queue q1Tip covers icon and name")
+    check(not rects_overlap(rect(lua, q1_tip), rect(lua, popw(ns, "q1Open"))),
+          label, "corpse queue q1Tip does not overlap Open button")
+    g.E2E_ENTER(q1_tip)
+    check(tip.IsVisible(tip) and tip_source(lua) == "loot" and "Sulfuras, Hand of Ragnaros" in text(tip.GetLine(tip, 1)),
+          label, "corpse queue row tooltip filled from loot slot", tip_source(lua), text(tip.GetLine(tip, 1)))
+    # Clicking Open still selects q1 and recycles/hides tooltip
+    click(popw(ns, "q1Open"))
+    check("Sulfuras, Hand of Ragnaros" in text(popw(ns, "itN")), label, "corpse queue Open click still works")
+    check(not tip.IsVisible(tip), label, "corpse queue tooltip hidden when row recycled")
+
+    # Bank-disabled text tooltip still works (Dragon's Blood Cape is BoP)
+    click(popw(ns, "q1Open"))  # back to Dragon's Blood Cape
+    g.E2E_ENTER(popw(ns, "bank"))
+    check(tip.IsVisible(tip) and text(tip.GetLine(tip, 1)) == "Bank", label, "Bank-disabled text tooltip preserved")
+    g.E2E_LEAVE(popw(ns, "bank"))
+
+    # Decided / not-yet-given row on corpse popup
+    ev(lua, """function(ns)
+      local ps = ns.loot.popupState()
+      ns.ml.record(ps.items[3].k, { decision = "ms-roll", name = "Testwar" })
+      ns.ui.drawPopup()
+    end""", ns)
+    d1_tip = popw(ns, "d1Tip")
+    check(shown(d1_tip) and rect_covers(rect(lua, d1_tip), rect(lua, popw(ns, "d1Ic").frame))
+          and rect_covers(rect(lua, d1_tip), rect(lua, popw(ns, "d1N"))),
+          label, "corpse decided d1Tip covers icon and name")
+    check(not rects_overlap(rect(lua, d1_tip), rect(lua, popw(ns, "d1Give"))),
+          label, "corpse decided d1Tip does not overlap Give button")
+    check(not rects_overlap(rect(lua, d1_tip), rect(lua, popw(ns, "d1Change"))),
+          label, "corpse decided d1Tip does not overlap Change button")
+    g.E2E_ENTER(d1_tip)
+    check(tip.IsVisible(tip) and tip_source(lua) == "loot" and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
+          label, "corpse decided row tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
+
+    # Change view for a decided item (clicking Change hides stale d1Tip; Change header has hover item tooltip)
+    click(popw(ns, "d1Change"))
+    check(not tip.IsVisible(tip), label, "opening Change view hides previous decided-row tooltip")
+    ch_tip = popw(ns, "itTip")
+    check(shown(ch_tip) and ch_tip.IsMouseEnabled(ch_tip), label, "Change view itTip shown & mouse-enabled")
+    check(rect_covers(rect(lua, ch_tip), rect(lua, popw(ns, "itIc").frame))
+          and rect_covers(rect(lua, ch_tip), rect(lua, popw(ns, "itN")))
+          and rect_covers(rect(lua, ch_tip), rect(lua, popw(ns, "itBind"))),
+          label, "Change view itTip covers icon, name, and bind text")
+    check(not rects_overlap(rect(lua, ch_tip), rect(lua, popw(ns, "chCancel"))),
+          label, "Change view itTip does not overlap Cancel button")
+    # Hovering Change view item header populates GameTooltip from corpse loot slot without stealing Note focus
+    ch_note = popw(ns, "chNote")
+    ch_note.SetFocus(ch_note)
+    g.E2E_ENTER(ch_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and tip_source(lua) == "loot"
+          and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
+          label, "Change view item tooltip filled from corpse loot slot", tip_source(lua), text(tip.GetLine(tip, 1)))
+    check(abs(tip.GetEffectiveScale(tip) - pop.GetEffectiveScale(pop)) < 1e-5, label, "Change view tooltip scale synced")
+    check(ch_note.HasFocus(ch_note), label, "Change view item tooltip hover does not steal Note focus")
+    g.E2E_LEAVE(ch_tip)
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "Change view tooltip hidden & scale restored on leave")
+    # Re-hover then click Cancel: returns to decided list and hides stale Change-view tooltip
+    g.E2E_ENTER(ch_tip)
+    check(tip.IsVisible(tip), label, "Change view tooltip visible before Cancel")
+    click(popw(ns, "chCancel"))
+    check(shown(popw(ns, "d1Change")) and not tip.IsVisible(tip),
+          label, "Cancel from Change view restores decided list and hides tooltip")
+    # Re-open Change view, hover, and hide popup: OnHide hides tooltip & restores scale
+    click(popw(ns, "d1Change"))
+    g.E2E_ENTER(popw(ns, "itTip"))
+    check(tip.IsVisible(tip), label, "Change view tooltip visible before popup Hide")
+    pop.Hide(pop)
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "corpse popup OnHide hides tooltip & restores scale")
+
+    # --- 2. In-bag decide/trade dialog (BagLootFrame) ---
+    ev(lua, """function(ns)
+      local s = ns.loot.current()
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 19137, hyperlink = "|cffa335ee|Hitem:19137:0:0:0:0:0:0:0:60|h[Onslaught Girdle]|h|r", isLocked = false, stackCount = 1 },
+          [2] = { itemID = 17063, hyperlink = "|cffa335ee|Hitem:17063:0:0:0:0:0:0:0:60|h[Band of Accuria]|h|r", isLocked = false, stackCount = 1 },
+          [3] = { itemID = 18821, hyperlink = "|cffa335ee|Hitem:18821:1894:0:0:0:0:0:0:60|h[Quick Strike Ring]|h|r", isLocked = true, stackCount = 1 },
+        }
+      }
+      C_Container = {
+        GetContainerNumSlots = function(b) return E2E_BAGS[b] and 4 or 0 end,
+        GetContainerItemInfo = function(b, slot) return E2E_BAGS[b] and E2E_BAGS[b][slot] or nil end,
+        GetContainerItemLink = function(b, slot) local x = E2E_BAGS[b] and E2E_BAGS[b][slot] return x and x.hyperlink or nil end,
+      }
+      local q = ns.db().loot.bagQueue
+      for i = #q, 1, -1 do table.remove(q, i) end
+      local me = UnitGUID("player")
+      q[1] = { id = "b1", rowKey = s.rows[1].k, ownerGuid = me, itemId = 19137, itemName = "Onslaught Girdle",
+               itemLink = E2E_BAGS[0][1].hyperlink, quality = 4, icon = 132506, isBoP = true, lootedAt = GetServerTime(), state = "pending" }
+      q[2] = { id = "b2", rowKey = s.rows[2].k, ownerGuid = me, itemId = 17063, itemName = "Band of Accuria",
+               itemLink = E2E_BAGS[0][2].hyperlink, quality = 4, icon = 133396, isBoP = true, lootedAt = GetServerTime(), state = "pending" }
+      q[3] = { id = "b3", rowKey = s.rows[3].k, ownerGuid = me, itemId = 18821, itemName = "Quick Strike Ring",
+               itemLink = E2E_BAGS[0][3].hyperlink, quality = 4, icon = 133399, isBoP = true, lootedAt = GetServerTime(), state = "decided",
+               recipientName = "Testwar", recipientClass = "WARRIOR", destinationKind = "winner", decisionLabel = "MS 85" }
+      E2E_FIRE("LOOT_CLOSED")
+      ns.ui.showBagQueue("decide")
+    end""", ns)
+    bp = ns.ui.bagPopup
+    check(shown(bp), label, "bag popup shown")
+
+    # 2a. Decide tab active item
+    bit = bagw(ns, "itTip")
+    check(shown(bit) and rect_covers(rect(lua, bit), rect(lua, bagw(ns, "itIc").frame))
+          and rect_covers(rect(lua, bit), rect(lua, bagw(ns, "itN"))),
+          label, "bag active itTip covers icon and name")
+    g.E2E_ENTER(bit)
+    check(tip.IsVisible(tip) and tip_source(lua) == "bag" and "Onslaught Girdle" in text(tip.GetLine(tip, 1)),
+          label, "bag active item tooltip uses SetBagItem", tip_source(lua), text(tip.GetLine(tip, 1)))
+    # Dragging on bag item hit moves BagLootFrame and hides tooltip
+    bx0, by0 = rect(lua, bp)[0], rect(lua, bp)[1]
+    g.E2E_DRAG(bit, 40, 25)
+    bx1, by1 = rect(lua, bp)[0], rect(lua, bp)[1]
+    check(abs((bx1 - bx0) - 40) < 2 and abs((by1 - by0) - 25) < 2, label, "dragging on bag itTip moves BagLootFrame", bx0, bx1, by0, by1)
+    check(not tip.IsVisible(tip), label, "dragging on bag itTip hides tooltip")
+
+    # 2b. "Also in your bags" pending row
+    bq1 = bagw(ns, "bq1Tip")
+    check(shown(bq1) and rect_covers(rect(lua, bq1), rect(lua, bagw(ns, "bq1Ic").frame))
+          and rect_covers(rect(lua, bq1), rect(lua, bagw(ns, "bq1N")))
+          and not rects_overlap(rect(lua, bq1), rect(lua, bagw(ns, "bq1Open"))),
+          label, "bag pending row bq1Tip covers icon+name and avoids Open button")
+    g.E2E_ENTER(bq1)
+    check(tip.IsVisible(tip) and tip_source(lua) == "bag" and "Band of Accuria" in text(tip.GetLine(tip, 1)),
+          label, "bag pending row tooltip uses SetBagItem", tip_source(lua), text(tip.GetLine(tip, 1)))
+    g.E2E_LEAVE(bq1)
+
+    # 2c. "Also in your bags" decided row
+    bd1 = bagw(ns, "bd1Tip")
+    check(shown(bd1) and rect_covers(rect(lua, bd1), rect(lua, bagw(ns, "bd1Ic").frame))
+          and rect_covers(rect(lua, bd1), rect(lua, bagw(ns, "bd1N")))
+          and not rects_overlap(rect(lua, bd1), rect(lua, bagw(ns, "bd1Hit"))),
+          label, "bag decided row bd1Tip covers icon+name and avoids Ready-to-trade chip")
+    g.E2E_ENTER(bd1)
+    check(tip.IsVisible(tip) and tip_source(lua) == "bag" and "Quick Strike Ring" in text(tip.GetLine(tip, 1)),
+          label, "bag decided row tooltip uses SetBagItem (even when locked)", tip_source(lua), text(tip.GetLine(tip, 1)))
+    # Clicking Ready to trade chip still switches tab & hides tooltip
+    click(bagw(ns, "bd1Hit"))
+    check(shown(bagw(ns, "tabTradeBar")), label, "bd1Hit click still switches to Ready to trade tab")
+    check(not tip.IsVisible(tip), label, "switching bag tab hides previous item tooltip")
+
+    # 2d. Ready to trade tab item row
+    tr1 = bagw(ns, "tr1I1Tip")
+    check(shown(tr1) and rect_covers(rect(lua, tr1), rect(lua, bagw(ns, "tr1I1Ic").frame))
+          and rect_covers(rect(lua, tr1), rect(lua, bagw(ns, "tr1I1N")))
+          and not rects_overlap(rect(lua, tr1), rect(lua, bagw(ns, "tr1Btn"))),
+          label, "bag trade row tr1I1Tip covers icon+name and avoids Trade button")
+    g.E2E_ENTER(tr1)
+    check(tip.IsVisible(tip) and tip_source(lua) == "bag" and "Quick Strike Ring" in text(tip.GetLine(tip, 1)),
+          label, "bag trade row tooltip uses SetBagItem", tip_source(lua), text(tip.GetLine(tip, 1)))
+    bp.Hide(bp)
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "bag popup OnHide hides tooltip & restores scale")
+
+    # --- 3. Raider roll prompt (expanded & minimized) ---
+    lua_r, ns_r = F.build(label, "ml-e-raider")
+    gr = lua_r.globals()
+    tip_r = gr.GameTooltip
+    rp = ns_r.ui.rollPrompt
+    check(shown(rp), label, "raider prompt shown")
+    rp_tip = promptw(ns_r, "itemTip")
+    check(shown(rp_tip) and rect_covers(rect(lua_r, rp_tip), rect(lua_r, promptw(ns_r, "ic").frame))
+          and rect_covers(rect(lua_r, rp_tip), rect(lua_r, promptw(ns_r, "item"))),
+          label, "roll prompt expanded itemTip covers icon and name")
+    check(not rects_overlap(rect(lua_r, rp_tip), rect(lua_r, promptw(ns_r, "minimize"))),
+          label, "roll prompt itemTip avoids minimize button")
+    gr.E2E_ENTER(rp_tip)
+    check(tip_r.IsVisible(tip_r) and tip_r.NumLines(tip_r) >= 1 and "Dragon's Blood Cape" in text(tip_r.GetLine(tip_r, 1)),
+          label, "roll prompt expanded tooltip filled", text(tip_r.GetLine(tip_r, 1)))
+    rx0, ry0 = rect(lua_r, rp)[0], rect(lua_r, rp)[1]
+    gr.E2E_DRAG(rp_tip, 30, 15)
+    rx1, ry1 = rect(lua_r, rp)[0], rect(lua_r, rp)[1]
+    check(abs((rx1 - rx0) - 30) < 2 and abs((ry1 - ry0) - 15) < 2, label, "dragging on roll prompt itemTip moves RollPrompt")
+    # Minimize -> minimized itemTip
+    click(promptw(ns_r, "minimize"))
+    m_tip = promptw(ns_r, "mTip")
+    check(shown(m_tip) and rect_covers(rect(lua_r, m_tip), rect(lua_r, promptw(ns_r, "mIc").frame))
+          and rect_covers(rect(lua_r, m_tip), rect(lua_r, promptw(ns_r, "mN")))
+          and not rects_overlap(rect(lua_r, m_tip), rect(lua_r, promptw(ns_r, "restore"))),
+          label, "roll prompt minimized mTip covers icon+name and avoids restore button")
+    gr.E2E_ENTER(m_tip)
+    check(tip_r.IsVisible(tip_r) and "Dragon's Blood Cape" in text(tip_r.GetLine(tip_r, 1)),
+          label, "roll prompt minimized tooltip filled", text(tip_r.GetLine(tip_r, 1)))
+    rp.Hide(rp)
+    check(not tip_r.IsVisible(tip_r) and abs(tip_r.GetScale(tip_r) - 1) < 1e-6, label, "roll prompt OnHide hides tooltip")
+
+    # --- 4. Loot toast ---
+    toast_link = "|cffa335ee|Hitem:19137:0:0:0:0:0:0:0:60|h[Onslaught Girdle]|h|r"
+    ev(lua_r, """function(ns, lnk)
+      ns.db().settings.toast = true
+      ns.ui.showToast("Testwar receives [Onslaught Girdle]", {
+        item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506,
+        link = lnk, wname = "Testwar", boss = "Ragnaros", display = true,
+      })
+    end""", ns_r, toast_link)
+    t_frame = ns_r.ui.toast
+    t_tip = t_frame.c.w["itemTip"]
+    check(shown(t_tip) and rect_covers(rect(lua_r, t_tip), rect(lua_r, t_frame.c.w["ii"].frame))
+          and rect_covers(rect(lua_r, t_tip), rect(lua_r, t_frame.c.w["item"])),
+          label, "toast itemTip covers icon and name")
+    gr.E2E_ENTER(t_tip)
+    check(tip_r.IsVisible(tip_r) and tip_source(lua_r) == "hyperlink" and "Onslaught Girdle" in text(tip_r.GetLine(tip_r, 1)),
+          label, "toast tooltip filled from item link", tip_source(lua_r), text(tip_r.GetLine(tip_r, 1)))
+    # Auto-hide after 4s hides GameTooltip
+    gr.E2E_ADVANCE(5)
+    check(not shown(t_frame) and not tip_r.IsVisible(tip_r) and abs(tip_r.GetScale(tip_r) - 1) < 1e-6,
+          label, "toast auto-hide hides tooltip & restores scale")
+    # Plain-text toast has no itemTip shown
+    ev(lua_r, "function(ns) ns.ui.showToast('Plain notice') end", ns_r)
+    check(not shown(t_frame.c.w["itemTip"]), label, "plain-text toast hides itemTip")
+
+    check(not errors(ns) and not errors(ns_r), label, "popup tooltips zero errors", errors(ns), errors(ns_r))
+
+
+def t_item_tooltips_loot_window(label):
+    """Every item surface in the main Loot window shows a hover GameTooltip:
+    This raid rows (with Recording & Reason text tooltips preserved, row recycle hides stale tip),
+    Edit side panel & Override side panel (keyboard focus preserved, anchor flips left when near right edge),
+    Review & send (Needs a decision + Overrides), and History (with Note text tooltip preserved)."""
+    lua, ns = F.build(label, "ml-d2")
+    g = lua.globals()
+    tip = g.GameTooltip
+
+    # --- 1. Loot > This raid ---
+    r1_tip = body(ns, "r1ItTip")
+    check(shown(r1_tip) and rect_covers(rect(lua, r1_tip), rect(lua, body(ns, "r1ItI").frame))
+          and rect_covers(rect(lua, r1_tip), rect(lua, body(ns, "r1ItN"))),
+          label, "This raid r1ItTip covers icon and name")
+    check(not rects_overlap(rect(lua, r1_tip), rect(lua, body(ns, "r1E"))),
+          label, "This raid r1ItTip does not overlap Edit button")
+    g.E2E_ENTER(r1_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
+          label, "This raid row 1 tooltip filled", text(tip.GetLine(tip, 1)))
+    # Row recycled via filter switch hides stale tooltip owned by r1ItTip
+    ev(lua, "function(ns) ns.ui.state('loot').filter = 'needs' ns.ui.redraw() end", ns)
+    check(not tip.IsVisible(tip), label, "This raid row recycle hides stale item tooltip")
+    ev(lua, "function(ns) ns.ui.state('loot').filter = 'all' ns.ui.redraw() end", ns)
+
+    # Existing text tooltips on This raid still work: Recording chip & Reason cell
+    g.E2E_ENTER(body(ns, "recTip"))
+    check(tip.IsVisible(tip) and "Recording" in text(tip.GetLine(tip, 1)), label, "Recording chip tooltip preserved")
+    g.E2E_LEAVE(body(ns, "recTip"))
+    # Find the overridden row that has MTip
+    mtip_key = ev(lua, """function(ns)
+      for i = 1, 10 do
+        local h = ns.ui.canvas.body.w["r" .. i .. "MTip"]
+        if h and h:IsShown() then return "r" .. i .. "MTip" end
+      end
+    end""", ns)
+    check(mtip_key is not None, label, "ml-d2 has an override row with MTip")
+    g.E2E_ENTER(body(ns, mtip_key))
+    check(tip.IsVisible(tip) and text(tip.GetLine(tip, 1)) == "Reason", label, "Reason cell tooltip preserved")
+    g.E2E_LEAVE(body(ns, mtip_key))
+
+    # --- 2. Loot Edit side panel ---
+    ed_tip = panel(ns, "edItemTip")
+    check(shown(ed_tip) and rect_covers(rect(lua, ed_tip), rect(lua, panel(ns, "edIcon").frame))
+          and rect_covers(rect(lua, ed_tip), rect(lua, panel(ns, "edItem")))
+          and not rects_overlap(rect(lua, ed_tip), rect(lua, panel(ns, "edClose"))),
+          label, "Edit panel edItemTip covers icon+name and avoids Close button")
+    # Focus on edNote is NOT broken by hovering edItemTip
+    note_eb = panel(ns, "edNote")
+    note_eb.SetFocus(note_eb)
+    check(note_eb.HasFocus(note_eb), label, "edNote focused before hover")
+    g.E2E_ENTER(ed_tip)
+    check(tip.IsVisible(tip) and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
+          label, "Edit panel item tooltip filled", text(tip.GetLine(tip, 1)))
+    check(tip.GetAnchorType(tip) == "ANCHOR_LEFT", label, "Edit side panel near right edge flips tooltip to ANCHOR_LEFT",
+          tip.GetAnchorType(tip))
+    check(note_eb.HasFocus(note_eb), label, "hovering edItemTip does not break keyboard focus on edNote")
+    # Closing Edit panel hides GameTooltip
+    click(panel(ns, "edClose"))
+    check(not tip.IsVisible(tip), label, "closing Edit panel hides tooltip")
+
+    # Add an item mode (no row) does not show edItemTip
+    click(head(ns, "addRow"))
+    check(panel(ns, "edItemTip") is None or not shown(panel(ns, "edItemTip")),
+          label, "Add an item panel has no edItemTip")
+    click(panel(ns, "edClose"))
+
+    # --- 3. Loot Override side panel ---
+    ev(lua, "function(ns) ns.ui.overrideLoot(ns.loot.current().rows[1].k) end", ns)
+    ov_tip = panel(ns, "ovItemTip")
+    check(shown(ov_tip) and rect_covers(rect(lua, ov_tip), rect(lua, panel(ns, "ovIcon").frame))
+          and rect_covers(rect(lua, ov_tip), rect(lua, panel(ns, "ovItem")))
+          and not rects_overlap(rect(lua, ov_tip), rect(lua, panel(ns, "ovClose"))),
+          label, "Override panel ovItemTip covers icon+name and avoids Close button")
+    ov_eb = panel(ns, "ovReason")
+    ov_eb.SetFocus(ov_eb)
+    g.E2E_ENTER(ov_tip)
+    check(tip.IsVisible(tip) and tip_source(lua) == "itemID" and "18815" in text(tip.GetLine(tip, 1)),
+          label, "Override panel item tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
+    check(ov_eb.HasFocus(ov_eb), label, "hovering ovItemTip does not break keyboard focus on ovReason")
+    click(panel(ns, "ovClose"))
+    check(not tip.IsVisible(tip), label, "closing Override panel hides tooltip")
+
+    # --- 4. Loot > Review & send (Needs a decision + Overrides) ---
+    ev(lua, "function(ns) ns.ui.show('loot', { tab = 'review' }) end", ns)
+    nd_tip = body(ns, "nd1ItTip")
+    check(shown(nd_tip) and rect_covers(rect(lua, nd_tip), rect(lua, body(ns, "nd1ItI").frame))
+          and rect_covers(rect(lua, nd_tip), rect(lua, body(ns, "nd1ItN")))
+          and not rects_overlap(rect(lua, nd_tip), rect(lua, body(ns, "nd1A1"))),
+          label, "Review Needs nd1ItTip covers icon+name and avoids fix buttons")
+    g.E2E_ENTER(nd_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and "Sulfuras, Hand of Ragnaros" in text(tip.GetLine(tip, 1)),
+          label, "Review Needs item tooltip filled", text(tip.GetLine(tip, 1)))
+    g.E2E_LEAVE(nd_tip)
+
+    ov1_tip = body(ns, "ov1ItTip")
+    check(shown(ov1_tip) and rect_covers(rect(lua, ov1_tip), rect(lua, body(ns, "ov1ItI").frame))
+          and rect_covers(rect(lua, ov1_tip), rect(lua, body(ns, "ov1ItN"))),
+          label, "Review Overrides ov1ItTip covers icon and name")
+    g.E2E_ENTER(ov1_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and "Dragon's Blood Cape" in text(tip.GetLine(tip, 1)),
+          label, "Review Overrides item tooltip filled", text(tip.GetLine(tip, 1)))
+
+    # --- 5. Loot > History (site loot history + Note cell tooltip preserved) ---
+    ev(lua, """function(ns)
+      local hist = ns.feed.lootHistory and ns.feed.lootHistory() or {}
+      if hist[1] then hist[1].note = "Traded after raid" end
+      ns.ui.show('loot', { tab = 'history' })
+    end""", ns)
+    check(not tip.IsVisible(tip), label, "switching tab hides previous item tooltip")
+    h1_tip = body(ns, "h1ITip")
+    check(shown(h1_tip) and rect_covers(rect(lua, h1_tip), rect(lua, body(ns, "h1II").frame))
+          and rect_covers(rect(lua, h1_tip), rect(lua, body(ns, "h1IN"))),
+          label, "History h1ITip covers icon and name")
+    g.E2E_ENTER(h1_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and tip_source(lua) in ("itemID", "hyperlink"),
+          label, "History row item tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
+    g.E2E_LEAVE(h1_tip)
+
+    # Note cell tooltip on History still works and does not overlap item tooltip hit
+    h1_ntip = body(ns, "h1NTip")
+    check(shown(h1_ntip) and not rects_overlap(rect(lua, h1_tip), rect(lua, h1_ntip)),
+          label, "History Note cell h1NTip shown and separate from h1ITip")
+    g.E2E_ENTER(h1_ntip)
+    check(tip.IsVisible(tip) and text(tip.GetLine(tip, 1)) == "Note" and "Traded after raid" in text(tip.GetLine(tip, 2)),
+          label, "History Note cell tooltip preserved")
+    g.E2E_LEAVE(h1_ntip)
+
+    check(not errors(ns), label, "loot window tooltips zero errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

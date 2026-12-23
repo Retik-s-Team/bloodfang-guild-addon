@@ -767,10 +767,12 @@ function Tooltip:SetOwner(owner, anchor, x, y)
   else self:SetPoint("BOTTOMLEFT", owner, "TOPRIGHT", x or 0, y or 0) end
 end
 function Tooltip:GetOwner() return self._owner end
+function Tooltip:GetAnchorType() return self._anchor end
 function Tooltip:IsOwned(f) return self._owner == f end
 function Tooltip:ClearLines()
   for _, l in ipairs(self._lines or {}) do l:Hide() l:SetText(nil) end
   self._n = 0
+  self._itemSource = nil
   self:_layout()
 end
 function Tooltip:_line(text, r, g, b, wrap, font)
@@ -809,7 +811,73 @@ function Tooltip:AddDoubleLine(a, b, r1, g1, b1) self:_line(tostring(a) .. "  " 
 function Tooltip:NumLines() return self._n or 0 end
 function Tooltip:SetMinimumWidth() end
 function Tooltip:SetPadding() end
-function Tooltip:SetHyperlink(link) self:SetText(link) end
+function Tooltip:SetHyperlink(link)
+  local id = type(link) == "string" and (not issecretvalue or not issecretvalue(link)) and tonumber(link:match("item:(%d+)"))
+  local lines = E2E_TOOLTIPS and ((not issecretvalue or not issecretvalue(link)) and E2E_TOOLTIPS[link] or (id and E2E_TOOLTIPS[id]))
+  if type(lines) == "table" and #lines > 0 then
+    self:SetText(lines[1])
+    for i = 2, #lines do self:AddLine(lines[i]) end
+  else
+    self:SetText(link)
+  end
+  self._itemSource = { kind = "hyperlink", link = link }
+end
+function Tooltip:SetItemByID(id)
+  if type(id) ~= "number" or id <= 0 then self:ClearLines() return end
+  local name
+  if type(GetItemInfo) == "function" then
+    local ok, n = pcall(GetItemInfo, id)
+    if ok and type(n) == "string" and (not issecretvalue or not issecretvalue(n)) and n ~= "" then name = n end
+  end
+  self:SetText(name or ("item:" .. tostring(id)))
+  self._itemSource = { kind = "itemID", id = id }
+end
+local function tooltipLootText(slot)
+  local link = type(GetLootSlotLink) == "function" and GetLootSlotLink(slot) or nil
+  local name = nil
+  if link and issecretvalue and issecretvalue(link) then
+    return "loot:" .. tostring(slot), nil
+  end
+  if not link and type(GetLootSlotInfo) == "function" then
+    local _, nm = GetLootSlotInfo(slot)
+    if nm and issecretvalue and issecretvalue(nm) then nm = "loot:" .. tostring(slot) end
+    name = nm
+  end
+  return link or name, link
+end
+function Tooltip:SetLootItem(slot)
+  self:ClearLines()
+  local text, link = tooltipLootText(slot)
+  if not text then return end
+  self:SetText(text)
+  self._itemSource = { kind = "loot", slot = slot, link = link }
+end
+function Tooltip:SetLootSlot(slot)
+  self:ClearLines()
+  local text, link = tooltipLootText(slot)
+  if not text then return end
+  self:SetText(text)
+  self._itemSource = { kind = "lootSlot", slot = slot, link = link }
+end
+function Tooltip:SetBagItem(bag, slot)
+  self:ClearLines()
+  local link
+  if C_Container and type(C_Container.GetContainerItemLink) == "function" then
+    link = C_Container.GetContainerItemLink(bag, slot)
+  elseif type(GetContainerItemLink) == "function" then
+    link = GetContainerItemLink(bag, slot)
+  end
+  if not link and C_Container and type(C_Container.GetContainerItemInfo) == "function" then
+    local info = C_Container.GetContainerItemInfo(bag, slot)
+    if type(info) == "table" then link = info.hyperlink or (info.itemID and ("item:" .. tostring(info.itemID))) end
+  elseif not link and type(GetContainerItemInfo) == "function" then
+    local _, _, _, _, _, _, lnk, _, _, iid = GetContainerItemInfo(bag, slot)
+    link = lnk or (iid and ("item:" .. tostring(iid)))
+  end
+  if not link then return end
+  self:SetText(link)
+  self._itemSource = { kind = "bag", bag = bag, slot = slot, link = link }
+end
 function Tooltip:FadeOut() self:Hide() end
 function Tooltip:GetLine(i) return self._lines and self._lines[i] end
 

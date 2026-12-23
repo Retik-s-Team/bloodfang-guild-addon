@@ -151,11 +151,11 @@ function loot.canSend(s)
   end
   return false
 end
--- Q9: the loot toast is on for senders and off for everyone else unless Settings says otherwise.
+-- Q9: the loot toast is on by default for everyone unless Settings turns it off.
 function loot.toastEnabled()
   local t = db().settings.toast
   if t ~= nil then return t end
-  return (loot.canSend())
+  return true
 end
 
 -- Strip "-Realm" and NFC-normalize common Latin combining accents in winner names (contract/SPEC.md C4 / X4).
@@ -911,11 +911,15 @@ local function award(s, who, link)
     if x.item == id and not x.gone and not loot.rowBelowThreshold(x) and t - recent < 600 then
       if x.decision == "bank" or x.decision == "disenchant" then
         if (not x.winner or x.winner == guid) and (not x.looted or t - recent < 5) then
+          local was = x.looted
           x.looted = true
+          if not was then changed() end
           return
         end
       elseif x.winner and x.winner == guid and (not x.looted or t - recent < 5) then
+        local was = x.looted
         x.looted = true
+        if not was then changed() end
         return
       end
     end
@@ -931,6 +935,7 @@ local function award(s, who, link)
     end
   end
   if not r then return end
+  if link and not r.link then r.link = link end
   if not r.edited then r.winner, r.wname = guid, short end
   r.looted = true
   if not r.rolls[1] then
@@ -990,11 +995,21 @@ ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
   end
 end)
 function loot.inEncounter() return inEncounter end
+function loot.isLootOpen() return lootOpen == true end
 function loot.slotRow(slot)
   if not (lootOpen and not givenSlot[slot]) then return nil end
   local k = slotRow[slot]
   local r = k and loot.row(k)
   if r and not r.gone and not loot.rowBelowThreshold(r) then return k end
+end
+function loot.slotForRow(k)
+  if not (lootOpen and k) then return nil end
+  for slot, rk in pairs(slotRow) do
+    if rk == k and not givenSlot[slot] then
+      local r = loot.row(k)
+      if r and not r.gone and not loot.rowBelowThreshold(r) then return slot end
+    end
+  end
 end
 
 ns.on("LOOT_OPENED", function()
@@ -1105,7 +1120,7 @@ local function toastOnly(who, link)
   if not id or (q or 0) < loot.qualityMin() then return end
   local _, _, short = loot.member(who)
   local lb = freshBoss()
-  local r = { item = id, name = iname, quality = q, icon = icon, wname = short, boss = lb and lb.name, display = true }
+  local r = { item = id, name = iname, quality = q, icon = icon, link = link, wname = short, boss = lb and lb.name, display = true }
   local text = ("%s receives %s"):format(short or "?", iname and ("[" .. iname .. "]") or "an item")
   for _, fn in ipairs(loot.onToast) do pcall(fn, text, r) end
 end
@@ -1226,7 +1241,7 @@ function loot.popupState()
         local n = usable(call(GetMasterLootCandidate, slot, i))
         if n then local g, c = loot.member(n) cands[#cands + 1] = { name = n, guid = g, class = c, index = i } end
       end
-      items[#items + 1] = { slot = slot, k = k, item = r.item, name = r.name, quality = r.quality, icon = r.icon, candidates = cands,
+      items[#items + 1] = { slot = slot, k = k, item = r.item, name = r.name, quality = r.quality, icon = r.icon, link = r.link, candidates = cands,
         rolls = loot.rollsFor(k), winner = r.winner, wname = r.wname, method = r.method }
     end
   end
@@ -1988,7 +2003,8 @@ do
   end
 
   -- Find an unused, unlocked (bag, slot) holding the item; exact link match first, then itemId fallback.
-  function loot.findBagSlotForItem(itemLink, itemId, usedSlots)
+  -- allowLocked: when true (read-only tooltip lookup), also match locked slots (e.g. items slotted in Trade).
+  function loot.findBagSlotForItem(itemLink, itemId, usedSlots, allowLocked)
     usedSlots = usedSlots or {}
     local maxBag = bagCount()
     if itemLink then
@@ -1997,7 +2013,7 @@ do
           local key = bag .. ":" .. slot
           if not usedSlots[key] then
             local info = getContainerSlotData(bag, slot)
-            if info and not info.locked and info.link == itemLink then return bag, slot end
+            if info and (allowLocked or not info.locked) and info.link == itemLink then return bag, slot end
           end
         end
       end
@@ -2008,7 +2024,7 @@ do
           local key = bag .. ":" .. slot
           if not usedSlots[key] then
             local info = getContainerSlotData(bag, slot)
-            if info and not info.locked and info.itemId == itemId then return bag, slot end
+            if info and (allowLocked or not info.locked) and info.itemId == itemId then return bag, slot end
           end
         end
       end

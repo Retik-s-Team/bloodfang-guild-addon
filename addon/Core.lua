@@ -248,7 +248,7 @@ ns.commands.export = function(arg)
 end
 ns.commands.help = function()
   local c = ns.cmd
-  ns.print(("%s (window) · %s loot · %s link <code> · %s import · %s export [gbank|recipes] · %s ranks · %s location on|off · %s where · %s version"):format(c, c, c, c, c, c, c, c, c)
+  ns.print(("%s (window) · %s loot · %s audit · %s link <code> · %s import · %s export [gbank|recipes] · %s ranks · %s location on|off · %s where · %s version"):format(c, c, c, c, c, c, c, c, c, c)
     .. (#ns.slash > 1 and (" (or " .. table.concat(ns.slash, ", ", 2) .. ")") or ""))
 end
 -- One SlashCmdList key per addon (its folder name), with every configured command as SLASH_<KEY>1..n.
@@ -628,6 +628,7 @@ ns.on("ADDON_LOADED", function(name)
   d.loot = d.loot or { sessions = {}, bagQueue = {} }
   d.loot.bagQueue = d.loot.bagQueue or {}
   d.repairWarn = d.repairWarn or {}
+  d.versionAudit = d.versionAudit or {}
   if type(d.account) ~= "string" or not d.account:match("^%x+$") then d.account = newAccountId() end
   if d.settings.location == nil then d.settings.location = true end -- on by default, opt-out (SPEC §18)
   if d.settings.repairWarn == nil then d.settings.repairWarn = true end

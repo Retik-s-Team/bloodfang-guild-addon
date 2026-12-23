@@ -119,7 +119,7 @@ local function drawLoot(c, st, bw)
   c:hline("lootTop", 0, y, bw)
   local toastOn = s.toast
   if toastOn == nil then toastOn = api("loot", "toastEnabled") and true or false end
-  y = row(c, "toast", y + 1, bw, "Loot toast", "One line when someone receives loot while the tracker records. Default: on for the master looter, raid leader and officers.", function(xr, ry, h)
+  y = row(c, "toast", y + 1, bw, "Loot toast", "One line when someone receives loot while the tracker records. On by default for everyone.", function(xr, ry, h)
     c:toggle("toastToggle", xr, ry, toastOn, function() s.toast = not toastOn UI.redraw() end, { right = true, mid = h })
   end)
   y = c:sec("mlSec", 0, y + 18, bw, "Master looter")

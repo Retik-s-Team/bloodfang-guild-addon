@@ -21,7 +21,8 @@ R10 the master-loot popup state exists only for the master looter while the loot
 R11 prompts over addon messages: raiders trust only the current master looter; a prompt ends at its time (also when
     minimized) and on the master looter's end message; the master looter gets the same prompt when listed; raiders
     without the addon get one raid-chat line per round and "pass" in raid chat counts; one result line per round.
-R12 roll time: the rollTime START_LOOT_ROLL reported (kept in saved variables), else 60 s.
+R12 roll time: half of the rollTime START_LOOT_ROLL reported (kept in saved variables, else 60 s), rounded half up,
+    minimum 5 s.
 R13 `loot` v2: markReady makes a v2 string with decision, reason, rank, copy, tied and roll; a list without decisions
     is the v1 golden envelope unchanged; the golden `loot.v2` payload is what the addon makes from the same rows.
 R14 the relay keeps `loot` v1 and v2 strings and refuses other versions.
@@ -128,11 +129,11 @@ def r3_tie(label):
     ok = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k))
     check(ok == [True, "prompt"], label, "R3 prompt", ok)
     p = prompt(lua, ns)
-    check(p["kind"] == "R" and p["rank"] == 1 and p["tied"] == 3 and p["names"] == ["Testaxe", "Testblade", "Testwin"] and p["secs"] == 60,
+    check(p["kind"] == "R" and p["rank"] == 1 and p["tied"] == 3 and p["names"] == ["Testaxe", "Testblade", "Testwin"] and p["secs"] == 30,
           label, "R3 prompt round", p)
     msgs = sent(lua)
     mlp = [m for m in msgs if m.startswith("RAID|MLP:1:")]
-    check(len(mlp) == 1 and mlp[0].endswith(":R:%d:60:1:3:Testaxe,Testblade,Testwin" % F.CAPE), label, "R3 MLP message", msgs)
+    check(len(mlp) == 1 and mlp[0].endswith(":R:%d:30:1:3:Testaxe,Testblade,Testwin" % F.CAPE), label, "R3 MLP message", msgs)
     sys_roll(lua, "Testcurse", 99)              # not prompted: ignored
     sys_roll(lua, "Testwin", 70, hi=99)         # wrong range: doesn't count
     sys_roll(lua, "Testwin", 50)
@@ -160,16 +161,16 @@ def r4_pass(label):
     pid = prompt(lua, ns)["id"]
     lua.globals().E2E_DELIVER(ev(lua, "function(ns) return ns.prefix end", ns), "MLA:1:%s:P" % pid, "RAID", "Testaxe-Testrealm")
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testblade-Testrealm")
-    lua.globals().E2E_ADVANCE(61)                 # Testwin doesn't answer: Pass
+    lua.globals().E2E_ADVANCE(31)                 # Testwin doesn't answer: Pass
     p = prompt(lua, ns)
     check(p is not None and p["rank"] == 2 and p["names"] == ["Testcurse", "Testfrost"], label, "R4 next rank prompted", p)
     st = L(ev(lua, "function(ns, k) local s = ns.ml.state(k) local t = {} for n in pairs(s.passed) do t[#t+1] = n end table.sort(t) return t end", ns, k))
     check(st == ["testaxe", "testblade", "testwin"], label, "R4 dropped", st)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     p = prompt(lua, ns)
     check(p is not None and p["rank"] == 4 and p["names"] == ["Testchar", "Testknife", "Testspark"], label, "R4 rank 4", p)
     check(list(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k)) == [None, "locked"], label, "R4 MS / OS still locked")
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     st = L(ev(lua, "function(ns, k) local s = ns.ml.state(k) return { all = s.allPassed, locked = s.msosLocked, open = s.prompt ~= nil } end", ns, k))
     check(st == {"all": True, "locked": False, "open": False}, label, "R4 everyone passed: MS / OS unlocked", st)
     check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k) is True, label, "R4 MS / OS starts without a reason")
@@ -191,9 +192,9 @@ def r5_override(label):
     sent(lua)
     check(L(start(ns, k, "  Testwin is away and said he doesn't need it.  ")) == {"ok": True}, label, "R5 started with a reason")
     msgs = sent(lua)
-    check(any(m.startswith("RAID|MLE:1:") for m in msgs) and any(":B:%d:60:0:0:*" % F.CAPE in m for m in msgs), label, "R5 rank round ended, MS / OS for all", msgs)
+    check(any(m.startswith("RAID|MLE:1:") for m in msgs) and any(":B:%d:30:0:0:*" % F.CAPE in m for m in msgs), label, "R5 rank round ended, MS / OS for all", msgs)
     sys_roll(lua, "Teststorm", 40)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     r = row(lua, ns, k)
     check((r["decision"], r["wname"], r["roll"], r["reason"]) == ("ms-roll", "Teststorm", 40, "Testwin is away and said he doesn't need it."),
           label, "R5 reason kept on the row", r)
@@ -211,7 +212,7 @@ def r6_msos(label):
     sys_roll(lua, "Testmend", 60)                # MS 60
     sys_roll(lua, "Teststorm", 60)               # MS 60: tie
     sys_roll(lua, "Testabsent", 100)             # not in the raid: ignored
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     p = prompt(lua, ns)
     check(p is not None and p["kind"] == "M" and p["names"] == ["Testmend", "Teststorm"], label, "R6 MS tie rolls again, MS only", p)
     sys_roll(lua, "Teststorm", 98, hi=99)        # OS in an MS reroll: doesn't count
@@ -225,7 +226,7 @@ def r6_msos(label):
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k)
     sys_roll(lua, "Testtotem", 50, hi=99)
     sys_roll(lua, "Testmend", 50, hi=99)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     p = prompt(lua, ns)
     check(p is not None and p["kind"] == "O" and p["names"] == ["Testmend", "Testtotem"], label, "R6 OS tie rolls again, OS only", p)
     sys_roll(lua, "Testmend", 100)               # MS range in an OS round: ignored
@@ -237,7 +238,7 @@ def r6_msos(label):
     lua, ns, ks = rt(label)
     k = ks[F.BINDINGS]
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(row(lua, ns, k).get("decision") is None and ev(lua, "function(ns, k) return ns.ml.state(k).nobody end", ns, k) is True,
           label, "R6 nobody rolled")
 
@@ -333,11 +334,11 @@ def r11_comms(label):
     pre = ev(lua, "function(ns) return ns.prefix end", ns)
     deliver = lua.globals().E2E_DELIVER
     mine = "function(ns) local p = ns.ml.myPrompt() if not p then return nil end return { id = p.id, kind = p.kind, rank = p.rank, min = p.min == true } end"
-    deliver(pre, "MLP:1:abc123:R:%d:60:4:3:Testchar,Testknife,Testspark" % F.CAPE, "RAID", "Testaxe-Testrealm")
+    deliver(pre, "MLP:1:abc123:R:%d:30:4:3:Testchar,Testknife,Testspark" % F.CAPE, "RAID", "Testaxe-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 a prompt from someone else is ignored")
-    deliver(pre, "MLP:2:abc123:R:%d:60:4:3:Testchar" % F.CAPE, "RAID", "Testwin-Testrealm")
+    deliver(pre, "MLP:2:abc123:R:%d:30:4:3:Testchar" % F.CAPE, "RAID", "Testwin-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 unknown message version ignored")
-    deliver(pre, "MLP:1:abc123:R:%d:60:4:3:Testchar,Testknife,Testspark" % F.CAPE, "RAID", "Testwin-Testrealm")
+    deliver(pre, "MLP:1:abc123:R:%d:30:4:3:Testchar,Testknife,Testspark" % F.CAPE, "RAID", "Testwin-Testrealm")
     p = L(ev(lua, mine, ns))
     check(p == {"id": "abc123", "kind": "R", "rank": 4, "min": False}, label, "R11 prompt from the master looter", p)
     ev(lua, "function(ns) ns.ml.minimize('abc123', true) end", ns)
@@ -345,16 +346,16 @@ def r11_comms(label):
     ev(lua, "function(ns) ns.ml.answer('abc123', 'roll') end", ns)
     rolls = L(lua.globals().E2E_ROLLS)
     check(rolls == [{"lo": 1, "hi": 100}] and sent(lua) == ["RAID|MLA:1:abc123:R"], label, "R11 Roll = RandomRoll(1, 100)", rolls)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(ev(lua, mine, ns) is None, label, "R11 minimized prompt vanishes at its time")
-    deliver(pre, "MLP:1:def456:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testwin-Testrealm")
+    deliver(pre, "MLP:1:def456:B:%d:30:0:0:*" % F.BINDINGS, "RAID", "Testwin-Testrealm")
     check(L(ev(lua, mine, ns))["kind"] == "B", label, "R11 MS / OS for every raider")
     ev(lua, "function(ns) ns.ml.answer('def456', 'os') end", ns)
     check(L(lua.globals().E2E_ROLLS)[-1] == {"lo": 1, "hi": 99}, label, "R11 OS = RandomRoll(1, 99)")
     deliver(pre, "MLE:1:def456", "RAID", "Testwin-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 the master looter's end message closes it")
     # a raider not in the round, or receiving an older client's MLD drop note, gets no prompt and no error
-    deliver(pre, "MLP:1:aaa111:R:%d:60:1:3:Testaxe,Testblade,Testwin" % F.CAPE, "RAID", "Testwin-Testrealm")
+    deliver(pre, "MLP:1:aaa111:R:%d:30:1:3:Testaxe,Testblade,Testwin" % F.CAPE, "RAID", "Testwin-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 non-mine prompt does not open a prompt")
     deliver(pre, "MLD:1:%d:C:0:0" % F.SULFURAS, "RAID", "Testwin-Testrealm")
     deliver(pre, "MLD:1:%d:N:0:0" % F.BINDINGS, "RAID", "Testwin-Testrealm")
@@ -367,11 +368,11 @@ def r11_comms(label):
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, ks[F.CAPE])
     lines = chat(lua)
     check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
-          and lines[0].endswith(" rank 1: Testblade and Testwin: type /roll, or pass in raid chat · 60 s"), label, "R11 one raid-chat line for raiders without the addon", lines)
+          and lines[0].endswith(" rank 1: Testblade and Testwin: type /roll, or pass in raid chat · 30 s"), label, "R11 one raid-chat line for raiders without the addon", lines)
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "Pass ", "Testblade-Testrealm")
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testcurse-Testrealm")    # not prompted: nothing
     sys_roll(lua, "Testaxe", 40)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     lines = chat(lua)
     check(len(lines) == 1 and "goes to Testaxe (rank 1 roll 40)" in lines[0], label, "R11 one result line", lines)
     check("testblade" in L(ev(lua, "function(ns, k) return ns.ml.state(k).passed end", ns, ks[F.CAPE])), label, "R11 raid-chat pass counts")
@@ -379,8 +380,8 @@ def r11_comms(label):
     lua, ns, ks = rt(label)
     k = ks[F.CAPE]
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
-    lua.globals().E2E_ADVANCE(61)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
+    lua.globals().E2E_ADVANCE(31)
     p = ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and p.rank end", ns)
     check(p == 4, label, "R11 the master looter gets the prompt at rank 4", p)
     ev(lua, "function(ns) ns.ml.answer(ns.ml.myPrompt().id, 'pass') end", ns)
@@ -389,12 +390,23 @@ def r11_comms(label):
 
 def r12_roll_time(label):
     lua, ns, ks = rt(label)
-    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 60, label, "R12 default 60 s")
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 30, label, "R12 default halved 60 -> 30 s")
+    ev(lua, "function(ns) ns.db().loot.rollTime = 60 end", ns)
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 30, label, "R12 stored 60 -> 30 s")
+    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 60, label, "R12 stored 60 unchanged")
+    ev(lua, "function(ns) ns.db().loot.rollTime = 180 end", ns)
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 90, label, "R12 stored 180 -> 90 s")
+    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 180, label, "R12 stored 180 unchanged")
+    ev(lua, "function(ns) ns.db().loot.rollTime = 5 end", ns)
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 5, label, "R12 stored 5 stays 5 s (minimum)")
+    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 5, label, "R12 stored 5 unchanged")
+    ev(lua, "function(ns) ns.db().loot.rollTime = 11 end", ns)
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 6, label, "R12 stored 11 -> 6 s (round half up)")
     lua.globals().E2E_FIRE("START_LOOT_ROLL", 7, 120000)
-    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 120, label, "R12 from START_LOOT_ROLL (ms)")
-    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 120, label, "R12 kept in saved variables")
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 60, label, "R12 from START_LOOT_ROLL (ms), halved")
+    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 120, label, "R12 kept in saved variables unchanged")
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, ks[F.CAPE])
-    check(prompt(lua, ns)["secs"] == 120, label, "R12 prompt uses it")
+    check(prompt(lua, ns)["secs"] == 60, label, "R12 prompt uses halved rollTime")
 
 
 # ---------------------------------------------------------------- R13, R14
@@ -532,7 +544,7 @@ def r17_skip_order(label):
     lua, ns, ks = rt(label)
     k = ks[F.CAPE]
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(L(ev(lua, rec, ns, k, "rank-roll", "Testfrost", None)) == OK, label, "R17 rank 2 after rank 1 passed")
     check(row(lua, ns, k).get("reason") is None, label, "R17 no reason for rank 2 after rank 1 passed")
 
@@ -541,7 +553,7 @@ def r17_skip_order(label):
     k = ks[F.CAPE]
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
     for _ in range(3):
-        lua.globals().E2E_ADVANCE(61)
+        lua.globals().E2E_ADVANCE(31)
     check(ev(lua, "function(ns, k) return ns.ml.state(k).msosLocked end", ns, k) is False, label, "R17 everyone passed")
     check(L(ev(lua, rec, ns, k, "ms-roll", "Teststorm", None)) == OK, label, "R17 MS without a reason after everyone passed")
     check(row(lua, ns, k).get("reason") is None, label, "R17 no reason stored")
@@ -551,7 +563,7 @@ def r17_skip_order(label):
     k = ks[F.CAPE]
     early = "Rank 1 raiders left for the night."
     check(ev(lua, "function(ns, k, r) return ns.ml.msosStart(k, r) end", ns, k, early) is True, label, "R17 MS / OS started early")
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(L(ev(lua, tochar, ns, k, "disenchant", None)) == OK, label, "R17 Disenchant after the early round, its reason counts")
     check(row(lua, ns, k).get("reason") == early, label, "R17 the early reason kept", row(lua, ns, k))
 
@@ -797,7 +809,7 @@ def r20_forever_loot_method(label):
     p = L(ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and { kind = p.kind, mine = p.mine } end", ns))
     check(p == {"kind": "B", "mine": True}, label, "R20 ML receives own MS/OS prompt even with secret raid names", p)
     sys_roll(lua, "Testchar", 87)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     r = row(lua, ns, k)
     check((r["decision"], r["wname"], r["roll"]) == ("ms-roll", "Testchar", 87), label, "R20 ML own roll recorded", r)
 
@@ -1164,7 +1176,7 @@ def r26_in_bag_decisions_and_grouping(label):
     # ML wins Band of Sulfuras via MS/OS roll
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_self)
     sys_roll(lua, "Testchar", 98)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     r_self = row(lua, ns, k_self)
     check(r_self["decision"] == "ms-roll" and r_self["wname"] == "Testchar", label, "R26 ML self-win award recorded", r_self)
     check(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_self) is None,
@@ -1447,7 +1459,7 @@ def r28_space_names_and_self_loot_races(label):
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, by_id[19137])
     sys_roll(lua, "Testwinner One", 88)
     sys_roll(lua, "Testwinner Two", 21)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     e_msos = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, by_id[19137]))
     check(e_msos["state"] == "decided" and e_msos["recipientName"] == "Testwinner One",
           label, "R28 MS/OS roll winner with space queued distinctly", e_msos)
@@ -1559,7 +1571,7 @@ def r28_space_names_and_self_loot_races(label):
       ns.ml.msosStart(k)
       ns.loot.lootToSelf(1)
       E2E_FIRE("CHAT_MSG_SYSTEM", "Testwinner Two rolls 95 (1-100)")
-      E2E_ADVANCE(61) -- roll finishes BEFORE LOOT_SLOT_CLEARED!
+      E2E_ADVANCE(31) -- roll finishes BEFORE LOOT_SLOT_CLEARED!
       E2E_FIRE("LOOT_SLOT_CLEARED", 1)
       E2E_FIRE("LOOT_CLOSED")
     end""", ns2)
@@ -1873,8 +1885,8 @@ def r30_in_bag_timer_expiry(label):
     sys_roll(lua, "Testbank Two", 67)
     sys_roll(lua, "Testml One", 10)
     check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True,
-          label, "R30 1 still open before 3m timer expiry")
-    lua.globals().E2E_ADVANCE(181)
+          label, "R30 1 still open before 90s timer expiry")
+    lua.globals().E2E_ADVANCE(91)
     r1 = row(lua, ns, k1)
     e1 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k1))
     counts1 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
@@ -1917,7 +1929,7 @@ def r30_in_bag_timer_expiry(label):
     check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True,
           label, "R30 2 incomplete secret roster does not prematurely self-award on ML roll alone")
     sys_roll(lua, "Testbank Two", 67)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     r2 = row(lua, ns, k2)
     e2 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k2))
     check((r2["decision"], r2["wname"], r2["roll"]) == ("ms-roll", "Testbank Two", 67),
@@ -1948,7 +1960,7 @@ def r30_in_bag_timer_expiry(label):
     end""", ns)
     k3 = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k3)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     r3 = row(lua, ns, k3)
     e3 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k3))
     counts3 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
@@ -1977,7 +1989,7 @@ def r30_in_bag_timer_expiry(label):
       UnitGUID = function() return nil end
       UnitIsUnit = function(a, b) return (a == "raid1" and b == "player") or (a == "player" and b == "raid1") or a == b end
     end""")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     ev(lua, "function() UnitName = E2E_ORIG_UN_R30B UnitGUID = E2E_ORIG_UG_R30B UnitIsUnit = E2E_ORIG_UIU_R30B end")
     r4 = row(lua, ns, k3)
     counts4 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
@@ -2013,13 +2025,13 @@ def r30_in_bag_timer_expiry(label):
     end""", ns)
     k_rec = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_rec)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns)) == {"total": 1, "pending": 1, "decided": 0},
           label, "R30 6a recipe no-rolls stays in Decide · 1")
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_rec)
     sys_roll(lua, "Testbank Two", 73)
     sys_roll(lua, "Testml One", 19)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     e_rec = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_rec))
     check(e_rec is not None and e_rec["state"] == "decided" and e_rec["recipientName"] == "Testbank Two"
           and e_rec["isBoP"] is False,
@@ -2045,7 +2057,7 @@ def r30_in_bag_timer_expiry(label):
     sys_roll(lua, "Testbank Two", 67)
     sys_roll(lua, "Testml One", 10)
     # Advance clock past endsAt + 1 without firing timers/tickers to verify openPrompt is read-only before expirePrompts runs
-    ev(lua, "function() E2E_ADV = E2E_ADV + 183 end")
+    ev(lua, "function() E2E_ADV = E2E_ADV + 93 end")
     check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None
           and row(lua, ns, k7).get("decision") is None,
           label, "R30 7 openPrompt is read-only for overdue prompt")
@@ -2079,7 +2091,7 @@ def r30_in_bag_timer_expiry(label):
     check(list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k8a)) == [True, "prompt"],
           label, "R30 8a wishlist rankStart prompts tied raiders")
     sys_roll(lua, "Testbank Two", 55)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     e8a = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k8a))
     check(e8a is not None and e8a["state"] == "decided" and e8a["recipientName"] == "Testbank Two",
           label, "R30 8a wishlist rank timer expiry moves item to Ready to trade · 1", e8a)
@@ -2092,7 +2104,7 @@ def r30_in_bag_timer_expiry(label):
     end""", ns)
     check(list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k8b)) == [True, "prompt"],
           label, "R30 8b wishlist rankStart prompts second copy")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     counts8b = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
     check(counts8b == {"total": 1, "pending": 1, "decided": 0}
           and ev(lua, "function(ns, k) return ns.ml.state(k).allPassed end", ns, k8b) is True,
@@ -2606,6 +2618,513 @@ def r32_msos_popup_delivery_and_timer_stop(label):
           label, "R32 4 Warlock gets popup when GetLootMethod omits raidIdx")
 
 
+def r33_skip_unusable_rolls(label):
+    """Loot rolls skip players who can't use the item (Classes: tooltip line or level-60 armor/shield proficiency)."""
+    # 1. Exhaustive level-60 armor/shield matrix + other armor subclasses + tier token + fallback strings + unknown fail-open.
+    lua, ns, _ = rt(label)
+    ev(lua, """function()
+      E2E_ITEMS[90101] = { "Cloth Vest", 4, 134400, classID = 4, subclassID = 1 }
+      E2E_ITEMS[90102] = { "Leather Jerkin", 4, 134400, classID = 4, subclassID = 2 }
+      E2E_ITEMS[90103] = { "Mail Hauberk", 4, 134400, classID = 4, subclassID = 3 }
+      E2E_ITEMS[90104] = { "Plate Breastplate", 4, 134400, classID = 4, subclassID = 4 }
+      E2E_ITEMS[90106] = { "Bulwark Shield", 4, 134400, classID = 4, subclassID = 6 }
+      E2E_ITEMS[90107] = { "Test Libram", 4, 134400, classID = 4, subclassID = 7 }
+      E2E_ITEMS[90108] = { "Test Cosmetic", 4, 134400, classID = 4, subclassID = 5 }
+      E2E_ITEMS[90109] = { "Test Misc Armor", 4, 134400, classID = 4, subclassID = 0 }
+      E2E_ITEMS[90110] = { "Tier Token", 4, 134400, classID = 15, subclassID = 0 }
+      E2E_TOOLTIPS = {
+        [90110] = { "Tier Token", "Binds when picked up", "Classes: Warrior, Rogue" },
+        [90107] = { "Test Libram", "Binds when picked up", "|cffff2020Classes: Paladin|r" },
+      }
+    end""")
+    all_classes = ["WARRIOR", "PALADIN", "HUNTER", "SHAMAN", "ROGUE", "DRUID", "PRIEST", "MAGE", "WARLOCK"]
+    can = lua.eval("function(ns, item, cls) return ns.ml.canUse(item, cls) end")
+    expected = {
+        90101: set(all_classes),
+        90102: {"WARRIOR", "PALADIN", "HUNTER", "SHAMAN", "ROGUE", "DRUID"},
+        90103: {"WARRIOR", "PALADIN", "HUNTER", "SHAMAN"},
+        90104: {"WARRIOR", "PALADIN"},
+        90106: {"WARRIOR", "PALADIN", "SHAMAN"},
+        90107: {"PALADIN"},            # subclass 7 not armor-restricted; Classes line restricts to Paladin
+        90108: set(all_classes),       # cosmetic armor subclass: unrestricted
+        90109: set(all_classes),       # misc armor subclass: unrestricted
+        90110: {"WARRIOR", "ROGUE"},   # tier token: not armor, Classes line applies
+    }
+    for item_id, allowed in expected.items():
+        for cls in all_classes:
+            got = can(ns, item_id, cls)
+            check(got == (cls in allowed), label, "R33 canUse matrix", item_id, cls, got)
+    # Case-insensitive & localized class names, unknown class, unknown item
+    check(can(ns, 90104, "Warrior") is True and can(ns, 90104, "mage") is False, label, "R33 case-insensitive class")
+    check(can(ns, 90110, "warrior") is True and can(ns, 90110, "Priest") is False, label, "R33 Classes line case-insensitive")
+    check(can(ns, 90104, None) is True and can(ns, 90110, None) is True and can(ns, 90104, "") is True,
+          label, "R33 unknown class fails open")
+    check(can(ns, 999999, "MAGE") is True and can(ns, 999999, "PRIEST") is True, label, "R33 unknown item fails open")
+    # String fallback when numeric classID/subclassID are nil
+    ev(lua, """function()
+      local gi = GetItemInfo
+      GetItemInfo = function(id)
+        if id == 90120 then return "Fallback Plate", "|cffa335ee|Hitem:90120|h[Fallback Plate]|h|r", 4, 66, 60, "Armor", "Plate", 1, "", 134400, 0 end
+        if id == 90121 then return "Fallback Shield", "|cffa335ee|Hitem:90121|h[Fallback Shield]|h|r", 4, 66, 60, "Armor", "Shields", 1, "", 134400, 0 end
+        return gi(id)
+      end
+    end""")
+    check(can(ns, 90120, "WARRIOR") is True and can(ns, 90120, "MAGE") is False, label, "R33 string fallback plate")
+    check(can(ns, 90121, "SHAMAN") is True and can(ns, 90121, "ROGUE") is False, label, "R33 string fallback shield")
+    # Link unavailable -> Classes line unknown -> fail open even if E2E_TOOLTIPS has the id
+    ev(lua, """function()
+      E2E_TOOLTIPS[90122] = { "No-Link Token", "Binds when picked up", "Classes: Paladin" }
+      local gi = GetItemInfo
+      GetItemInfo = function(id)
+        if id == 90122 then return "No-Link Token", nil, 4, 66, 60, "Miscellaneous", "Junk", 1, "", 134400, 0, 15, 0 end
+        return gi(id)
+      end
+    end""")
+    check(can(ns, 90122, "MAGE") is True and can(ns, 90122, "WARRIOR") is True,
+          label, "R33 missing item link treats Classes line as unknown (fail open)")
+
+    # 2. Rank rolls: Classes-line exclusion, armor-type exclusion (plate for mage, shield for non-wearers,
+    #    leather for priest), tier token not restricted by armor, single remaining eligible player auto-award,
+    #    unknown class kept in, and Left out list shows no new text.
+    PLATE, SHIELD, LEATHER, TOKEN, UNKNOWN = 90201, 90202, 90203, 90204, 90205
+    t = F.T_LOOT - 3 * F.HOUR
+    # Build custom wishlists with mixed classes at the same ranks:
+    #   PLATE:   rank 1 = Testaxe (WARRIOR), Testfrost (MAGE); rank 2 = Testwin (WARRIOR)
+    #   SHIELD:  rank 1 = Testtide (SHAMAN), Testblade (ROGUE), Testspark (MAGE) -> only Testtide eligible (auto-award!)
+    #   LEATHER: rank 1 = Testchar (PRIEST), Testblade (ROGUE), Testaxe (WARRIOR) -> Priest excluded, Rogue+Warrior roll
+    #   TOKEN:   rank 1 = Testfrost (MAGE), Testcurse (WARLOCK), Testaxe (WARRIOR), Testabsent (absent WARRIOR)
+    #            Classes: Mage, Warlock -> Warrior excluded, absent Warrior omitted, Mage+Warlock eligible
+    #   UNKNOWN: rank 1 = Testfrost (MAGE), Testmystery (unknown class)
+    mystery_guid = F.guid(0x250)
+    custom_lists = [
+        F.ml_list("Testaxe", [(PLATE, 1, 1, 0), (LEATHER, 1, 1, 0), (TOKEN, 1, 1, 0)]),
+        F.ml_list("Testfrost", [(PLATE, 1, 1, 0), (TOKEN, 1, 1, 0), (UNKNOWN, 1, 1, 0)]),
+        F.ml_list("Testwin", [(PLATE, 2, 1, 0)]),
+        F.ml_list("Testtide", [(SHIELD, 1, 1, 0)]),
+        F.ml_list("Testblade", [(SHIELD, 1, 1, 0), (LEATHER, 1, 1, 0)]),
+        F.ml_list("Testspark", [(SHIELD, 1, 1, 0)]),
+        F.ml_list("Testchar", [(LEATHER, 1, 1, 0)]),
+        F.ml_list("Testcurse", [(TOKEN, 1, 1, 0)]),
+        F.ml_list("Testabsent", [(PLATE, 1, 1, 0), (TOKEN, 1, 1, 0)]),
+        {"guid": mystery_guid, "name": "Testmystery", "class": None, "groups": [1], "lockedAt": F.at(1, 0),
+         "entries": [[PLATE, 1, 1, 0], [UNKNOWN, 1, 1, 0]]},
+    ]
+    wl = {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [1], "lockAt": F.at(1, 0)},
+        "council": [],
+        "items": [{"id": i, "unique": False, "boe": False} for i in (PLATE, SHIELD, LEATHER, TOKEN, UNKNOWN)],
+        "lists": custom_lists,
+    }
+    secs = F.feed(t, t - 60, extra=[F.section("wishlists", "guild", t, wl)])
+    session = {"id": "m33", "group": 1, "event": "ev1", "raid": "Raid 1", "instance": "Molten Core",
+               "startedAt": F.at(3, 19, 4), "recording": True, "manual": False, "rows": [], "bosses": 1}
+    lua, ns = F._runtime(label, t0=F.T_LOOT, feed_secs=secs, fetched=t,
+                         loot={"sessions": {"m33": session}, "current": "m33"},
+                         settings={"banker": "Testtide", "enchanter": "Testfrost"})
+    F.set_raid(lua, ml=True)
+    # Add Testmystery (unknown class = nil) to the raid
+    ev(lua, """function(g)
+      E2E_RAID[#E2E_RAID + 1] = { "Testmystery", nil, g, 0, false }
+    end""", mystery_guid)
+    harness.enter_raid(lua, "Molten Core", 409)
+    ev(lua, "function(ns) ns.loot.syncPlace() end", ns)
+    lua.execute(F.ML_STUBS)
+    ev(lua, """function()
+      E2E_ITEMS = {
+        [90201] = { "Plate Helm", 4, 134400, classID = 4, subclassID = 4 },
+        [90202] = { "Elementium Shield", 4, 134400, classID = 4, subclassID = 6 },
+        [90203] = { "Leather Boots", 4, 134400, classID = 4, subclassID = 2 },
+        [90204] = { "Qiraji Bindings", 4, 134400, classID = 15, subclassID = 0 },
+      }
+      -- Item 90205 (UNKNOWN) intentionally omitted from E2E_ITEMS
+      E2E_TOOLTIPS = {
+        [90204] = { "Qiraji Bindings", "Binds when picked up", "Classes: Mage, Warlock" },
+      }
+      E2E_LOOT = {
+        { item = 90201, name = "Plate Helm", quality = 4, icon = 134400 },
+        { item = 90202, name = "Elementium Shield", quality = 4, icon = 134400 },
+        { item = 90203, name = "Leather Boots", quality = 4, icon = 134400 },
+        { item = 90204, name = "Qiraji Bindings", quality = 4, icon = 134400 },
+        { item = 90205, name = "Mystery Drop", quality = 4, icon = 134400 },
+      }
+      E2E_FIRE("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    ks = {i: F.row_k(lua, ns, i) for i in (PLATE, SHIELD, LEATHER, TOKEN, UNKNOWN)}
+
+    # Plate: Testfrost (MAGE) skipped; Testaxe (WARRIOR) + Testmystery (unknown class kept in!) remain at rank 1;
+    # Testabsent (WARRIOR) is absent -> in skipped. Testfrost must NOT appear in skipped.
+    line_plate = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, PLATE))
+    plate_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_plate["ranks"]]
+    check(plate_ranks == [(1, ["Testaxe", "Testmystery"]), (2, ["Testwin"])],
+          label, "R33 plate excludes mage, keeps warrior and unknown class", plate_ranks)
+    plate_skipped = [(x["name"], x["why"]) for x in line_plate["skipped"]]
+    check(plate_skipped == [("Testabsent", "absent")], label, "R33 plate skipped has no unusable entry", plate_skipped)
+
+    # Shield: Testblade (ROGUE) and Testspark (MAGE) excluded; only Testtide (SHAMAN) left at rank 1 -> single auto-award!
+    line_shield = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, SHIELD))
+    shield_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_shield["ranks"]]
+    check(shield_ranks == [(1, ["Testtide"])] and line_shield["skipped"] == [],
+          label, "R33 shield leaves only shaman and empty skipped", line_shield)
+    sent(lua)
+    ok_shield = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, ks[SHIELD]))
+    check(ok_shield == [True, "single"], label, "R33 single remaining eligible auto-award skips ineligible", ok_shield)
+    r_shield = row(lua, ns, ks[SHIELD])
+    check((r_shield["decision"], r_shield["wname"], r_shield["rank"], r_shield["tied"]) == ("rank-roll", "Testtide", 1, 1),
+          label, "R33 shield auto-awarded to Testtide", r_shield)
+    check(not any("MLP:" in m for m in sent(lua)), label, "R33 shield auto-award sends no prompt")
+
+    # Leather: Testchar (PRIEST) excluded; Testaxe (WARRIOR) and Testblade (ROGUE) remain and get prompted.
+    line_leather = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, LEATHER))
+    leather_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_leather["ranks"]]
+    check(leather_ranks == [(1, ["Testaxe", "Testblade"])] and line_leather["skipped"] == [],
+          label, "R33 leather excludes priest, keeps warrior and rogue, no skipped entry", line_leather)
+
+    # Tier token: not restricted by armor; Classes: Mage, Warlock excludes Testaxe (WARRIOR) and Testabsent (WARRIOR).
+    line_token = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, TOKEN))
+    token_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_token["ranks"]]
+    check(token_ranks == [(1, ["Testcurse", "Testfrost"])] and line_token["skipped"] == [],
+          label, "R33 tier token Classes line keeps mage+warlock, excludes warrior, no skipped entry", line_token)
+
+    # Unknown item (not in E2E_ITEMS, no tooltip): keeps everyone (Mage + unknown class).
+    line_unk = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, UNKNOWN))
+    unk_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_unk["ranks"]]
+    check(unk_ranks == [(1, ["Testfrost", "Testmystery"])], label, "R33 unknown item fails open", unk_ranks)
+
+    # Rule 5: Popup UI "Left out" list shows NO new text for excluded players.
+    F.loot_frame(lua)
+    ev(lua, "function(ns, k) ns.ui.showPopup() ns.ui.popupSelect(k) end", ns, ks[LEATHER])
+    texts_leather = [n.get("text", "") for n in F.dump_json(lua)["nodes"] if n.get("text")]
+    check(not any("Left out:" in tx for tx in texts_leather),
+          label, "R33 UI Left out absent when only unusable player was excluded", texts_leather)
+    ev(lua, "function(ns, k) ns.ui.popupSelect(k) end", ns, ks[PLATE])
+    texts_plate = [n.get("text", "") for n in F.dump_json(lua)["nodes"] if n.get("text")]
+    left_out_plate = [tx for tx in texts_plate if "Left out:" in tx]
+    check(len(left_out_plate) == 1 and "Testabsent" in left_out_plate[0] and "Testfrost" not in left_out_plate[0],
+          label, "R33 UI Left out lists absent player only, never unusable mage", left_out_plate)
+
+    # 3. MS/OS filtering:
+    #    - Plate MS/OS sends explicit eligible names (not "*"), omits ineligible players from prompt and raid chat,
+    #      does not prompt ineligible ML, ignores ineligible rolls, tie re-rolls stay limited to tied eligible players.
+    #    - Cloth MS/OS (nobody filtered) still broadcasts "*".
+    #    - All-ineligible MS/OS (0 eligible) falls back to keeping everyone and broadcasts "*".
+    lua, ns, _ = rt(label)
+    ev(lua, """function()
+      -- Raid of 5: Testchar (PRIEST, ML), Testwin (WARRIOR), Testaxe (WARRIOR), Testfrost (MAGE), Testblade (ROGUE)
+      E2E_RAID = {
+        { "Testchar", "PRIEST", E2E_GUID, 2, true },
+        { "Testwin", "WARRIOR", "Player-4395-00000011", 0, false },
+        { "Testaxe", "WARRIOR", "Player-4395-00000012", 0, false },
+        { "Testfrost", "MAGE", "Player-4395-00000013", 0, false },
+        { "Testblade", "ROGUE", "Player-4395-00000014", 0, false },
+      }
+      E2E_ITEMS[90301] = { "Plate Legs", 4, 134400, classID = 4, subclassID = 4 }
+      E2E_ITEMS[90302] = { "Cloth Belt", 4, 134400, classID = 4, subclassID = 1 }
+      E2E_ITEMS[90303] = { "Paladin Token", 4, 134400, classID = 15, subclassID = 0 }
+      E2E_TOOLTIPS = {
+        [90303] = { "Paladin Token", "Binds when picked up", "Classes: Paladin" },
+      }
+      E2E_LOOT = {
+        { item = 90301, name = "Plate Legs", quality = 4, icon = 134400 },
+        { item = 90302, name = "Cloth Belt", quality = 4, icon = 134400 },
+        { item = 90303, name = "Paladin Token", quality = 4, icon = 134400 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    k_plate = F.row_k(lua, ns, 90301)
+    k_cloth = F.row_k(lua, ns, 90302)
+    k_pala = F.row_k(lua, ns, 90303)
+
+    # 3a. Filtered MS/OS (Plate): explicit names "Testwin,Testaxe", no "*", ML (Priest) not prompted,
+    #     raid chat for non-addon names only Testwin and Testaxe.
+    sent(lua)
+    chat(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_plate) is True, label, "R33 MS/OS plate start")
+    msgs = sent(lua)
+    mlp = [m for m in msgs if m.startswith("RAID|MLP:1:")]
+    check(len(mlp) == 1 and mlp[0].endswith(":B:90301:30:0:0:Testwin,Testaxe") and not mlp[0].endswith(":*"),
+          label, "R33 filtered MS/OS sends explicit eligible names, not *", mlp)
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None,
+          label, "R33 ineligible Priest ML is not prompted on plate MS/OS")
+    chats = chat(lua)
+    check(len(chats) == 1 and "Testwin" in chats[0] and "Testaxe" in chats[0]
+          and "Testfrost" not in chats[0] and "Testblade" not in chats[0] and "Testchar" not in chats[0],
+          label, "R33 raid-chat line names only eligible players without addon", chats)
+    # Ineligible Mage rolling 100 is ignored; eligible Warriors tie at 55 -> tie re-roll (kind M) limited to Warriors!
+    sys_roll(lua, "Testfrost", 100)
+    sys_roll(lua, "Testblade", 99)
+    sys_roll(lua, "Testwin", 55)
+    sys_roll(lua, "Testaxe", 55)
+    p_tie = prompt(lua, ns)
+    check(p_tie is not None and p_tie["kind"] == "M" and p_tie["names"] == ["Testaxe", "Testwin"],
+          label, "R33 tie re-roll opens immediately once eligible players answer and stays limited", p_tie)
+    tie_msgs = sent(lua)
+    tie_mlp = [m for m in tie_msgs if m.startswith("RAID|MLP:1:")]
+    check(len(tie_mlp) == 1 and tie_mlp[0].endswith(":M:90301:30:0:0:Testaxe,Testwin"),
+          label, "R33 tie re-roll MLP sends explicit tied eligible names", tie_mlp)
+    tie_chats = chat(lua)
+    check(any("Testaxe" in c and "Testwin" in c and "Testfrost" not in c for c in tie_chats),
+          label, "R33 tie re-roll raid chat names only tied eligible players", tie_chats)
+    sys_roll(lua, "Testfrost", 100)  # still ignored during tie re-roll
+    sys_roll(lua, "Testaxe", 20)
+    sys_roll(lua, "Testwin", 80)
+    r_p = row(lua, ns, k_plate)
+    check((r_p["decision"], r_p["wname"], r_p["roll"]) == ("ms-roll", "Testwin", 80),
+          label, "R33 eligible tie winner awarded", r_p)
+
+    # 3a2. Filtered MS/OS OS tie re-roll (kind "O") also stays limited to tied eligible players, and localized
+    #      class names in roster ("Warrior" instead of "WARRIOR") work identically.
+    ev(lua, """function()
+      E2E_RAID = {
+        { "Testchar", "Priest", E2E_GUID, 2, true },
+        { "Testwin", "Warrior", "Player-4395-00000011", 0, false },
+        { "Testaxe", "Warrior", "Player-4395-00000012", 0, false },
+        { "Testfrost", "Mage", "Player-4395-00000013", 0, false },
+      }
+      E2E_ITEMS[90304] = { "Plate Shoulders", 4, 134400, classID = 4, subclassID = 4 }
+      E2E_LOOT = { { item = 90304, name = "Plate Shoulders", quality = 4, icon = 134400 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    k_plate2 = F.row_k(lua, ns, 90304)
+    sent(lua)
+    chat(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_plate2) is True, label, "R33 MS/OS plate2 start")
+    sys_roll(lua, "Testfrost", 99, hi=99)  # ineligible OS roll ignored
+    sys_roll(lua, "Testwin", 44, hi=99)
+    sys_roll(lua, "Testaxe", 44, hi=99)
+    p_otie = prompt(lua, ns)
+    check(p_otie is not None and p_otie["kind"] == "O" and p_otie["names"] == ["Testaxe", "Testwin"],
+          label, "R33 OS tie re-roll stays limited to tied eligible players", p_otie)
+    otie_mlp = [m for m in sent(lua) if m.startswith("RAID|MLP:1:") and ":O:" in m]
+    check(len(otie_mlp) == 1 and otie_mlp[0].endswith(":O:90304:30:0:0:Testaxe,Testwin"),
+          label, "R33 OS tie re-roll sends explicit names", otie_mlp)
+    sys_roll(lua, "Testfrost", 99, hi=99)  # ignored in OS tie re-roll
+    sys_roll(lua, "Testaxe", 72, hi=99)
+    sys_roll(lua, "Testwin", 31, hi=99)
+    r_p2 = row(lua, ns, k_plate2)
+    check((r_p2["decision"], r_p2["wname"], r_p2["roll"]) == ("os-roll", "Testaxe", 72),
+          label, "R33 OS tie winner awarded", r_p2)
+
+    # Restore 5-player roster for 3b / 3c
+    ev(lua, """function()
+      E2E_RAID = {
+        { "Testchar", "PRIEST", E2E_GUID, 2, true },
+        { "Testwin", "WARRIOR", "Player-4395-00000011", 0, false },
+        { "Testaxe", "WARRIOR", "Player-4395-00000012", 0, false },
+        { "Testfrost", "MAGE", "Player-4395-00000013", 0, false },
+        { "Testblade", "ROGUE", "Player-4395-00000014", 0, false },
+      }
+    end""")
+
+    # 3b. Unfiltered MS/OS (Cloth: everyone can wear): still broadcasts "*"!
+    sent(lua)
+    chat(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_cloth) is True, label, "R33 MS/OS cloth start")
+    cloth_mlp = [m for m in sent(lua) if m.startswith("RAID|MLP:1:")]
+    check(len(cloth_mlp) == 1 and cloth_mlp[0].endswith(":B:90302:30:0:0:*"),
+          label, "R33 unfiltered MS/OS still sends *", cloth_mlp)
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() ~= nil end", ns) is True,
+          label, "R33 eligible ML gets prompt on cloth MS/OS")
+    ev(lua, "function(ns, k) ns.ml.closePrompt(k) end", ns, k_cloth)
+
+    # 3c. Zero eligible players (Paladin-only token, no Paladins in raid): fall back to not filtering (sends "*")!
+    sent(lua)
+    chat(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_pala) is True, label, "R33 MS/OS 0-eligible fallback start")
+    pala_mlp = [m for m in sent(lua) if m.startswith("RAID|MLP:1:")]
+    check(len(pala_mlp) == 1 and pala_mlp[0].endswith(":B:90303:30:0:0:*"),
+          label, "R33 zero-eligible MS/OS falls back to * instead of empty round", pala_mlp)
+    p_pala = prompt(lua, ns)
+    check(p_pala is not None and len(p_pala["names"]) == 5, label, "R33 zero-eligible fallback keeps everyone", p_pala)
+    ev(lua, "function(ns, k) ns.ml.closePrompt(k) end", ns, k_pala)
+
+    # 4. Remote client receipt of filtered MS/OS MLP: eligible client gets prompt, ineligible does not.
+    lua_w, ns_w = F._ml_rt(label, ml=False)  # Testchar (PRIEST) is non-ML raider, Testwin is ML
+    F.deliver(lua_w, ns_w, "MLP:1:f001:B:90301:30:0:0:Testwin,Testaxe", "Testwin")
+    check(ev(lua_w, "function(ns) return ns.ml.myPrompt() end", ns_w) is None,
+          label, "R33 remote ineligible raider does not receive filtered MS/OS prompt")
+    F.deliver(lua_w, ns_w, "MLP:1:f002:B:90302:30:0:0:Testchar,Testfrost", "Testwin")
+    check(ev(lua_w, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns_w) == "f002",
+          label, "R33 remote eligible raider receives filtered MS/OS prompt")
+
+
+def r33_change_decided_before_given(label):
+    """Change a decided loot item before it is given: requires note, BoP blocks Bank, never gives on Save, blocked once given."""
+    lua, ns, ks = rt(label)
+    k_boe, k_bop = ks[F.BINDINGS], ks[F.CAPE]
+    row_note = lua.eval("function(ns, k) local r = ns.loot.row(k) return r and r.note end")
+    # Run an MS/OS roll on the BoE item (F.BINDINGS, slot 3; nobody listed -> MS/OS unlocked)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_boe)
+    sys_roll(lua, "Testaxe", 84, 100)
+    sys_roll(lua, "Testblade", 61, 100)
+    sys_roll(lua, "Testtotem", 77, 99)
+    ev(lua, "function(ns) ns.ml.onPass('Testtide') end", ns)
+    lua.globals().E2E_ADVANCE(31)
+    ev(lua, "function(ns) ns.ml.expirePrompts() end", ns)
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("wname"), r.get("roll")) == ("ms-roll", "Testaxe", 84),
+          label, "R33 initial MS winner recorded", r)
+    check(len(L(lua.globals().E2E_GIVEN)) == 0, label, "R33 roll finish does not give item")
+
+    chg = lua.eval("function(ns, k, dest, note, kind) local ok, err = ns.ml.changeDecision(k, dest, note, kind) return { ok = ok == true, err = err } end")
+    # Empty / whitespace / too-short / over-140 notes refused
+    for bad in ("", "   ", "no", "x" * 141):
+        check(L(chg(ns, k_boe, "disenchant", bad, None)) == {"ok": False, "err": "reason"},
+              label, "R33 empty/short/long note refused", len(bad))
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("wname")) == ("ms-roll", "Testaxe"), label, "R33 row unchanged after refusal", r)
+
+    # Change BoE item to Disenchant with note: records decision + note without override/overFrom/reason/chat/give
+    chat_before = ev(lua, "function(ns) return ns.ml.lastChat end", ns)
+    note_de = "Nobody needed it. Testaxe said he did not need it."
+    check(L(chg(ns, k_boe, "disenchant", note_de, None)) == {"ok": True}, label, "R33 change to Disenchant")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("disenchant", "DE", "Testfrost", None, None, note_de),
+          label, "R33 Disenchant recorded cleanly without override/reason", r)
+    check(ev(lua, "function(ns) return ns.ml.lastChat end", ns) == chat_before, label, "R33 Change sends no chat announcement")
+    check(ev(lua, "function(ns) return #ns.loot.review().overrides end", ns) == 0, label, "R33 Disenchant not counted as override")
+    check(len(L(lua.globals().E2E_GIVEN)) == 0, label, "R33 Save does not give item")
+
+    # Change BoE item to Bank: allowed, no override, no give
+    note_bank = "Sending BoE to guild bank instead."
+    check(L(chg(ns, k_boe, "bank", note_bank, None)) == {"ok": True}, label, "R33 change BoE to Bank")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("bank", "BANK", "Testtide", None, None, note_bank),
+          label, "R33 Bank recorded cleanly without override/reason", r)
+    check(len(L(lua.globals().E2E_GIVEN)) == 0, label, "R33 Bank change does not give item")
+
+    # Change to MS roller WITH wishlist priority -> recorded as ms-roll with roll 61 (NOT override!), no overFrom/reason
+    note_ms = "Testaxe passed on it, giving to next MS roller."
+    check(L(chg(ns, k_boe, "Testblade", note_ms, "ms")) == {"ok": True}, label, "R33 change to MS roller with priority")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("roll"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("ms-roll", "MS", "Testblade", 61, None, None, note_ms),
+          label, "R33 MS roller with priority recorded as ms-roll 61", r)
+    pe = L(ev(lua, "function(ns, k) for _, it in ipairs(ns.loot.payload(ns.loot.current()).items) do if it.k == k then return it end end end", ns, k_boe))
+    check((pe.get("decision"), pe.get("method"), pe.get("wname"), pe.get("roll"), pe.get("reason"), pe.get("note"))
+          == ("ms-roll", "MS", "Testblade", 61, None, note_ms),
+          label, "R33 payload exports ms-roll with note and no override/reason", pe)
+    check(ev(lua, "function(ns) return #ns.loot.review().overrides end", ns) == 0, label, "R33 MS change not counted as override")
+
+    # Change to a raid member who did not roll (with wishlist priority) -> recorded as ms-roll (no roll), NOT override
+    note_pick = "Testfrost needs it for progression."
+    check(L(chg(ns, k_boe, "Testfrost", note_pick, None)) == {"ok": True}, label, "R33 change to non-roller player")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("roll"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("ms-roll", "MS", "Testfrost", None, None, None, note_pick),
+          label, "R33 non-roller player recorded as ms-roll without override", r)
+
+    # Change to OS roller (no wishlist priority) -> recorded as os-roll with roll 77, no overFrom/reason, no give
+    note_os = "Testtotem wants it for off-spec."
+    check(L(chg(ns, k_boe, "Testtotem", note_os, "os")) == {"ok": True}, label, "R33 change to OS roller")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("roll"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("os-roll", "OS", "Testtotem", 77, None, None, note_os),
+          label, "R33 OS roller recorded cleanly", r)
+    check(len(L(lua.globals().E2E_GIVEN)) == 0, label, "R33 player change does not give item")
+
+    # Give sends GiveMasterLoot to the NEW recipient (Testtotem) on slot 3 (F.BINDINGS)
+    check(ev(lua, "function(ns, k) return ns.ml.give(k) end", ns, k_boe) is True, label, "R33 give succeeds")
+    given = L(lua.globals().E2E_GIVEN)
+    cand_idx = ev(lua, "function() for i = 1, 40 do if GetMasterLootCandidate(3, i) == 'Testtotem' then return i end end end")
+    check(len(given) == 1 and given[0]["slot"] == 3 and given[0]["i"] == cand_idx,
+          label, "R33 GiveMasterLoot targets new recipient", given, cand_idx)
+
+    # Once CHAT_MSG_LOOT marks item looted/given, changeDecision is refused
+    lua.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testtotem receives loot: |cffa335ee|Hitem:%d:0:0:0|h[Arcanist Bindings]|h|r." % F.BINDINGS)
+    check(L(chg(ns, k_boe, "disenchant", "Too late after giving.", None)) == {"ok": False, "err": "given"},
+          label, "R33 changeDecision refused once item is given")
+
+    # BoP item: Bank refused by changeDecision
+    ev(lua, "function(ns, k) ns.ml.record(k, { decision = 'ms-roll', name = 'Testaxe', reason = 'Early test.' }) end", ns, k_bop)
+    check(L(chg(ns, k_bop, "bank", "Trying to bank BoP item.", None)) == {"ok": False, "err": "boe"},
+          label, "R33 BoP item refuses Bank in changeDecision")
+
+
+def r33_announce_single_and_early_close(label):
+    # 1. Initial single-player wishlist award posts exactly one raid-chat line (rank 1, only one listed, no roll).
+    lua, ns, ks = rt(label)
+    chat(lua)
+    ok = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, ks[F.STAFF]))
+    check(ok == [True, "single"], label, "R33 initial single award ok", ok)
+    lines = chat(lua)
+    check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Staff of Dominance]" in lines[0]
+          and lines[0].endswith(" goes to Testspark (rank 1, only one listed, no roll)."),
+          label, "R33 initial single award announces once", lines)
+
+    # 2. Later-rank single award after earlier ranks all passed posts "everyone passed" then the single-award line once.
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    # Remove Testfrost from the raid so rank 2 on CAPE has only Testcurse.
+    ev(lua, """function()
+      local kept = {}
+      for _, u in ipairs(E2E_RAID or {}) do
+        if u[1] ~= 'Testfrost' then kept[#kept + 1] = u end
+      end
+      E2E_RAID = kept
+    end""")
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    lua.globals().E2E_ADVANCE(31)
+    lines = chat(lua)
+    check(len(lines) == 2
+          and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
+          and lines[0].endswith(" rank 1: everyone passed. Rank 2 is next.")
+          and lines[1].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[1]
+          and lines[1].endswith(" goes to Testcurse (rank 2, only one listed, no roll)."),
+          label, "R33 later-rank single award after earlier rank passed", lines)
+    r = row(lua, ns, k)
+    check((r["decision"], r["wname"], r["rank"], r["tied"], r.get("roll")) == ("rank-roll", "Testcurse", 2, 1, None),
+          label, "R33 later-rank single award row", r)
+    check(prompt(lua, ns) is None, label, "R33 no open prompt after later-rank single award")
+
+    # 3a. Prompt closed early by deciding the item with a winner and reason announces once (and timer expiry does not double-announce).
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    ok = ev(lua, "function(ns, k) return ns.ml.record(k, { decision = 'ms-roll', name = 'Teststorm', reason = 'Rank 1 passed offline' }) end", ns, k)
+    check(ok is True, label, "R33 early decide ok", ok)
+    check(prompt(lua, ns) is None, label, "R33 prompt closed early")
+    lines = chat(lua)
+    check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
+          and lines[0].endswith(" goes to Teststorm (Rank 1 passed offline)."),
+          label, "R33 early decide announces once", lines)
+    lua.globals().E2E_ADVANCE(31)
+    check(chat(lua) == [], label, "R33 no duplicate line after early-closed prompt timer fires")
+
+    # 3b. Prompt closed early by Disenchant with a reason does not post a "goes to" line.
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    ev(lua, "function(ns, k) ns.ml.disenchant(k, 'Nobody listed needs it') end", ns, k)
+    check(chat(lua) == [], label, "R33 early disenchant does not post a goes-to line")
+
+    # 3c. Prompt closed early by a decision without a reason does not announce.
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    ev(lua, "function(ns, k) ns.ml.record(k, { decision = 'rank-roll', name = 'Testaxe' }) end", ns, k)
+    check(chat(lua) == [], label, "R33 early decide without reason does not announce")
+
+    # 3d. Normal roll finishing with a winner posts the existing result line once (no duplicate).
+    lua, ns, ks = rt(label)
+    k = ks[F.CAPE]
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
+    chat(lua)
+    sys_roll(lua, "Testaxe", 84)
+    sys_roll(lua, "Testblade", 22)
+    sys_roll(lua, "Testwin", 51)
+    lines = chat(lua)
+    check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
+          and lines[0].endswith(" goes to Testaxe (rank 1 roll 84)."),
+          label, "R33 normal roll finish announces once with existing format", lines)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
@@ -2613,7 +3132,8 @@ TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, 
          r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
          r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
          r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
-         r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop]
+         r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop,
+         r33_skip_unusable_rolls, r33_change_decided_before_given, r33_announce_single_and_early_close]
 
 
 def main():

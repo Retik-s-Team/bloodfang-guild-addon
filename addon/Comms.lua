@@ -35,6 +35,7 @@ local function sendVer()
 end
 
 local function onVer(sender, v)
+  if ns.versionAudit and ns.versionAudit.onGuildVer then ns.versionAudit.onGuildVer(sender, v) end
   if not ns.plausiblyNewer(ns.version, v) then return end
   higher[v] = higher[v] or {}
   higher[v][sender] = true
