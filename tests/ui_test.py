@@ -1373,7 +1373,7 @@ def t_ml_popup(label):
     for part in ("Testabsent (rank 1) is not in the raid", "Testrime (rank 1) has no wishlist priority", "Teststab (rank 1) is not in the guild",
                  "Testhymn struck it through", "Testlight already received it", "gaps are normal"):
         check(part in help_, label, "ml-e left out", part)
-    check(text(popw(ns, "rollBtn").label) == "Roll for the 3 at rank 1" and text(popw(ns, "rollSub")) == "Prompts the 3 (Roll or Pass) · 60 s", label, "ml-e roll")
+    check(text(popw(ns, "rollBtn").label) == "Roll for the 3 at rank 1" and text(popw(ns, "rollSub")) == "Prompts the 3 (Roll or Pass) · 30 s", label, "ml-e roll")
     ms = popw(ns, "msos")
     check(not ms.IsEnabled(ms) and text(popw(ns, "msosSub")).startswith("Locked: MS / OS opens only after every raider listed here has passed"), label, "ml-e MS / OS locked")
     b = popw(ns, "bank")
@@ -1409,7 +1409,7 @@ def t_ml_popup(label):
     check(text(popw(ns, "noLine").label).startswith(ns.ui.K.paint("ink", "No raid member here has this on a locked list.")), label, "ml-e2 nobody listed")
     ms, b = popw(ns, "msos"), popw(ns, "bank")
     check(ms.IsEnabled(ms) and b.IsEnabled(b) and (popw(ns, "bankSub") is None or not shown(popw(ns, "bankSub"))), label, "ml-e2 MS / OS and Bank on")
-    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 60 s" and (popw(ns, "msosHelp") is None or not shown(popw(ns, "msosHelp"))),
+    check(text(popw(ns, "msosSub")) == "Every raider gets MS / OS / Pass · 30 s" and (popw(ns, "msosHelp") is None or not shown(popw(ns, "msosHelp"))),
           label, "ml-e2 MS / OS copy")
     click(b)
     r = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.decision, r.wname end end end" % F.BINDINGS, ns)
@@ -1466,7 +1466,7 @@ def t_ml_rounds(label):
     check(ev(lua, "function(ns, k) local p = ns.ml.state(k).prompt return p and p.kind end", ns, k) == "B", label, "e-pass-override MS / OS started")
     check(ns.ui.popup.dc.w.ovTitle is None or not shown(ns.ui.popup.dc.w.ovTitle), label, "e-pass-override dialog closed")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Teststorm rolls 52 (1-100)")
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.reason end", ns, k)
     check(tuple(r) == ("ms-roll", "Teststorm", "Testwin is away from keyboard and said in raid chat he doesn't need it."), label, "e-pass-override reason recorded", tuple(r))
 
@@ -1519,7 +1519,7 @@ def t_ml_tracker(label):
     check(cells["[Striker's Mark]"] == ("Testtotem", "MS roll · 77") and cells["[Arcanist Bindings]"][0] == "None yet", label, "d2 MS row, undecided row")
     check(text(panel(ns, "edMsL")) == "MS / OS roll" and text(panel(ns, "edMsR")) == "Nobody here has it on a locked list", label, "d2 MS / OS head")
     st_ = panel(ns, "edMsStart")
-    check(text(st_.label) == "Start MS / OS roll for everyone" and not st_.IsEnabled(st_) and text(panel(ns, "edMsSub")) == "Running · 60 s", label, "d2 running")
+    check(text(st_.label) == "Start MS / OS roll for everyone" and not st_.IsEnabled(st_) and text(panel(ns, "edMsSub")) == "Running · 30 s", label, "d2 running")
     check(text(panel(ns, "edTlL")) == "0:12 left", label, "d2 countdown")
     rolls = [(text(panel(ns, "edR%dN" % i)), text(panel(ns, "edR%dK" % i).label), text(panel(ns, "edR%dV" % i))) for i in range(1, 5)]
     check(rolls == [("Testtotem", "MS", "88"), ("Testmend", "MS", "41"), ("Testrime", "OS", "97"), ("Teststorm", "Pass", "")], label, "d2 rolls heard", rolls)
@@ -4499,15 +4499,15 @@ def t_ml_fixes_pr51(label):
         check(by_idu["GuildaddonLootPopup.%s.l" % key]["order"] > by_idu["GuildaddonLootPopup.%s.bg" % key]["order"],
               label, "unset button text draws above bg", key)
 
-    # 3. Bug 4: item header bind text never overlaps "Prompt open · 3:03" badge, and MS/OS round omits prHelp.
+    # 3. Bug 4: item header bind text never overlaps "Prompt open · 1:31" badge, and MS/OS round omits prHelp.
     lua_o, ns_o = F._ml_rt(label, ml=True)
-    lua_o.globals().E2E_FIRE("START_LOOT_ROLL", 1, 185000)  # 3:05 roll window
+    lua_o.globals().E2E_FIRE("START_LOOT_ROLL", 1, 185000)  # 3:05 client roll window (1:33 halved)
     F.loot_frame(lua_o)
     F.ml_loot(lua_o, [F.BINDINGS])
     click(popw(ns_o, "msos"))
-    lua_o.globals().E2E_ADVANCE(2)  # Prompt open · 3:03
+    lua_o.globals().E2E_ADVANCE(2)  # Prompt open · 1:31
     ns_o.ui.drawPopup()
-    check(text(popw(ns_o, "promptChip").label) == "Prompt open · 3:03", label, "3:03 badge", text(popw(ns_o, "promptChip").label))
+    check(text(popw(ns_o, "promptChip").label) == "Prompt open · 1:31", label, "1:31 badge", text(popw(ns_o, "promptChip").label))
     check(popw(ns_o, "prHelp") is None or not shown(popw(ns_o, "prHelp")), label, "MS/OS round omits prHelp")
     rn = rect(lua_o, popw(ns_o, "itN"))
     rb = rect(lua_o, popw(ns_o, "itBind"))
@@ -5152,7 +5152,7 @@ def t_ml_bag_loot_auto_open_and_space_winner(label):
     check(shown(bp) and shown(bagw(ns, "tabDecideBar")), label, "roll-winner: auto-opens on Decide after Loot all to me")
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testwinner Two rolls 94 (1-100)")
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
           label, "roll-winner: auto-switches to Ready to trade · 1 when roll finishes", text(bagw(ns, "tabTrade")))
     check(text(bagw(ns, "tr1Name")) == "Testwinner Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
@@ -5339,7 +5339,7 @@ def t_ml_bag_msos_award_and_recipe(label):
       local db = ns.db()
       db.settings.banker = "Testbank Two"
       db.settings.enchanter = "Testml One"
-      E2E_FIRE("START_LOOT_ROLL", 1, 150000) -- 2:30 roll timer
+      E2E_FIRE("START_LOOT_ROLL", 1, 150000) -- 2:30 client roll timer (1:15 halved)
       E2E_IN_RANGE = { raid2 = true }
       CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
       InitiateTrade = function(u) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = u end
@@ -5366,7 +5366,7 @@ def t_ml_bag_msos_award_and_recipe(label):
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
-    # Resolves immediately without waiting 2:30 -> switches straight to Ready to trade · 1!
+    # Resolves immediately without waiting 1:15 -> switches straight to Ready to trade · 1!
     check(shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabDecide")) == "Decide · 0"
           and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
           label, "A-repro: 2-person MS/OS resolves immediately and switches to Ready to trade · 1",
@@ -5531,7 +5531,7 @@ def t_ml_bag_timer_expiry(label):
       local db = ns.db()
       db.settings.banker = "Testbank Two"
       db.settings.enchanter = "Testml One"
-      E2E_FIRE("START_LOOT_ROLL", 1, 180000) -- 3-minute roll timer
+      E2E_FIRE("START_LOOT_ROLL", 1, 180000) -- 3-minute client roll timer (90s halved)
       E2E_IN_RANGE = { raid2 = true }
       CheckInteractDistance = function(u, idx) return idx == 2 and E2E_IN_RANGE[u] == true end
       InitiateTrade = function(u) E2E_INITIATED = E2E_INITIATED or {} E2E_INITIATED[#E2E_INITIATED + 1] = u end
@@ -5554,7 +5554,7 @@ def t_ml_bag_timer_expiry(label):
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
     check(text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
           label, "timer-expiry-1: still open waiting for timer")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
           and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1",
           label, "timer-expiry-1: timer expiry switches to Ready to trade · 1",
@@ -5581,7 +5581,7 @@ def t_ml_bag_timer_expiry(label):
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
     ns.ui.hideBagQueue()
     check(not shown(bp), label, "timer-expiry-1b: dialog closed before expiry")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "timer-expiry-1b: timer expiry auto-opens Ready to trade · 1")
@@ -5605,7 +5605,7 @@ def t_ml_bag_timer_expiry(label):
     end""", ns)
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
-    lua.globals().E2E_ADVANCE(183)
+    lua.globals().E2E_ADVANCE(93)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar")) and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and bagw(ns, "tr1Btn").IsEnabled(bagw(ns, "tr1Btn")),
           label, "timer-expiry-2: ticker expiry cleanly switches to Ready to trade · 1 without corruption")
@@ -5641,7 +5641,7 @@ def t_ml_bag_timer_expiry(label):
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 67 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 10 (1-100)")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
           and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
           and text(bagw(ns, "tr1Name")) == "Testbank Two",
@@ -5671,7 +5671,7 @@ def t_ml_bag_timer_expiry(label):
     click(popw(ns, "lootSelf"))
     ev(lua, "function() E2E_FIRE('LOOT_CLOSED') GetMasterLootCandidate = function() return nil end end")
     click(bagw(ns, "msos"))
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabDecideBar"))
           and text(bagw(ns, "tabDecide")) == "Decide · 1" and text(bagw(ns, "tabTrade")) == "Ready to trade · 0",
           label, "timer-expiry-4: no rolls keeps item in Decide · 1",
@@ -5687,7 +5687,7 @@ def t_ml_bag_timer_expiry(label):
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 84 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 12 (1-100)")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     counts5 = F._py(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
     check(not shown(bp) and counts5 == {"total": 0, "pending": 0, "decided": 0},
           label, "timer-expiry-5: ML winning completes without trade and auto-closes empty dialog", counts5)
@@ -5711,7 +5711,7 @@ def t_ml_bag_timer_expiry(label):
     click(bagw(ns, "msos"))
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testbank Two rolls 73 (1-100)")
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testml One rolls 19 (1-100)")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(shown(bp) and shown(bagw(ns, "tabTradeBar"))
           and text(bagw(ns, "tabDecide")) == "Decide · 0" and text(bagw(ns, "tabTrade")) == "Ready to trade · 1"
           and text(bagw(ns, "tr1Name")) == "Testbank Two" and text(bagw(ns, "tr1I1N")) == "[Recipe: Flask of Titans]"
