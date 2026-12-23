@@ -6,7 +6,14 @@ so a PR that changes the addon adds a new dated section at the top. CI fails it 
 
 ## 0.3.8 (Dec 22, 2026)
 
+- New: Addon versions audit. A new "Addon versions" tab in Raids & Signups lists each player in the current raid or party with their class icon, addon version, and status (`Up to date`, `Out of date`, `No response`, `Checking...`), shows "Newest version seen in the guild", counts, and a "Check again" button. The slash command `<cmd> audit` prints the same list in chat, and `<cmd> help` lists it (not verified in game).
+- New: hovering an item shows the game item tooltip across the master-loot corpse popup rows (active, undecided, decided, and the decided-loot Change view), the Loot in your bags dialog rows, the roll prompt (expanded and minimized), loot toasts, and the Loot tab (This raid, Review & send, History, Edit and Override side panels) (not verified in game).
+- New: a Change button on decided master-loot items that are still on the corpse and not given yet opens a Change view where the master looter can pick another player, Bank, or Disenchant, with the rolls heard listed. A note (3 to 140 characters) is required when the destination changes; saving records the new choice as the decision rather than an override, and nothing is given until Give is pressed (not verified in game).
+- Change: master-loot roll prompt countdown is halved to half of the client's group-loot roll time, or 30 s when unknown, rounded half up and never below 5 s (not verified in game).
+- Change: loot rolls skip players who cannot use the item (wishlist rank rolls, including single-raider auto-awards, and MS / OS rounds) based on the item's `Classes:` line and armor/shield proficiency; fails open when usability or class is unknown, omits excluded players from "Left out", and keeps everyone if filtering would leave nobody (not verified in game).
+- Change: loot toasts are on by default for everyone (previously on only for the master looter, raid leader, and officers unless changed in Settings); Settings can still turn them off (not verified in game).
 - Fix: Master Looter now announces single-player wishlist awards with no roll in raid/party chat (`<item> goes to <winner> (rank <N>, only one listed, no roll).`) for both initial rank awards and later ranks after earlier ranks pass, and announces once when an open roll prompt is closed early by a decision with a winner and recorded reason without double-announcing normal roll finishes (not verified in game).
+- Fix: Assign Loot (`MasterLooterFrame`) backdrop is drawn on a mouse-transparent child frame so UI skins that fade or hide frame textures no longer leave the dialog see-through (not verified in game).
 
 ## 0.3.7 (Dec 15, 2026)
 
