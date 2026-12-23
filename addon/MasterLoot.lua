@@ -703,6 +703,20 @@ function ml.override(k, dest, reason, kind)
   return true
 end
 
+-- Changes a decided item's destination before it is given out (master looter popup Change flow).
+-- Records the new decision with the required note as both `reason` and `note`, without giving/looting the item.
+function ml.changeDecision(k, dest, note, kind)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.looted then return nil, "given" end
+  local ok, err = ml.override(k, dest, note, kind)
+  if not ok then return nil, err end
+  local rs = ml.reason(note)
+  if rs then r.note = rs end
+  changed()
+  return true
+end
+
 -- Council item: the loot council's choice of any present raid member (priority or not).
 function ml.council(k, name) return ml.record(k, { decision = "council", name = name }) end
 
