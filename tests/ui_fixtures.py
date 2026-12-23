@@ -702,18 +702,18 @@ def _f_ml_e_pass(label):
     pid = lua.eval("function(ns) return ns.ml.openPrompt().id end")(ns)
     deliver(lua, ns, "MLA:1:%s:P" % pid, "Testaxe")    # Testaxe passes from the addon
     lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testblade rolls 64 (1-100)")
-    lua.globals().E2E_ADVANCE(48)                      # 0:12 left; Testwin hasn't answered
+    lua.globals().E2E_ADVANCE(18)                      # 0:12 left; Testwin hasn't answered
     return lua, ns
 
 
 def _f_ml_e_pass_done(label):
     lua, ns = _f_ml_e(label)
     popup_click(lua, ns, "rollBtn")
-    lua.globals().E2E_ADVANCE(61)                      # rank 1: nobody answers
-    lua.globals().E2E_ADVANCE(61)                      # rank 2: nobody answers
+    lua.globals().E2E_ADVANCE(31)                      # rank 1: nobody answers
+    lua.globals().E2E_ADVANCE(31)                      # rank 2: nobody answers
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testknife-Testrealm")
     lua.eval("function(ns) ns.ml.answer(ns.ml.myPrompt().id, 'pass') end")(ns)
-    lua.globals().E2E_ADVANCE(61)                      # rank 4: Testspark's time runs out
+    lua.globals().E2E_ADVANCE(31)                      # rank 4: Testspark's time runs out
     return lua, ns
 
 
@@ -728,20 +728,20 @@ def _f_ml_e_pass_override(label):
 def _f_ml_e_raider(label):
     lua, ns = _ml_rt(label, ml=False)
     deliver(lua, ns, "MLD:1:%d:R:1:3" % CAPE)
-    deliver(lua, ns, "MLP:1:a1b2c3:R:%d:60:1:3:Testaxe,Testblade,Testwin" % CAPE)
+    deliver(lua, ns, "MLP:1:a1b2c3:R:%d:30:1:3:Testaxe,Testblade,Testwin" % CAPE)
     deliver(lua, ns, "MLD:1:%d:C:0:0" % SULFURAS)
     deliver(lua, ns, "MLD:1:%d:N:0:0" % BINDINGS)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     deliver(lua, ns, "MLE:1:a1b2c3")
-    deliver(lua, ns, "MLP:1:d4e5f6:R:%d:60:4:3:Testchar,Testknife,Testspark" % CAPE)
-    lua.globals().E2E_ADVANCE(38)                      # 0:22 left
+    deliver(lua, ns, "MLP:1:d4e5f6:R:%d:30:4:3:Testchar,Testknife,Testspark" % CAPE)
+    lua.globals().E2E_ADVANCE(8)                       # 0:22 left
     return lua, ns
 
 
 def _f_ml_d2_raider(label):
     lua, ns = _ml_rt(label, ml=False)
-    deliver(lua, ns, "MLP:1:b0b0b0:B:%d:60:0:0:*" % BINDINGS)
-    lua.globals().E2E_ADVANCE(38)
+    deliver(lua, ns, "MLP:1:b0b0b0:B:%d:30:0:0:*" % BINDINGS)
+    lua.globals().E2E_ADVANCE(8)
     return lua, ns
 
 
@@ -760,7 +760,7 @@ def _f_ml_d2(label):
         lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "%s rolls %d (1-%d)" % (who, v, hi))
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Teststorm-Testrealm")
     lua.eval("function(ns) local p = ns.ml.myPrompt() ns.ml.minimize(p.id, true) end")(ns)  # the master looter's own MS / OS prompt
-    lua.globals().E2E_ADVANCE(48)
+    lua.globals().E2E_ADVANCE(18)
     _show(lua, ns, "loot", tab="raid")
     lua.eval("function(ns, k) ns.ui.editLoot(k) end")(ns, k)
     return lua, ns
