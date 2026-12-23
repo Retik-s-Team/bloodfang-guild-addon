@@ -650,6 +650,7 @@ end
 -- dim style (dim, or dimText for the text-only variants), so only a disabled button looks dim.
 local VARIANT = {
   default = { "btn", 1, "btnEdge", 1, "white" }, pri = { "pri", 1, "priEdge", 1, "white" }, ghost = { "btn", 1, "btnEdge", 1, "white" },
+  gold = { "btn", 1, "edge", 1, "gold" },
   cancel = { nil, 0, "line", 1, "ink2" },
   danger = { nil, 0, "dangerEdge", 1, "bad" }, link = { nil, 0, nil, 0, "gold" }, plain = { nil, 0, nil, 0, "ink2" },
   on = { "sel", 1, "edge2", 1, "gold" }, dim = { "muteBg", 1, "line", 1, "ink3" }, dimText = { nil, 0, nil, 0, "ink3" },
@@ -1174,6 +1175,9 @@ function Canvas:dropdown(key, x, y, w, h, o)
   elseif o.role and K.ROLE_ICON[o.role] then
     d.ic:SetTexture(K.ROLE_ICON[o.role]) d.ic:SetTexCoord(.07, .93, .07, .93) d.ic:SetSize(14, 14)
     d.ic:SetPoint("LEFT", d, "LEFT", 9, 0) d.ic:Show() tx = 30
+  elseif o.icon then
+    d.ic:SetTexture(o.icon) d.ic:SetTexCoord(.07, .93, .07, .93) d.ic:SetSize(16, 16)
+    d.ic:SetPoint("LEFT", d, "LEFT", 9, 0) d.ic:Show() tx = 32
   else d.ic:Hide() end
   K.styleText(d.label, o.size or 13, false, o.color or "ink")
   d.label:SetText(o.text or "")

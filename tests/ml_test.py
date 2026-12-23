@@ -2948,6 +2948,101 @@ def r33_skip_unusable_rolls(label):
           label, "R33 remote eligible raider receives filtered MS/OS prompt")
 
 
+def r33_change_decided_before_given(label):
+    """Change a decided loot item before it is given: requires note, BoP blocks Bank, never gives on Save, blocked once given."""
+    lua, ns, ks = rt(label)
+    k_boe, k_bop = ks[F.BINDINGS], ks[F.CAPE]
+    row_note = lua.eval("function(ns, k) local r = ns.loot.row(k) return r and r.note end")
+    # Run an MS/OS roll on the BoE item (F.BINDINGS, slot 3; nobody listed -> MS/OS unlocked)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_boe)
+    sys_roll(lua, "Testaxe", 84, 100)
+    sys_roll(lua, "Testblade", 61, 100)
+    sys_roll(lua, "Testtotem", 77, 99)
+    ev(lua, "function(ns) ns.ml.onPass('Testtide') end", ns)
+    lua.globals().E2E_ADVANCE(31)
+    ev(lua, "function(ns) ns.ml.expirePrompts() end", ns)
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("wname"), r.get("roll")) == ("ms-roll", "Testaxe", 84),
+          label, "R33 initial MS winner recorded", r)
+    check(len(L(lua.globals().E2E_GIVEN)) == 0, label, "R33 roll finish does not give item")
+
+    chg = lua.eval("function(ns, k, dest, note, kind) local ok, err = ns.ml.changeDecision(k, dest, note, kind) return { ok = ok == true, err = err } end")
+    # Empty / whitespace / too-short / over-140 notes refused
+    for bad in ("", "   ", "no", "x" * 141):
+        check(L(chg(ns, k_boe, "disenchant", bad, None)) == {"ok": False, "err": "reason"},
+              label, "R33 empty/short/long note refused", len(bad))
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("wname")) == ("ms-roll", "Testaxe"), label, "R33 row unchanged after refusal", r)
+
+    # Change BoE item to Disenchant with note: records decision + note without override/overFrom/reason/chat/give
+    chat_before = ev(lua, "function(ns) return ns.ml.lastChat end", ns)
+    note_de = "Nobody needed it. Testaxe said he did not need it."
+    check(L(chg(ns, k_boe, "disenchant", note_de, None)) == {"ok": True}, label, "R33 change to Disenchant")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("disenchant", "DE", "Testfrost", None, None, note_de),
+          label, "R33 Disenchant recorded cleanly without override/reason", r)
+    check(ev(lua, "function(ns) return ns.ml.lastChat end", ns) == chat_before, label, "R33 Change sends no chat announcement")
+    check(ev(lua, "function(ns) return #ns.loot.review().overrides end", ns) == 0, label, "R33 Disenchant not counted as override")
+    check(len(L(lua.globals().E2E_GIVEN)) == 0, label, "R33 Save does not give item")
+
+    # Change BoE item to Bank: allowed, no override, no give
+    note_bank = "Sending BoE to guild bank instead."
+    check(L(chg(ns, k_boe, "bank", note_bank, None)) == {"ok": True}, label, "R33 change BoE to Bank")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("bank", "BANK", "Testtide", None, None, note_bank),
+          label, "R33 Bank recorded cleanly without override/reason", r)
+    check(len(L(lua.globals().E2E_GIVEN)) == 0, label, "R33 Bank change does not give item")
+
+    # Change to MS roller WITH wishlist priority -> recorded as ms-roll with roll 61 (NOT override!), no overFrom/reason
+    note_ms = "Testaxe passed on it, giving to next MS roller."
+    check(L(chg(ns, k_boe, "Testblade", note_ms, "ms")) == {"ok": True}, label, "R33 change to MS roller with priority")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("roll"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("ms-roll", "MS", "Testblade", 61, None, None, note_ms),
+          label, "R33 MS roller with priority recorded as ms-roll 61", r)
+    pe = L(ev(lua, "function(ns, k) for _, it in ipairs(ns.loot.payload(ns.loot.current()).items) do if it.k == k then return it end end end", ns, k_boe))
+    check((pe.get("decision"), pe.get("method"), pe.get("wname"), pe.get("roll"), pe.get("reason"), pe.get("note"))
+          == ("ms-roll", "MS", "Testblade", 61, None, note_ms),
+          label, "R33 payload exports ms-roll with note and no override/reason", pe)
+    check(ev(lua, "function(ns) return #ns.loot.review().overrides end", ns) == 0, label, "R33 MS change not counted as override")
+
+    # Change to a raid member who did not roll (with wishlist priority) -> recorded as ms-roll (no roll), NOT override
+    note_pick = "Testfrost needs it for progression."
+    check(L(chg(ns, k_boe, "Testfrost", note_pick, None)) == {"ok": True}, label, "R33 change to non-roller player")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("roll"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("ms-roll", "MS", "Testfrost", None, None, None, note_pick),
+          label, "R33 non-roller player recorded as ms-roll without override", r)
+
+    # Change to OS roller (no wishlist priority) -> recorded as os-roll with roll 77, no overFrom/reason, no give
+    note_os = "Testtotem wants it for off-spec."
+    check(L(chg(ns, k_boe, "Testtotem", note_os, "os")) == {"ok": True}, label, "R33 change to OS roller")
+    r = row(lua, ns, k_boe)
+    check((r.get("decision"), r.get("method"), r.get("wname"), r.get("roll"), r.get("overFrom"), r.get("reason"), row_note(ns, k_boe))
+          == ("os-roll", "OS", "Testtotem", 77, None, None, note_os),
+          label, "R33 OS roller recorded cleanly", r)
+    check(len(L(lua.globals().E2E_GIVEN)) == 0, label, "R33 player change does not give item")
+
+    # Give sends GiveMasterLoot to the NEW recipient (Testtotem) on slot 3 (F.BINDINGS)
+    check(ev(lua, "function(ns, k) return ns.ml.give(k) end", ns, k_boe) is True, label, "R33 give succeeds")
+    given = L(lua.globals().E2E_GIVEN)
+    cand_idx = ev(lua, "function() for i = 1, 40 do if GetMasterLootCandidate(3, i) == 'Testtotem' then return i end end end")
+    check(len(given) == 1 and given[0]["slot"] == 3 and given[0]["i"] == cand_idx,
+          label, "R33 GiveMasterLoot targets new recipient", given, cand_idx)
+
+    # Once CHAT_MSG_LOOT marks item looted/given, changeDecision is refused
+    lua.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testtotem receives loot: |cffa335ee|Hitem:%d:0:0:0|h[Arcanist Bindings]|h|r." % F.BINDINGS)
+    check(L(chg(ns, k_boe, "disenchant", "Too late after giving.", None)) == {"ok": False, "err": "given"},
+          label, "R33 changeDecision refused once item is given")
+
+    # BoP item: Bank refused by changeDecision
+    ev(lua, "function(ns, k) ns.ml.record(k, { decision = 'ms-roll', name = 'Testaxe', reason = 'Early test.' }) end", ns, k_bop)
+    check(L(chg(ns, k_bop, "bank", "Trying to bank BoP item.", None)) == {"ok": False, "err": "boe"},
+          label, "R33 BoP item refuses Bank in changeDecision")
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
@@ -2956,7 +3051,7 @@ TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, 
          r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
          r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
          r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop,
-         r33_skip_unusable_rolls]
+         r33_skip_unusable_rolls, r33_change_decided_before_given]
 
 
 def main():

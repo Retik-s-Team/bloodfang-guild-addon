@@ -923,6 +923,99 @@ function ml.override(k, dest, reason, kind)
   return true
 end
 
+-- A Change-flow note: free text, 3 to 140 characters after trimming (matching SPEC 3.6.1 loot note limit).
+ml.NOTE_MAX = 140
+function ml.changeNote(s)
+  if type(s) ~= "string" then return nil, "reason" end
+  local t = s:gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  local n = utf8len(t)
+  if n < ml.REASON_MIN or n > ml.NOTE_MAX then return nil, "reason" end
+  return t
+end
+
+-- Changes a decided item's destination before it is given out (master looter popup Change flow).
+-- Records the new decision directly (never as an override, and without setting overFrom or reason),
+-- storing the required note on `r.note`, without giving/looting the item.
+function ml.changeDecision(k, dest, note, kind)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.looted then return nil, "given" end
+  if not (r.decision or r.winner) then return nil, "nothing" end
+  local rs = ml.changeNote(note or "")
+  if not rs then return nil, "reason" end
+  local f = {}
+  if dest == "bank" or dest == "disenchant" then
+    f.decision = dest
+  else
+    if type(dest) ~= "string" or dest == "" then return nil, "decision" end
+    f.name = dest
+    if ml.isCouncil(r.item) == true then
+      f.decision = "council"
+    else
+      local rolls = (loot.rollsFor and loot.rollsFor(k)) or r.rolls or {}
+      local function findRoll(want)
+        for _, x in ipairs(rolls) do
+          if x.kind ~= "Pass" and sameName(x.name, dest) and (want == nil or x.kind == want) then return x end
+        end
+      end
+      local function rankInfo()
+        local line = ml.line(r.item, {}, slotLink(k))
+        for _, rk in ipairs((line and line.ranks) or {}) do
+          for _, x in ipairs(rk.raiders) do
+            if sameName(x.name, dest) then return rk.rank, x.copy, #rk.raiders end
+          end
+        end
+      end
+      if kind == "os" then
+        f.decision = "os-roll"
+        local rl = findRoll("OS")
+        if rl then f.roll = rl.roll end
+      elseif kind == "ms" then
+        f.decision = "ms-roll"
+        local rl = findRoll("MS")
+        if rl then f.roll = rl.roll end
+      elseif kind == "rank" then
+        local rl = findRoll("Roll")
+        local rk, cp, td = rankInfo()
+        if rk then
+          f.decision, f.rank, f.copy, f.tied = "rank-roll", rk, cp, td
+          if rl then f.roll = rl.roll end
+        else
+          f.decision = "ms-roll"
+          if rl then f.roll = rl.roll end
+        end
+      else
+        local rl = findRoll("MS") or findRoll("OS") or findRoll("Roll")
+        if rl and rl.kind == "OS" then
+          f.decision, f.roll = "os-roll", rl.roll
+        elseif rl and rl.kind == "MS" then
+          f.decision, f.roll = "ms-roll", rl.roll
+        elseif rl and rl.kind == "Roll" then
+          local rk, cp, td = rankInfo()
+          if rk then
+            f.decision, f.rank, f.copy, f.tied, f.roll = "rank-roll", rk, cp, td, rl.roll
+          else
+            f.decision, f.roll = "ms-roll", rl.roll
+          end
+        else
+          local rk, cp, td
+          if r.decision == "rank-roll" then rk, cp, td = rankInfo() end
+          if rk and td == 1 then
+            f.decision, f.rank, f.copy, f.tied = "rank-roll", rk, cp, td
+          else
+            f.decision = "ms-roll"
+          end
+        end
+      end
+    end
+  end
+  local ok, err = rules(k, f.decision, f.name, nil)
+  if not ok then return nil, err end
+  r.overFrom = nil
+  r.note = rs
+  return apply(k, f)
+end
+
 -- Council item: the loot council's choice of any present raid member (priority or not).
 function ml.council(k, name) return ml.record(k, { decision = "council", name = name }) end
 

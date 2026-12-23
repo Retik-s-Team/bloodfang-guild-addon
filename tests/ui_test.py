@@ -4692,18 +4692,26 @@ def t_ml_popup_decided_layout(label):
     ic1 = rect(lua, popw(ns, "d1Ic").img)
     n1 = rect(lua, popw(ns, "d1N"))
     g1 = rect(lua, popw(ns, "d1Give"))
+    c1 = rect(lua, popw(ns, "d1Change"))
     t1 = rect(lua, popw(ns, "d1Tag"))
     check(text(popw(ns, "d1Give").label) == "Give to " + long_winner, label, "d1 Give button surname", text(popw(ns, "d1Give").label))
+    check(text(popw(ns, "d1Change").label) == "Change", label, "d1 Change button label", text(popw(ns, "d1Change").label))
     check(abs((n1[0] + n1[2]) - (pr[0] + pr[2] - 12)) < 2, label, "d1 item name spans full width to right padding", n1, pr)
     check(n1[1] + n1[3] <= g1[1], label, "d1 item name sits above Give button", n1, g1)
     check(n1[1] + n1[3] <= t1[1], label, "d1 item name sits above winner summary", n1, t1)
     check(abs((t1[1] + t1[3] / 2) - (g1[1] + g1[3] / 2)) <= 2, label, "d1 winner summary vertically aligned with Give button", t1, g1)
+    check(abs((c1[1] + c1[3] / 2) - (g1[1] + g1[3] / 2)) <= 2, label, "d1 Change aligned with Give", c1, g1)
+    check(c1[0] + c1[2] <= g1[0] - 4, label, "d1 Change sits left of Give with gap", c1, g1)
+    check(t1[0] + t1[2] <= c1[0] - 4, label, "d1 winner summary ends before Change with gap", t1, c1)
     check(t1[0] + t1[2] <= g1[0] - 4, label, "d1 winner summary ends before Give button with gap", t1, g1)
     check(g1[0] + g1[2] <= pr[0] + pr[2], label, "d1 Give button inside popup", g1, pr)
     check(not rects_overlap(ic1, n1), label, "d1 icon does not overlap item name", ic1, n1)
     check(not rects_overlap(ic1, t1), label, "d1 icon does not overlap winner summary", ic1, t1)
     check(not rects_overlap(n1, g1), label, "d1 item name does not overlap Give button", n1, g1)
+    check(not rects_overlap(n1, c1), label, "d1 item name does not overlap Change button", n1, c1)
     check(not rects_overlap(n1, t1), label, "d1 item name does not overlap winner summary", n1, t1)
+    check(not rects_overlap(t1, c1), label, "d1 winner summary does not overlap Change button", t1, c1)
+    check(not rects_overlap(c1, g1), label, "d1 Change button does not overlap Give button", c1, g1)
     check(not rects_overlap(t1, g1), label, "d1 winner summary does not overlap Give button", t1, g1)
     # Check decided summary text for MS roll (class-colored), Council, Bank
     tag1 = text(popw(ns, "d1Tag"))
@@ -4711,7 +4719,7 @@ def t_ml_popup_decided_layout(label):
     tag2 = text(popw(ns, "d2Tag"))
     check("Testtotem" in tag2 and "Council" in tag2, label, "d2 Council summary", tag2)
     tag3 = text(popw(ns, "d3Tag"))
-    check(tag3.startswith("Bank · ") and "Testtide" in tag3, label, "d3 Bank summary", tag3)
+    check(tag3.endswith(" · Bank") and "Testtide" in tag3, label, "d3 Bank summary", tag3)
 
     # 3. Other decision types: OS roll, rank-roll tied, rank-roll single, disenchant, override
     ev(lua, """function(ns, wname)
@@ -4723,7 +4731,7 @@ def t_ml_popup_decided_layout(label):
     end""", ns, long_winner)
     check(long_winner in text(popw(ns, "d1Tag")) and "OS 62" in text(popw(ns, "d1Tag")), label, "d1 OS roll summary", text(popw(ns, "d1Tag")))
     check("Testaxe" in text(popw(ns, "d2Tag")) and "Rank 1 · Roll 84" in text(popw(ns, "d2Tag")), label, "d2 rank roll summary", text(popw(ns, "d2Tag")))
-    check(text(popw(ns, "d3Tag")).startswith("Disenchant · ") and "Testfrost" in text(popw(ns, "d3Tag")), label, "d3 Disenchant summary", text(popw(ns, "d3Tag")))
+    check(text(popw(ns, "d3Tag")).endswith(" · Disenchant") and "Testfrost" in text(popw(ns, "d3Tag")), label, "d3 Disenchant summary", text(popw(ns, "d3Tag")))
 
     ev(lua, """function(ns)
       local rows = ns.loot.current().rows
@@ -4736,6 +4744,212 @@ def t_ml_popup_decided_layout(label):
     check("Testwin" in text(popw(ns, "d2Tag")) and "Override" in text(popw(ns, "d2Tag")), label, "d2 override summary", text(popw(ns, "d2Tag")))
     check(text(popw(ns, "d3Tag")) == "Bank", label, "d3 Bank without banker", text(popw(ns, "d3Tag")))
     check(not errors(ns), label, "decided layout errors", errors(ns))
+
+
+def t_ml_popup_change_decided(label):
+    """Change a decided loot item before it is given (mockups 02..06): Change button left of Give, reopened choices
+    without Roll again or Override, BoP disables Bank, required note on destination change, Save records without giving,
+    Cancel keeps decision unchanged, prefilled existing note, Change stays until given and disappears once given."""
+    lua, ns = F._ml_rt(label)
+    F.loot_frame(lua)
+    F.ml_loot(lua, [F.BINDINGS, F.CAPE])
+    pop = ns.ui.popup
+    check(shown(pop), label, "chg: popup shown")
+
+    # Finish an MS/OS roll on the BoE item (F.BINDINGS, slot 1) with MS 84, MS 61, OS 77, and a Pass
+    k_boe = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.k end end end" % F.BINDINGS, ns)
+    k_bop = ev(lua, "function(ns) for _, r in ipairs(ns.loot.current().rows) do if r.item == %d then return r.k end end end" % F.CAPE, ns)
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_boe)
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testaxe rolls 84 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testblade rolls 61 (1-100)")
+    lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "Testtotem rolls 77 (1-99)")
+    ev(lua, "function(ns) ns.ml.onPass('Testtide') end", ns)
+    lua.globals().E2E_ADVANCE(31)
+    ev(lua, "function(ns) ns.ml.expirePrompts() end", ns)
+    # Also decide the BoP item (F.CAPE) so every item is decided
+    ev(lua, "function(ns, k) ns.ml.record(k, { decision = 'ms-roll', name = 'Testaxe', reason = 'Early test decision.' }) end", ns, k_bop)
+    ns.ui.drawPopup()
+
+    # Mockup 2: decided row has gold-outlined Change button left of Give
+    check(text(popw(ns, "title")) == "Ragnaros · every item decided", label, "chg: title every item decided", text(popw(ns, "title")))
+    check(shown(popw(ns, "d1Change")) and text(popw(ns, "d1Change").label) == "Change", label, "chg: d1 Change shown")
+    check(popw(ns, "d1Change").variant == "gold", label, "chg: d1 Change gold variant", popw(ns, "d1Change").variant)
+    check(shown(popw(ns, "d1Give")) and text(popw(ns, "d1Give").label) == "Give to Testaxe", label, "chg: d1 Give to Testaxe")
+    cr1, gr1 = rect(lua, popw(ns, "d1Change")), rect(lua, popw(ns, "d1Give"))
+    check(cr1[0] + cr1[2] <= gr1[0] - 4 and not rects_overlap(cr1, gr1), label, "chg: Change left of Give", cr1, gr1)
+    check(not text_problems(lua, ns), label, "chg: mockup 2 text_problems", text_problems(lua, ns))
+
+    # Mockup 3: click Change on BoE item -> reopens choices in popup
+    click(popw(ns, "d1Change"))
+    check(text(popw(ns, "itN")) == "[Arcanist Bindings]" and text(popw(ns, "itBind")) == "Binds when equipped",
+          label, "chg: reopened BoE header", text(popw(ns, "itN")), text(popw(ns, "itBind")))
+    check(shown(popw(ns, "chCancel")) and text(popw(ns, "chCancel").label) == "Cancel", label, "chg: Cancel button shown")
+    dec_txt = text(popw(ns, "chDecided"))
+    check("Decided:" in dec_txt and "Testaxe" in dec_txt and "MS 84" in dec_txt and "still on the corpse, not given yet" in dec_txt,
+          label, "chg: decided status line", dec_txt)
+    check(text(popw(ns, "chRollsSec")) == "ROLLS HEARD" and text(popw(ns, "chRollsSecR")) == "Any MS roll beats every OS roll",
+          label, "chg: rolls heard header")
+    # Roller 1 (Testaxe, MS 84) -> Recorded winner, no Pick
+    check(text(popw(ns, "chR1N")) == "Testaxe" and text(popw(ns, "chR1K").label) == "MS" and text(popw(ns, "chR1V")) == "84",
+          label, "chg: roller 1 Testaxe MS 84")
+    check(shown(popw(ns, "chR1Win")) and text(popw(ns, "chR1Win")) == "Recorded winner", label, "chg: roller 1 Recorded winner")
+    check(popw(ns, "chR1Pick") is None or not shown(popw(ns, "chR1Pick")), label, "chg: no Pick on recorded winner")
+    # Roller 2 (Testblade, MS 61) & Roller 3 (Testtotem, OS 77) -> Pick buttons
+    check(text(popw(ns, "chR2N")) == "Testblade" and text(popw(ns, "chR2K").label) == "MS" and text(popw(ns, "chR2V")) == "61"
+          and shown(popw(ns, "chR2Pick")) and text(popw(ns, "chR2Pick").label) == "Pick",
+          label, "chg: roller 2 Pick")
+    check(text(popw(ns, "chR3N")) == "Testtotem" and text(popw(ns, "chR3K").label) == "OS" and text(popw(ns, "chR3V")) == "77"
+          and shown(popw(ns, "chR3Pick")) and text(popw(ns, "chR3Pick").label) == "Pick",
+          label, "chg: roller 3 Pick")
+    # Roller 4 (Testtide, Passed) -> Passed chip, no Pick
+    check(text(popw(ns, "chR4N")) == "Testtide" and text(popw(ns, "chR4K").label) == "Passed", label, "chg: roller 4 Passed")
+    check(popw(ns, "chR4Pick") is None or not shown(popw(ns, "chR4Pick")), label, "chg: no Pick on passer")
+    # Destination controls
+    check(text(popw(ns, "chDestSec")) == "DESTINATION" and text(popw(ns, "chDestSecR")) == "Another player, Bank or Disenchant",
+          label, "chg: destination header")
+    check(text(popw(ns, "chDestDD").label) == "Pick a raid member", label, "chg: dropdown placeholder")
+    bank_b, de_b = popw(ns, "chBank"), popw(ns, "chDe")
+    check(bank_b.IsEnabled(bank_b) and "Bank" in text(bank_b.c.w.l) and text(bank_b.c.w.w) == "Testtide", label, "chg: BoE Bank enabled")
+    check(de_b.IsEnabled(de_b) and "Disenchant" in text(de_b.c.w.l) and text(de_b.c.w.w) == "Testfrost", label, "chg: DE enabled")
+    check(shown(popw(ns, "chTracker")) and text(popw(ns, "chTracker").label) == "Open loot tracker", label, "chg: Open loot tracker link")
+    # Note + Save disabled initially
+    check("optional unless the destination changes" in text(popw(ns, "chNoteL")), label, "chg: optional note label")
+    check(text(popw(ns, "chNoteR")) == "Visible to members once wishlists lock", label, "chg: note right hint")
+    save_b = popw(ns, "chSave")
+    check(shown(save_b) and not save_b.IsEnabled(save_b), label, "chg: Save disabled when nothing changed")
+    check(text(popw(ns, "chSaveSub")) == "Save records the new decision. Nothing is given until you press Give.",
+          label, "chg: Save helper copy")
+    # Verify NO Roll again and NO Override anywhere in the popup
+    bad_btns = ev(lua, """function(ns)
+      local out = {}
+      for k, w in pairs(ns.ui.popup.c.w) do
+        if w and w.IsShown and w:IsShown() and w.label and w.label.GetText then
+          local t = (w.label:GetText() or ""):lower()
+          if t:find("roll again", 1, true) or t:find("override", 1, true) or t:find("start ms", 1, true) then
+            out[#out + 1] = k .. ":" .. t
+          end
+        end
+      end
+      return out
+    end""", ns)
+    check(len(F._py(bad_btns)) == 0, label, "chg: no Roll again / Start MS / Override buttons", F._py(bad_btns))
+    check(popw(ns, "msos") is None or not shown(popw(ns, "msos")), label, "chg: msos hidden")
+    check(popw(ns, "override") is None or not shown(popw(ns, "override")), label, "chg: override hidden")
+    check(not text_problems(lua, ns), label, "chg: mockup 3 text_problems", text_problems(lua, ns))
+
+    # Picking the SAME recorded winner from Destination dropdown keeps Save disabled even with a note
+    click(popw(ns, "chDestDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testaxe') end", ns))
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.popup.c.w.chNote, 'Same person note.') end", ns)
+    check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save stays disabled for same destination")
+
+    # Cancel after selecting another roller + note changes nothing
+    click(popw(ns, "chR2Pick"))
+    check(popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save enabled when destination changed + note filled")
+    click(popw(ns, "chCancel"))
+    check(shown(popw(ns, "d1Give")) and text(popw(ns, "d1Give").label) == "Give to Testaxe", label, "chg: Cancel returns to decided list")
+    r_after_cancel = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) return { d = r.decision, w = r.wname, note = r.note, reason = r.reason } end", ns, k_boe))
+    check(r_after_cancel == {"d": "ms-roll", "w": "Testaxe"}, label, "chg: Cancel left row untouched", r_after_cancel)
+
+    # Mockup 3b: BoP item disables Bank with "Bank · bind-on-equip only"
+    click(popw(ns, "d2Change"))
+    check(text(popw(ns, "itN")) == "[Dragon's Blood Cape]" and text(popw(ns, "itBind")) == "Binds when picked up",
+          label, "chg: BoP reopened header")
+    bop_bank = popw(ns, "chBank")
+    check(not bop_bank.IsEnabled(bop_bank) and text(bop_bank.c.w.l) == "Bank · bind-on-equip only",
+          label, "chg: BoP Bank disabled with bind-on-equip only", text(bop_bank.c.w.l))
+    check(not text_problems(lua, ns), label, "chg: mockup 3b text_problems", text_problems(lua, ns))
+    click(popw(ns, "chCancel"))
+
+    # Mockup 4: reopen BoE item, click Disenchant -> dropdown updates, note required, Save stays off while note empty
+    click(popw(ns, "d1Change"))
+    click(popw(ns, "chDe"))
+    check("Disenchant · " in text(popw(ns, "chDestDD").label) and "Testfrost" in text(popw(ns, "chDestDD").label),
+          label, "chg: mockup 4 dropdown reads Disenchant · enchanter", text(popw(ns, "chDestDD").label))
+    check(shown(popw(ns, "chDestDD").ic), label, "chg: mockup 4 dropdown shows Disenchant icon")
+    check("required: why it changes" in text(popw(ns, "chNoteL")), label, "chg: mockup 4 note required label", text(popw(ns, "chNoteL")))
+    check(text(popw(ns, "chNote").ph) == "Why it goes to Disenchant instead of Testaxe",
+          label, "chg: mockup 4 placeholder", text(popw(ns, "chNote").ph))
+    check(shown(popw(ns, "chNoteWarn")) and text(popw(ns, "chNoteWarn")) == "Save stays off until the note says why.",
+          label, "chg: mockup 4 Save stays off warning")
+    check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: mockup 4 Save disabled with empty note")
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.popup.c.w.chNote, '   ') end", ns)
+    check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save stays disabled with whitespace note")
+    check(not text_problems(lua, ns), label, "chg: mockup 4 text_problems", text_problems(lua, ns))
+
+    # Mockup 5: fill note -> warning hides, Save enabled
+    note_text = "Nobody needed it. Testaxe said he did not need it."
+    ev(lua, "function(ns, t) E2E_TYPE(ns.ui.popup.c.w.chNote, t) end", ns, note_text)
+    check(popw(ns, "chNoteWarn") is None or not shown(popw(ns, "chNoteWarn")), label, "chg: mockup 5 warning hidden")
+    check(popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: mockup 5 Save enabled")
+    check(not text_problems(lua, ns), label, "chg: mockup 5 text_problems", text_problems(lua, ns))
+
+    # Mockup 6: click Save -> back on decided list, new decision recorded, nothing given, Change still present
+    click(popw(ns, "chSave"))
+    check(len(F._py(lua.globals().E2E_GIVEN)) == 0, label, "chg: mockup 6 Save did not give item")
+    tag1 = text(popw(ns, "d1Tag"))
+    check("Testfrost" in tag1 and tag1.endswith(" · Disenchant") and "Override" not in tag1,
+          label, "chg: mockup 6 row shows enchanter · Disenchant", tag1)
+    check(text(popw(ns, "d1Give").label) == "Give to Testfrost", label, "chg: mockup 6 Give to enchanter")
+    check(shown(popw(ns, "d1Change")), label, "chg: mockup 6 Change still present after Save")
+    r_saved = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { d = r.decision, m = r.method, w = r.wname, f = r.overFrom, rs = r.reason, n = r.note, dt = dt, g = g } end", ns, k_boe))
+    check(r_saved == {"d": "disenchant", "m": "DE", "w": "Testfrost", "n": note_text, "dt": "Disenchant"},
+          label, "chg: loot tracker row updated cleanly as Disenchant (no override)", r_saved)
+    check(not text_problems(lua, ns), label, "chg: mockup 6 text_problems", text_problems(lua, ns))
+
+    # Existing note is prefilled on reopen and counts as filled once destination changes (Pick MS roller Testblade)
+    click(popw(ns, "d1Change"))
+    check(popw(ns, "chNote").GetText(popw(ns, "chNote")) == note_text, label, "chg: existing note prefilled")
+    check(not popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: Save disabled before changing destination")
+    click(popw(ns, "chR2Pick"))
+    check(popw(ns, "chSave").IsEnabled(popw(ns, "chSave")), label, "chg: prefilled note enables Save on Pick")
+    click(popw(ns, "chSave"))
+    tag_ms = text(popw(ns, "d1Tag"))
+    check("Testblade" in tag_ms and tag_ms.endswith(" · MS 61") and "Override" not in tag_ms,
+          label, "chg: decided row after Pick MS roller reads Testblade · MS 61 (not Override)", tag_ms)
+    trk_ms = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g, d = r.decision, roll = r.roll, f = r.overFrom, rs = r.reason, n = r.note } end", ns, k_boe))
+    check(trk_ms == {"dt": "MS roll · 61", "d": "ms-roll", "roll": 61, "n": note_text},
+          label, "chg: loot tracker shows MS roll · 61 (not Override / early)", trk_ms)
+    check(text(popw(ns, "d1Give").label) == "Give to Testblade", label, "chg: Give updated to picked roller")
+    check(len(F._py(lua.globals().E2E_GIVEN)) == 0, label, "chg: Save after Pick still did not give")
+    check(shown(popw(ns, "d1Change")), label, "chg: Change still present after second Save")
+
+    # Change to OS roller (Testtotem OS 77) -> decided row & tracker read OS 77, not Override
+    click(popw(ns, "d1Change"))
+    check("Testblade" in text(popw(ns, "chDecided")) and "MS 61" in text(popw(ns, "chDecided")) and "Override" not in text(popw(ns, "chDecided")),
+          label, "chg: reopened status line reads Testblade · MS 61", text(popw(ns, "chDecided")))
+    click(popw(ns, "chR3Pick"))
+    click(popw(ns, "chSave"))
+    tag_os = text(popw(ns, "d1Tag"))
+    check("Testtotem" in tag_os and tag_os.endswith(" · OS 77") and "Override" not in tag_os,
+          label, "chg: decided row after Pick OS roller reads Testtotem · OS 77 (not Override)", tag_os)
+    trk_os = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g } end", ns, k_boe))
+    check(trk_os == {"dt": "OS roll · 77"}, label, "chg: loot tracker shows OS roll · 77", trk_os)
+
+    # Change via Destination dropdown to a raid member who did not roll (Testfrost) -> reads Testfrost · MS, not Override
+    click(popw(ns, "d1Change"))
+    click(popw(ns, "chDestDD"))
+    click(ev(lua, "function(ns) return ns.ui.K.menuItem('Testfrost') end", ns))
+    click(popw(ns, "chSave"))
+    tag_dd = text(popw(ns, "d1Tag"))
+    check("Testfrost" in tag_dd and tag_dd.endswith(" · MS") and "Override" not in tag_dd,
+          label, "chg: decided row after dropdown player reads Testfrost · MS (not Override)", tag_dd)
+    trk_dd = F._py(ev(lua, "function(ns, k) local r = ns.loot.row(k) local dt, g = ns.ui.lootDecisionText(r) return { dt = dt, g = g } end", ns, k_boe))
+    check(trk_dd == {"dt": "MS roll"}, label, "chg: loot tracker shows MS roll (not Override)", trk_dd)
+
+    # Switch back to Testblade and Give item -> GiveMasterLoot targets Testblade -> after CHAT_MSG_LOOT, Change is hidden -> after LOOT_SLOT_CLEARED, item leaves popup
+    click(popw(ns, "d1Change"))
+    click(popw(ns, "chR2Pick"))
+    click(popw(ns, "chSave"))
+    check(text(popw(ns, "d1Give").label) == "Give to Testblade", label, "chg: Give back to Testblade")
+    click(popw(ns, "d1Give"))
+    given = F._py(lua.globals().E2E_GIVEN)
+    check(len(given) == 1 and given[0]["slot"] == 1, label, "chg: Give calls GiveMasterLoot", given)
+    lua.globals().E2E_FIRE("CHAT_MSG_LOOT", "Testblade receives loot: |cffa335ee|Hitem:%d:0:0:0|h[Arcanist Bindings]|h|r." % F.BINDINGS)
+    check(popw(ns, "d1Change") is None or not shown(popw(ns, "d1Change")), label, "chg: Change hidden once item is given (looted)")
+    lua.globals().E2E_FIRE("LOOT_SLOT_CLEARED", 1)
+    check(text(popw(ns, "d1N")) == "[Dragon's Blood Cape]", label, "chg: cleared item leaves decided list", text(popw(ns, "d1N")))
+    check(not errors(ns), label, "chg: zero UI errors", errors(ns))
 
 
 def t_ml_frame_backdrop(label):
@@ -6299,7 +6513,7 @@ TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secu
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,

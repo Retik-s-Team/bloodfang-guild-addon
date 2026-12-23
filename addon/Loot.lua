@@ -911,11 +911,15 @@ local function award(s, who, link)
     if x.item == id and not x.gone and not loot.rowBelowThreshold(x) and t - recent < 600 then
       if x.decision == "bank" or x.decision == "disenchant" then
         if (not x.winner or x.winner == guid) and (not x.looted or t - recent < 5) then
+          local was = x.looted
           x.looted = true
+          if not was then changed() end
           return
         end
       elseif x.winner and x.winner == guid and (not x.looted or t - recent < 5) then
+        local was = x.looted
         x.looted = true
+        if not was then changed() end
         return
       end
     end
