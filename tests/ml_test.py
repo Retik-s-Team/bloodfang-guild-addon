@@ -2618,6 +2618,336 @@ def r32_msos_popup_delivery_and_timer_stop(label):
           label, "R32 4 Warlock gets popup when GetLootMethod omits raidIdx")
 
 
+def r33_skip_unusable_rolls(label):
+    """Loot rolls skip players who can't use the item (Classes: tooltip line or level-60 armor/shield proficiency)."""
+    # 1. Exhaustive level-60 armor/shield matrix + other armor subclasses + tier token + fallback strings + unknown fail-open.
+    lua, ns, _ = rt(label)
+    ev(lua, """function()
+      E2E_ITEMS[90101] = { "Cloth Vest", 4, 134400, classID = 4, subclassID = 1 }
+      E2E_ITEMS[90102] = { "Leather Jerkin", 4, 134400, classID = 4, subclassID = 2 }
+      E2E_ITEMS[90103] = { "Mail Hauberk", 4, 134400, classID = 4, subclassID = 3 }
+      E2E_ITEMS[90104] = { "Plate Breastplate", 4, 134400, classID = 4, subclassID = 4 }
+      E2E_ITEMS[90106] = { "Bulwark Shield", 4, 134400, classID = 4, subclassID = 6 }
+      E2E_ITEMS[90107] = { "Test Libram", 4, 134400, classID = 4, subclassID = 7 }
+      E2E_ITEMS[90108] = { "Test Cosmetic", 4, 134400, classID = 4, subclassID = 5 }
+      E2E_ITEMS[90109] = { "Test Misc Armor", 4, 134400, classID = 4, subclassID = 0 }
+      E2E_ITEMS[90110] = { "Tier Token", 4, 134400, classID = 15, subclassID = 0 }
+      E2E_TOOLTIPS = {
+        [90110] = { "Tier Token", "Binds when picked up", "Classes: Warrior, Rogue" },
+        [90107] = { "Test Libram", "Binds when picked up", "|cffff2020Classes: Paladin|r" },
+      }
+    end""")
+    all_classes = ["WARRIOR", "PALADIN", "HUNTER", "SHAMAN", "ROGUE", "DRUID", "PRIEST", "MAGE", "WARLOCK"]
+    can = lua.eval("function(ns, item, cls) return ns.ml.canUse(item, cls) end")
+    expected = {
+        90101: set(all_classes),
+        90102: {"WARRIOR", "PALADIN", "HUNTER", "SHAMAN", "ROGUE", "DRUID"},
+        90103: {"WARRIOR", "PALADIN", "HUNTER", "SHAMAN"},
+        90104: {"WARRIOR", "PALADIN"},
+        90106: {"WARRIOR", "PALADIN", "SHAMAN"},
+        90107: {"PALADIN"},            # subclass 7 not armor-restricted; Classes line restricts to Paladin
+        90108: set(all_classes),       # cosmetic armor subclass: unrestricted
+        90109: set(all_classes),       # misc armor subclass: unrestricted
+        90110: {"WARRIOR", "ROGUE"},   # tier token: not armor, Classes line applies
+    }
+    for item_id, allowed in expected.items():
+        for cls in all_classes:
+            got = can(ns, item_id, cls)
+            check(got == (cls in allowed), label, "R33 canUse matrix", item_id, cls, got)
+    # Case-insensitive & localized class names, unknown class, unknown item
+    check(can(ns, 90104, "Warrior") is True and can(ns, 90104, "mage") is False, label, "R33 case-insensitive class")
+    check(can(ns, 90110, "warrior") is True and can(ns, 90110, "Priest") is False, label, "R33 Classes line case-insensitive")
+    check(can(ns, 90104, None) is True and can(ns, 90110, None) is True and can(ns, 90104, "") is True,
+          label, "R33 unknown class fails open")
+    check(can(ns, 999999, "MAGE") is True and can(ns, 999999, "PRIEST") is True, label, "R33 unknown item fails open")
+    # String fallback when numeric classID/subclassID are nil
+    ev(lua, """function()
+      local gi = GetItemInfo
+      GetItemInfo = function(id)
+        if id == 90120 then return "Fallback Plate", "|cffa335ee|Hitem:90120|h[Fallback Plate]|h|r", 4, 66, 60, "Armor", "Plate", 1, "", 134400, 0 end
+        if id == 90121 then return "Fallback Shield", "|cffa335ee|Hitem:90121|h[Fallback Shield]|h|r", 4, 66, 60, "Armor", "Shields", 1, "", 134400, 0 end
+        return gi(id)
+      end
+    end""")
+    check(can(ns, 90120, "WARRIOR") is True and can(ns, 90120, "MAGE") is False, label, "R33 string fallback plate")
+    check(can(ns, 90121, "SHAMAN") is True and can(ns, 90121, "ROGUE") is False, label, "R33 string fallback shield")
+    # Link unavailable -> Classes line unknown -> fail open even if E2E_TOOLTIPS has the id
+    ev(lua, """function()
+      E2E_TOOLTIPS[90122] = { "No-Link Token", "Binds when picked up", "Classes: Paladin" }
+      local gi = GetItemInfo
+      GetItemInfo = function(id)
+        if id == 90122 then return "No-Link Token", nil, 4, 66, 60, "Miscellaneous", "Junk", 1, "", 134400, 0, 15, 0 end
+        return gi(id)
+      end
+    end""")
+    check(can(ns, 90122, "MAGE") is True and can(ns, 90122, "WARRIOR") is True,
+          label, "R33 missing item link treats Classes line as unknown (fail open)")
+
+    # 2. Rank rolls: Classes-line exclusion, armor-type exclusion (plate for mage, shield for non-wearers,
+    #    leather for priest), tier token not restricted by armor, single remaining eligible player auto-award,
+    #    unknown class kept in, and Left out list shows no new text.
+    PLATE, SHIELD, LEATHER, TOKEN, UNKNOWN = 90201, 90202, 90203, 90204, 90205
+    t = F.T_LOOT - 3 * F.HOUR
+    # Build custom wishlists with mixed classes at the same ranks:
+    #   PLATE:   rank 1 = Testaxe (WARRIOR), Testfrost (MAGE); rank 2 = Testwin (WARRIOR)
+    #   SHIELD:  rank 1 = Testtide (SHAMAN), Testblade (ROGUE), Testspark (MAGE) -> only Testtide eligible (auto-award!)
+    #   LEATHER: rank 1 = Testchar (PRIEST), Testblade (ROGUE), Testaxe (WARRIOR) -> Priest excluded, Rogue+Warrior roll
+    #   TOKEN:   rank 1 = Testfrost (MAGE), Testcurse (WARLOCK), Testaxe (WARRIOR), Testabsent (absent WARRIOR)
+    #            Classes: Mage, Warlock -> Warrior excluded, absent Warrior omitted, Mage+Warlock eligible
+    #   UNKNOWN: rank 1 = Testfrost (MAGE), Testmystery (unknown class)
+    mystery_guid = F.guid(0x250)
+    custom_lists = [
+        F.ml_list("Testaxe", [(PLATE, 1, 1, 0), (LEATHER, 1, 1, 0), (TOKEN, 1, 1, 0)]),
+        F.ml_list("Testfrost", [(PLATE, 1, 1, 0), (TOKEN, 1, 1, 0), (UNKNOWN, 1, 1, 0)]),
+        F.ml_list("Testwin", [(PLATE, 2, 1, 0)]),
+        F.ml_list("Testtide", [(SHIELD, 1, 1, 0)]),
+        F.ml_list("Testblade", [(SHIELD, 1, 1, 0), (LEATHER, 1, 1, 0)]),
+        F.ml_list("Testspark", [(SHIELD, 1, 1, 0)]),
+        F.ml_list("Testchar", [(LEATHER, 1, 1, 0)]),
+        F.ml_list("Testcurse", [(TOKEN, 1, 1, 0)]),
+        F.ml_list("Testabsent", [(PLATE, 1, 1, 0), (TOKEN, 1, 1, 0)]),
+        {"guid": mystery_guid, "name": "Testmystery", "class": None, "groups": [1], "lockedAt": F.at(1, 0),
+         "entries": [[PLATE, 1, 1, 0], [UNKNOWN, 1, 1, 0]]},
+    ]
+    wl = {
+        "phase": {"id": "p1", "name": "Phase 1", "raids": [1], "lockAt": F.at(1, 0)},
+        "council": [],
+        "items": [{"id": i, "unique": False, "boe": False} for i in (PLATE, SHIELD, LEATHER, TOKEN, UNKNOWN)],
+        "lists": custom_lists,
+    }
+    secs = F.feed(t, t - 60, extra=[F.section("wishlists", "guild", t, wl)])
+    session = {"id": "m33", "group": 1, "event": "ev1", "raid": "Raid 1", "instance": "Molten Core",
+               "startedAt": F.at(3, 19, 4), "recording": True, "manual": False, "rows": [], "bosses": 1}
+    lua, ns = F._runtime(label, t0=F.T_LOOT, feed_secs=secs, fetched=t,
+                         loot={"sessions": {"m33": session}, "current": "m33"},
+                         settings={"banker": "Testtide", "enchanter": "Testfrost"})
+    F.set_raid(lua, ml=True)
+    # Add Testmystery (unknown class = nil) to the raid
+    ev(lua, """function(g)
+      E2E_RAID[#E2E_RAID + 1] = { "Testmystery", nil, g, 0, false }
+    end""", mystery_guid)
+    harness.enter_raid(lua, "Molten Core", 409)
+    ev(lua, "function(ns) ns.loot.syncPlace() end", ns)
+    lua.execute(F.ML_STUBS)
+    ev(lua, """function()
+      E2E_ITEMS = {
+        [90201] = { "Plate Helm", 4, 134400, classID = 4, subclassID = 4 },
+        [90202] = { "Elementium Shield", 4, 134400, classID = 4, subclassID = 6 },
+        [90203] = { "Leather Boots", 4, 134400, classID = 4, subclassID = 2 },
+        [90204] = { "Qiraji Bindings", 4, 134400, classID = 15, subclassID = 0 },
+      }
+      -- Item 90205 (UNKNOWN) intentionally omitted from E2E_ITEMS
+      E2E_TOOLTIPS = {
+        [90204] = { "Qiraji Bindings", "Binds when picked up", "Classes: Mage, Warlock" },
+      }
+      E2E_LOOT = {
+        { item = 90201, name = "Plate Helm", quality = 4, icon = 134400 },
+        { item = 90202, name = "Elementium Shield", quality = 4, icon = 134400 },
+        { item = 90203, name = "Leather Boots", quality = 4, icon = 134400 },
+        { item = 90204, name = "Qiraji Bindings", quality = 4, icon = 134400 },
+        { item = 90205, name = "Mystery Drop", quality = 4, icon = 134400 },
+      }
+      E2E_FIRE("ENCOUNTER_END", 672, "Ragnaros", 9, 40, 1)
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    ks = {i: F.row_k(lua, ns, i) for i in (PLATE, SHIELD, LEATHER, TOKEN, UNKNOWN)}
+
+    # Plate: Testfrost (MAGE) skipped; Testaxe (WARRIOR) + Testmystery (unknown class kept in!) remain at rank 1;
+    # Testabsent (WARRIOR) is absent -> in skipped. Testfrost must NOT appear in skipped.
+    line_plate = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, PLATE))
+    plate_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_plate["ranks"]]
+    check(plate_ranks == [(1, ["Testaxe", "Testmystery"]), (2, ["Testwin"])],
+          label, "R33 plate excludes mage, keeps warrior and unknown class", plate_ranks)
+    plate_skipped = [(x["name"], x["why"]) for x in line_plate["skipped"]]
+    check(plate_skipped == [("Testabsent", "absent")], label, "R33 plate skipped has no unusable entry", plate_skipped)
+
+    # Shield: Testblade (ROGUE) and Testspark (MAGE) excluded; only Testtide (SHAMAN) left at rank 1 -> single auto-award!
+    line_shield = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, SHIELD))
+    shield_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_shield["ranks"]]
+    check(shield_ranks == [(1, ["Testtide"])] and line_shield["skipped"] == [],
+          label, "R33 shield leaves only shaman and empty skipped", line_shield)
+    sent(lua)
+    ok_shield = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, ks[SHIELD]))
+    check(ok_shield == [True, "single"], label, "R33 single remaining eligible auto-award skips ineligible", ok_shield)
+    r_shield = row(lua, ns, ks[SHIELD])
+    check((r_shield["decision"], r_shield["wname"], r_shield["rank"], r_shield["tied"]) == ("rank-roll", "Testtide", 1, 1),
+          label, "R33 shield auto-awarded to Testtide", r_shield)
+    check(not any("MLP:" in m for m in sent(lua)), label, "R33 shield auto-award sends no prompt")
+
+    # Leather: Testchar (PRIEST) excluded; Testaxe (WARRIOR) and Testblade (ROGUE) remain and get prompted.
+    line_leather = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, LEATHER))
+    leather_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_leather["ranks"]]
+    check(leather_ranks == [(1, ["Testaxe", "Testblade"])] and line_leather["skipped"] == [],
+          label, "R33 leather excludes priest, keeps warrior and rogue, no skipped entry", line_leather)
+
+    # Tier token: not restricted by armor; Classes: Mage, Warlock excludes Testaxe (WARRIOR) and Testabsent (WARRIOR).
+    line_token = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, TOKEN))
+    token_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_token["ranks"]]
+    check(token_ranks == [(1, ["Testcurse", "Testfrost"])] and line_token["skipped"] == [],
+          label, "R33 tier token Classes line keeps mage+warlock, excludes warrior, no skipped entry", line_token)
+
+    # Unknown item (not in E2E_ITEMS, no tooltip): keeps everyone (Mage + unknown class).
+    line_unk = L(ev(lua, "function(ns, id) return ns.ml.line(id) end", ns, UNKNOWN))
+    unk_ranks = [(x["rank"], [r["name"] for r in x["raiders"]]) for x in line_unk["ranks"]]
+    check(unk_ranks == [(1, ["Testfrost", "Testmystery"])], label, "R33 unknown item fails open", unk_ranks)
+
+    # Rule 5: Popup UI "Left out" list shows NO new text for excluded players.
+    F.loot_frame(lua)
+    ev(lua, "function(ns, k) ns.ui.showPopup() ns.ui.popupSelect(k) end", ns, ks[LEATHER])
+    texts_leather = [n.get("text", "") for n in F.dump_json(lua)["nodes"] if n.get("text")]
+    check(not any("Left out:" in tx for tx in texts_leather),
+          label, "R33 UI Left out absent when only unusable player was excluded", texts_leather)
+    ev(lua, "function(ns, k) ns.ui.popupSelect(k) end", ns, ks[PLATE])
+    texts_plate = [n.get("text", "") for n in F.dump_json(lua)["nodes"] if n.get("text")]
+    left_out_plate = [tx for tx in texts_plate if "Left out:" in tx]
+    check(len(left_out_plate) == 1 and "Testabsent" in left_out_plate[0] and "Testfrost" not in left_out_plate[0],
+          label, "R33 UI Left out lists absent player only, never unusable mage", left_out_plate)
+
+    # 3. MS/OS filtering:
+    #    - Plate MS/OS sends explicit eligible names (not "*"), omits ineligible players from prompt and raid chat,
+    #      does not prompt ineligible ML, ignores ineligible rolls, tie re-rolls stay limited to tied eligible players.
+    #    - Cloth MS/OS (nobody filtered) still broadcasts "*".
+    #    - All-ineligible MS/OS (0 eligible) falls back to keeping everyone and broadcasts "*".
+    lua, ns, _ = rt(label)
+    ev(lua, """function()
+      -- Raid of 5: Testchar (PRIEST, ML), Testwin (WARRIOR), Testaxe (WARRIOR), Testfrost (MAGE), Testblade (ROGUE)
+      E2E_RAID = {
+        { "Testchar", "PRIEST", E2E_GUID, 2, true },
+        { "Testwin", "WARRIOR", "Player-4395-00000011", 0, false },
+        { "Testaxe", "WARRIOR", "Player-4395-00000012", 0, false },
+        { "Testfrost", "MAGE", "Player-4395-00000013", 0, false },
+        { "Testblade", "ROGUE", "Player-4395-00000014", 0, false },
+      }
+      E2E_ITEMS[90301] = { "Plate Legs", 4, 134400, classID = 4, subclassID = 4 }
+      E2E_ITEMS[90302] = { "Cloth Belt", 4, 134400, classID = 4, subclassID = 1 }
+      E2E_ITEMS[90303] = { "Paladin Token", 4, 134400, classID = 15, subclassID = 0 }
+      E2E_TOOLTIPS = {
+        [90303] = { "Paladin Token", "Binds when picked up", "Classes: Paladin" },
+      }
+      E2E_LOOT = {
+        { item = 90301, name = "Plate Legs", quality = 4, icon = 134400 },
+        { item = 90302, name = "Cloth Belt", quality = 4, icon = 134400 },
+        { item = 90303, name = "Paladin Token", quality = 4, icon = 134400 },
+      }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    k_plate = F.row_k(lua, ns, 90301)
+    k_cloth = F.row_k(lua, ns, 90302)
+    k_pala = F.row_k(lua, ns, 90303)
+
+    # 3a. Filtered MS/OS (Plate): explicit names "Testwin,Testaxe", no "*", ML (Priest) not prompted,
+    #     raid chat for non-addon names only Testwin and Testaxe.
+    sent(lua)
+    chat(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_plate) is True, label, "R33 MS/OS plate start")
+    msgs = sent(lua)
+    mlp = [m for m in msgs if m.startswith("RAID|MLP:1:")]
+    check(len(mlp) == 1 and mlp[0].endswith(":B:90301:30:0:0:Testwin,Testaxe") and not mlp[0].endswith(":*"),
+          label, "R33 filtered MS/OS sends explicit eligible names, not *", mlp)
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() end", ns) is None,
+          label, "R33 ineligible Priest ML is not prompted on plate MS/OS")
+    chats = chat(lua)
+    check(len(chats) == 1 and "Testwin" in chats[0] and "Testaxe" in chats[0]
+          and "Testfrost" not in chats[0] and "Testblade" not in chats[0] and "Testchar" not in chats[0],
+          label, "R33 raid-chat line names only eligible players without addon", chats)
+    # Ineligible Mage rolling 100 is ignored; eligible Warriors tie at 55 -> tie re-roll (kind M) limited to Warriors!
+    sys_roll(lua, "Testfrost", 100)
+    sys_roll(lua, "Testblade", 99)
+    sys_roll(lua, "Testwin", 55)
+    sys_roll(lua, "Testaxe", 55)
+    p_tie = prompt(lua, ns)
+    check(p_tie is not None and p_tie["kind"] == "M" and p_tie["names"] == ["Testaxe", "Testwin"],
+          label, "R33 tie re-roll opens immediately once eligible players answer and stays limited", p_tie)
+    tie_msgs = sent(lua)
+    tie_mlp = [m for m in tie_msgs if m.startswith("RAID|MLP:1:")]
+    check(len(tie_mlp) == 1 and tie_mlp[0].endswith(":M:90301:30:0:0:Testaxe,Testwin"),
+          label, "R33 tie re-roll MLP sends explicit tied eligible names", tie_mlp)
+    tie_chats = chat(lua)
+    check(any("Testaxe" in c and "Testwin" in c and "Testfrost" not in c for c in tie_chats),
+          label, "R33 tie re-roll raid chat names only tied eligible players", tie_chats)
+    sys_roll(lua, "Testfrost", 100)  # still ignored during tie re-roll
+    sys_roll(lua, "Testaxe", 20)
+    sys_roll(lua, "Testwin", 80)
+    r_p = row(lua, ns, k_plate)
+    check((r_p["decision"], r_p["wname"], r_p["roll"]) == ("ms-roll", "Testwin", 80),
+          label, "R33 eligible tie winner awarded", r_p)
+
+    # 3a2. Filtered MS/OS OS tie re-roll (kind "O") also stays limited to tied eligible players, and localized
+    #      class names in roster ("Warrior" instead of "WARRIOR") work identically.
+    ev(lua, """function()
+      E2E_RAID = {
+        { "Testchar", "Priest", E2E_GUID, 2, true },
+        { "Testwin", "Warrior", "Player-4395-00000011", 0, false },
+        { "Testaxe", "Warrior", "Player-4395-00000012", 0, false },
+        { "Testfrost", "Mage", "Player-4395-00000013", 0, false },
+      }
+      E2E_ITEMS[90304] = { "Plate Shoulders", 4, 134400, classID = 4, subclassID = 4 }
+      E2E_LOOT = { { item = 90304, name = "Plate Shoulders", quality = 4, icon = 134400 } }
+      E2E_FIRE("LOOT_OPENED")
+    end""")
+    k_plate2 = F.row_k(lua, ns, 90304)
+    sent(lua)
+    chat(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_plate2) is True, label, "R33 MS/OS plate2 start")
+    sys_roll(lua, "Testfrost", 99, hi=99)  # ineligible OS roll ignored
+    sys_roll(lua, "Testwin", 44, hi=99)
+    sys_roll(lua, "Testaxe", 44, hi=99)
+    p_otie = prompt(lua, ns)
+    check(p_otie is not None and p_otie["kind"] == "O" and p_otie["names"] == ["Testaxe", "Testwin"],
+          label, "R33 OS tie re-roll stays limited to tied eligible players", p_otie)
+    otie_mlp = [m for m in sent(lua) if m.startswith("RAID|MLP:1:") and ":O:" in m]
+    check(len(otie_mlp) == 1 and otie_mlp[0].endswith(":O:90304:30:0:0:Testaxe,Testwin"),
+          label, "R33 OS tie re-roll sends explicit names", otie_mlp)
+    sys_roll(lua, "Testfrost", 99, hi=99)  # ignored in OS tie re-roll
+    sys_roll(lua, "Testaxe", 72, hi=99)
+    sys_roll(lua, "Testwin", 31, hi=99)
+    r_p2 = row(lua, ns, k_plate2)
+    check((r_p2["decision"], r_p2["wname"], r_p2["roll"]) == ("os-roll", "Testaxe", 72),
+          label, "R33 OS tie winner awarded", r_p2)
+
+    # Restore 5-player roster for 3b / 3c
+    ev(lua, """function()
+      E2E_RAID = {
+        { "Testchar", "PRIEST", E2E_GUID, 2, true },
+        { "Testwin", "WARRIOR", "Player-4395-00000011", 0, false },
+        { "Testaxe", "WARRIOR", "Player-4395-00000012", 0, false },
+        { "Testfrost", "MAGE", "Player-4395-00000013", 0, false },
+        { "Testblade", "ROGUE", "Player-4395-00000014", 0, false },
+      }
+    end""")
+
+    # 3b. Unfiltered MS/OS (Cloth: everyone can wear): still broadcasts "*"!
+    sent(lua)
+    chat(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_cloth) is True, label, "R33 MS/OS cloth start")
+    cloth_mlp = [m for m in sent(lua) if m.startswith("RAID|MLP:1:")]
+    check(len(cloth_mlp) == 1 and cloth_mlp[0].endswith(":B:90302:30:0:0:*"),
+          label, "R33 unfiltered MS/OS still sends *", cloth_mlp)
+    check(ev(lua, "function(ns) return ns.ml.myPrompt() ~= nil end", ns) is True,
+          label, "R33 eligible ML gets prompt on cloth MS/OS")
+    ev(lua, "function(ns, k) ns.ml.closePrompt(k) end", ns, k_cloth)
+
+    # 3c. Zero eligible players (Paladin-only token, no Paladins in raid): fall back to not filtering (sends "*")!
+    sent(lua)
+    chat(lua)
+    check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k_pala) is True, label, "R33 MS/OS 0-eligible fallback start")
+    pala_mlp = [m for m in sent(lua) if m.startswith("RAID|MLP:1:")]
+    check(len(pala_mlp) == 1 and pala_mlp[0].endswith(":B:90303:30:0:0:*"),
+          label, "R33 zero-eligible MS/OS falls back to * instead of empty round", pala_mlp)
+    p_pala = prompt(lua, ns)
+    check(p_pala is not None and len(p_pala["names"]) == 5, label, "R33 zero-eligible fallback keeps everyone", p_pala)
+    ev(lua, "function(ns, k) ns.ml.closePrompt(k) end", ns, k_pala)
+
+    # 4. Remote client receipt of filtered MS/OS MLP: eligible client gets prompt, ineligible does not.
+    lua_w, ns_w = F._ml_rt(label, ml=False)  # Testchar (PRIEST) is non-ML raider, Testwin is ML
+    F.deliver(lua_w, ns_w, "MLP:1:f001:B:90301:30:0:0:Testwin,Testaxe", "Testwin")
+    check(ev(lua_w, "function(ns) return ns.ml.myPrompt() end", ns_w) is None,
+          label, "R33 remote ineligible raider does not receive filtered MS/OS prompt")
+    F.deliver(lua_w, ns_w, "MLP:1:f002:B:90302:30:0:0:Testchar,Testfrost", "Testwin")
+    check(ev(lua_w, "function(ns) local p = ns.ml.myPrompt() return p and p.id end", ns_w) == "f002",
+          label, "R33 remote eligible raider receives filtered MS/OS prompt")
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
@@ -2625,7 +2955,8 @@ TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, 
          r24_loot_to_self_and_all, r25_bag_queue_persistence_and_bop, r26_in_bag_decisions_and_grouping,
          r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
          r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
-         r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop]
+         r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop,
+         r33_skip_unusable_rolls]
 
 
 def main():

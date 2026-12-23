@@ -809,7 +809,16 @@ function Tooltip:AddDoubleLine(a, b, r1, g1, b1) self:_line(tostring(a) .. "  " 
 function Tooltip:NumLines() return self._n or 0 end
 function Tooltip:SetMinimumWidth() end
 function Tooltip:SetPadding() end
-function Tooltip:SetHyperlink(link) self:SetText(link) end
+function Tooltip:SetHyperlink(link)
+  local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+  local lines = E2E_TOOLTIPS and (E2E_TOOLTIPS[link] or (id and E2E_TOOLTIPS[id]))
+  if type(lines) == "table" and #lines > 0 then
+    self:SetText(lines[1])
+    for i = 2, #lines do self:AddLine(lines[i]) end
+    return
+  end
+  self:SetText(link)
+end
 function Tooltip:FadeOut() self:Hide() end
 function Tooltip:GetLine(i) return self._lines and self._lines[i] end
 

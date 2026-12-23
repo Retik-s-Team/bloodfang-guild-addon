@@ -394,10 +394,226 @@ local function sessionWins(item)
   return byGuid, byName
 end
 
+local function slotLink(k)
+  for slot = 1, call(GetNumLootItems) or 0 do
+    if loot.slotRow and loot.slotRow(slot) == k then return usableStr(call(GetLootSlotLink, slot)) end
+  end
+  local be = loot.bagEntryForRow and loot.bagEntryForRow(k)
+  if be and be.itemLink then return be.itemLink end
+  local r = loot.row and loot.row(k)
+  if r and r.link then return r.link end
+end
+
+-- ---------- item usability (class restriction tooltip + level 60 armor/shield proficiency) ----------
+local CLASS_CAN_ARMOR = {
+  WARRIOR = { [1] = true, [2] = true, [3] = true, [4] = true, [6] = true },
+  PALADIN = { [1] = true, [2] = true, [3] = true, [4] = true, [6] = true },
+  HUNTER  = { [1] = true, [2] = true, [3] = true },
+  SHAMAN  = { [1] = true, [2] = true, [3] = true, [6] = true },
+  ROGUE   = { [1] = true, [2] = true },
+  DRUID   = { [1] = true, [2] = true },
+  PRIEST  = { [1] = true },
+  MAGE    = { [1] = true },
+  WARLOCK = { [1] = true },
+}
+local ARMOR_CHECKED = { [1] = true, [2] = true, [3] = true, [4] = true, [6] = true }
+local ARMOR_SUB_BY_NAME = { cloth = 1, leather = 2, mail = 3, plate = 4, shield = 6, shields = 6 }
+
+local function stripColor(s)
+  return s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+end
+
+local function normalizeClass(raw)
+  local s = usableStr(raw)
+  if not s then return nil end
+  s = stripColor(s):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%.$", "")
+  if s == "" then return nil end
+  local up = s:upper()
+  if CLASS_CAN_ARMOR[up] then return up end
+  local low = s:lower()
+  for _, tbl in ipairs({ _G.LOCALIZED_CLASS_NAMES_MALE or false, _G.LOCALIZED_CLASS_NAMES_FEMALE or false }) do
+    if type(tbl) == "table" then
+      for tok, loc in pairs(tbl) do
+        if CLASS_CAN_ARMOR[tok] and type(loc) == "string" and loc:lower() == low then return tok end
+      end
+    end
+  end
+  return nil
+end
+
+local function playerClass(classVal, unit)
+  local tok = normalizeClass(classVal)
+  local loc = usableStr(classVal)
+  if (not tok or not loc) and unit and type(UnitClass) == "function" then
+    local uLoc, uFile = call(UnitClass, unit)
+    uLoc, uFile = usableStr(uLoc), usableStr(uFile)
+    if not tok then tok = normalizeClass(uFile) or normalizeClass(uLoc) end
+    if uLoc then loc = uLoc end
+  end
+  return tok, loc
+end
+
+local function linkForItem(item)
+  if not item then return nil end
+  for slot = 1, call(GetNumLootItems) or 0 do
+    local l = usableStr(call(GetLootSlotLink, slot))
+    if l and tonumber(l:match("item:(%d+)")) == item then return l end
+  end
+  local s = loot.current and loot.current()
+  if s and type(s.rows) == "table" then
+    for _, r in ipairs(s.rows) do
+      if r.item == item and not r.gone then
+        local l = slotLink(r.k)
+        if l then return l end
+      end
+    end
+  end
+  return nil
+end
+
+local function itemInfoFields(item, link)
+  local function read(q)
+    if not q then return nil end
+    local _, ilink, _, _, _, itype, isub, _, _, _, _, cid, scid = ns.getItemInfo(q)
+    if ilink ~= nil or itype ~= nil or cid ~= nil then
+      return usableStr(ilink), usableStr(itype), usableStr(isub),
+        (type(cid) == "number" and not (ns.unusable and ns.unusable(cid))) and cid or nil,
+        (type(scid) == "number" and not (ns.unusable and ns.unusable(scid))) and scid or nil
+    end
+  end
+  local ilink, itype, isub, cid, scid = read(item)
+  if (cid == nil or ilink == nil) and link then
+    local il2, it2, is2, c2, s2 = read(link)
+    ilink = ilink or il2
+    if cid == nil and c2 ~= nil then
+      itype, isub, cid, scid = it2, is2, c2, s2
+    elseif itype == nil and it2 ~= nil then
+      itype, isub = it2, is2
+    end
+  end
+  return ilink, itype, isub, cid, scid
+end
+
+local function armorSubclass(itype, isub, cid, scid)
+  if cid ~= nil and scid ~= nil then
+    if cid == 4 and ARMOR_CHECKED[scid] then return scid end
+    return nil
+  end
+  if itype and isub then
+    local armorLoc = usableStr(_G.ARMOR)
+    if itype:lower() == "armor" or (armorLoc and itype == armorLoc) then
+      return ARMOR_SUB_BY_NAME[isub:lower()]
+    end
+  end
+  return nil
+end
+
+local scanTip
+local tooltipCache = {}
+ns.on("GET_ITEM_INFO_RECEIVED", function() tooltipCache = {} end)
+
+local function scanTooltipClasses(link)
+  if not link or type(CreateFrame) ~= "function" then return nil, 0 end
+  if scanTip == nil then
+    local ok, tip = pcall(CreateFrame, "GameTooltip", (ns.name or "Addon") .. "MLScanTip", nil, "GameTooltipTemplate")
+    if ok and tip and tip.SetOwner and tip.SetHyperlink and tip.NumLines then
+      if tip.Hide then pcall(tip.Hide, tip) end
+      scanTip = tip
+    else
+      scanTip = false
+    end
+  end
+  if not scanTip then return nil, 0 end
+  local ok = pcall(function()
+    scanTip:SetOwner(_G.WorldFrame or _G.UIParent, "ANCHOR_NONE")
+    scanTip:ClearLines()
+    scanTip:SetHyperlink(link)
+  end)
+  if not ok then
+    if scanTip.Hide then pcall(scanTip.Hide, scanTip) end
+    return nil, 0
+  end
+  local tipName = scanTip.GetName and scanTip:GetName()
+  local nLines = call(scanTip.NumLines, scanTip) or 0
+  local locPat
+  local rawFmt = usableStr(_G.ITEM_CLASSES_ALLOWED)
+  if rawFmt and rawFmt:find("%%s") then
+    local norm = rawFmt:gsub("%%%d%$", "%%")
+    locPat = "^" .. norm:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%%%s", "(.+)") .. "$"
+  end
+  local found
+  for i = 1, nLines do
+    local fs = tipName and _G[tipName .. "TextLeft" .. i]
+    local txt = fs and fs.GetText and usableStr(call(fs.GetText, fs))
+    if txt then
+      local clean = stripColor(txt):gsub("^%s+", ""):gsub("%s+$", "")
+      local rest = clean:match("^[Cc]lasses:%s*(.+)$")
+      if not rest and locPat then rest = clean:match(locPat) end
+      if rest then
+        local tokens, raw, hasKnown = {}, {}, false
+        for part in rest:gmatch("[^,]+") do
+          local p = part:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%.$", "")
+          if p ~= "" then
+            raw[p:lower()] = true
+            local tok = normalizeClass(p)
+            if tok then tokens[tok] = true hasKnown = true end
+          end
+        end
+        if hasKnown then
+          found = { tokens = tokens, raw = raw }
+          break
+        end
+      end
+    end
+  end
+  if scanTip.Hide then pcall(scanTip.Hide, scanTip) end
+  return found, nLines
+end
+
+local function scanTooltipClassesCached(link)
+  if not link then return nil end
+  local cached = tooltipCache[link]
+  if cached ~= nil then return cached ~= false and cached or nil end
+  local found, nLines = scanTooltipClasses(link)
+  if found ~= nil or nLines >= 2 then tooltipCache[link] = found or false end
+  return found
+end
+
+local function itemUsability(item, link)
+  if not item and not link then return nil, nil end
+  local resolvedLink = usableStr(link) or linkForItem(item)
+  local ilink, itype, isub, cid, scid = itemInfoFields(item, resolvedLink)
+  resolvedLink = resolvedLink or ilink
+  local armorSub = armorSubclass(itype, isub, cid, scid)
+  local classes = resolvedLink and scanTooltipClassesCached(resolvedLink) or nil
+  return armorSub, classes
+end
+
+local function canUseWith(armorSub, classes, classVal, unit)
+  if armorSub == nil and classes == nil then return true end
+  local tok, loc = playerClass(classVal, unit)
+  if not tok then return true end
+  if classes then
+    local ok = classes.tokens[tok] == true
+    if not ok and loc then ok = classes.raw[loc:lower()] == true end
+    if not ok then return false end
+  end
+  if armorSub then
+    local allowed = CLASS_CAN_ARMOR[tok]
+    if allowed and not allowed[armorSub] then return false end
+  end
+  return true
+end
+
+function ml.canUse(item, classVal, link, unit)
+  local armorSub, classes = itemUsability(item, link)
+  return canUseWith(armorSub, classes, classVal, unit)
+end
+
 -- Who is in line for an item: { ranks = { { rank, raiders = { { name, guid, class, rank, copy } } } }, skipped = { { name,
 -- rank, why } } }, best rank first. why: "absent" (not in the raid), "not-in-guild" (in the raid but not in the player's
 -- guild), "no-priority", "received", "struck", "passed". nil without wishlist data.
-function ml.line(item, passed)
+function ml.line(item, passed, link)
   local w = ml.wishlists()
   if not w then return nil end
   passed = passed or {}
@@ -415,6 +631,7 @@ function ml.line(item, passed)
   local gctx = guildCheckContext()
   local winsGuid, winsName = sessionWins(item)
   local unique = ml.isUnique(item)
+  local armorSub, classes = itemUsability(item, link)
   local byRank, skipped = {}, {}
   for _, l in ipairs(w.lists) do
     local lf = fkey(l.name)
@@ -427,18 +644,21 @@ function ml.line(item, passed)
     local won = (l.guid and winsGuid[l.guid]) or (m and m.guid and winsGuid[m.guid]) or winsName[fkey(name) or ""] or 0
     local best, received, struck = entryFor(l, item, won, unique)
     if best then
-      local why
-      local nf = fkey(name)
-      if not m then why = "absent"
-      elseif not inPlayerGuild(m, gctx) then why = "not-in-guild"
-      elseif not (l.priority ~= false and #(l.entries or {}) > 0) then why = "no-priority"
-      elseif (nf and passed[nf]) or (nf and not nf:find("%s") and passed[nkey(name)]) then why = "passed" end
-      if why then
-        skipped[#skipped + 1] = { name = name, rank = best[2], why = why }
-      else
-        local r = best[2] or 0
-        byRank[r] = byRank[r] or {}
-        table.insert(byRank[r], { name = name, guid = m.guid or l.guid, class = m.class or l.class, rank = r, copy = best[3] })
+      local cls = (m and m.class) or l.class
+      if canUseWith(armorSub, classes, cls, m and m.unit) then
+        local why
+        local nf = fkey(name)
+        if not m then why = "absent"
+        elseif not inPlayerGuild(m, gctx) then why = "not-in-guild"
+        elseif not (l.priority ~= false and #(l.entries or {}) > 0) then why = "no-priority"
+        elseif (nf and passed[nf]) or (nf and not nf:find("%s") and passed[nkey(name)]) then why = "passed" end
+        if why then
+          skipped[#skipped + 1] = { name = name, rank = best[2], why = why }
+        else
+          local r = best[2] or 0
+          byRank[r] = byRank[r] or {}
+          table.insert(byRank[r], { name = name, guid = m.guid or l.guid, class = m.class or l.class, rank = r, copy = best[3] })
+        end
       end
     elseif received or struck then
       skipped[#skipped + 1] = { name = name, why = received and "received" or "struck" }
@@ -511,7 +731,7 @@ function ml.state(k)
     allPassed = it.allPassed, nobody = it.nobody, banker = ml.banker(), enchanter = ml.enchanter(), rollTime = ml.rollTime() }
   st.bankerHere = st.banker and ml.inRaid(st.banker) ~= nil or false
   st.enchanterHere = st.enchanter and ml.inRaid(st.enchanter) ~= nil or false
-  st.line = ml.line(r.item, it.passed)
+  st.line = ml.line(r.item, it.passed, slotLink(k))
   local p = it.prompt and prompts[it.prompt]
   st.prompt = (p and p.open) and p or nil
   st.last = st.prompt or (it.last and prompts[it.last]) or nil -- the round on show: the open one, else the last one
@@ -539,10 +759,10 @@ end
 -- rank-roll for a raider outside the best remaining rank. nil when the order is kept. Rolls the engine runs itself and
 -- changes of an earlier decision (ml.override, always with a reason) don't come through here.
 local MSOS_LIKE = { ["ms-roll"] = true, ["os-roll"] = true, bank = true, disenchant = true }
-function ml.skipsOrderItem(item, decision, name, passed)
+function ml.skipsOrderItem(item, decision, name, passed, link)
   if not item or ml.isCouncil(item) ~= false then return nil end
   if decision ~= "rank-roll" and not MSOS_LIKE[decision] then return nil end
-  local line = ml.line(item, passed or {})
+  local line = ml.line(item, passed or {}, link)
   local top = line and line.ranks[1]
   if not top then return nil end
   if decision == "rank-roll" then
@@ -554,7 +774,7 @@ end
 function ml.skipsOrder(k, decision, name)
   local r = loot.row(k)
   if not r or r.decision then return nil end
-  return ml.skipsOrderItem(r.item, decision, name, itemOf(k).passed)
+  return ml.skipsOrderItem(r.item, decision, name, itemOf(k).passed, slotLink(k))
 end
 -- True when this first decision needs a reason the caller has to give: the order is skipped and, for MS / OS, Bank or
 -- Disenchant, no "Override and start" MS / OS round has already recorded one for the item.
@@ -605,7 +825,7 @@ rules = function(k, decision, name, reason)
   -- rank-roll and override: only a character with wishlist priority (rules 6 and 8)
   if not ml.hasPriority(name, select(1, loot.member(name))) then return nil, "no-priority" end
   if decision == "rank-roll" then
-    local line = ml.line(r.item, {})
+    local line = ml.line(r.item, {}, slotLink(k))
     for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if sameName(x.name, name) then return true end end end
     return nil, "not-listed"
   end
@@ -661,7 +881,7 @@ function ml.record(k, f)
     f.reason = nil
   end
   if f.decision == "rank-roll" and not f.rank then
-    local line = ml.line(r.item, {})
+    local line = ml.line(r.item, {}, slotLink(k))
     for _, rk in ipairs((line and line.ranks) or {}) do
       for _, x in ipairs(rk.raiders) do if sameName(x.name, f.name) then f.rank, f.copy, f.tied = rk.rank, x.copy, #rk.raiders end end
     end
@@ -747,15 +967,6 @@ local function joinNames(list)
 end
 
 -- ---------- prompt rounds (master looter side) ----------
-local function slotLink(k)
-  for slot = 1, call(GetNumLootItems) or 0 do
-    if loot.slotRow and loot.slotRow(slot) == k then return usableStr(call(GetLootSlotLink, slot)) end
-  end
-  local be = loot.bagEntryForRow and loot.bagEntryForRow(k)
-  if be and be.itemLink then return be.itemLink end
-  local r = loot.row and loot.row(k)
-  if r and r.link then return r.link end
-end
 local function receive(p) -- the master looter's own copy of a prompt (rules 8: the same prompt as everyone else)
   ml.receivePrompt(p.id, p.kind, p.item, p.secs, p.rank, p.tied, p.all and "*" or table.concat(p.names, ","), p.iname)
 end
@@ -852,16 +1063,9 @@ local function open(k, kind, names, f)
 end
 
 local function namesOf(raiders) local out = {} for _, x in ipairs(raiders) do out[#out + 1] = x.name end return out end
-local function onlineNamesOf(raiders)
-  local out = {}
-  for _, x in ipairs(raiders) do
-    if x.online ~= false and x.name then out[#out + 1] = x.name end
-  end
-  return out
-end
 local function copyOf(k, name)
   local r = loot.row(k)
-  local line = ml.line(r.item, {})
+  local line = ml.line(r.item, {}, slotLink(k))
   for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if sameName(x.name, name) then return x.copy end end end
 end
 
@@ -870,7 +1074,7 @@ end
 local function nextRank(k)
   local r = loot.row(k)
   local it = itemOf(k)
-  local line = ml.line(r.item, it.passed)
+  local line = ml.line(r.item, it.passed, slotLink(k))
   local top = line and line.ranks[1]
   if not top then it.allPassed = true changed() return nil, "none" end
   if #top.raiders == 1 then
@@ -921,14 +1125,41 @@ function ml.msosStart(k, reason)
   local it = itemOf(k)
   it.early = early
   local roster = ml.roster()
-  local onlineNames = onlineNamesOf(roster)
-  local groupSize = (ns.group and ns.group.size and ns.group.size()) or #roster
-  local onlineTotal = (ns.group and ns.group.onlineCount and ns.group.onlineCount()) or #onlineNames
-  open(k, "B", onlineNames, {
-    all = true,
-    incompleteRoster = groupSize > #roster,
-    expectedCount = math.max(#onlineNames, onlineTotal),
-  })
+  local armorSub, classes = itemUsability(r.item, slotLink(k))
+  local onlineAll, eligibleNames = {}, {}
+  local filtered = false
+  for _, m in ipairs(roster) do
+    local cls = m.class
+    if not cls and m.name then
+      local l = ml.listFor(m.name, m.guid)
+      cls = (l and l.class) or select(2, loot.member(m.name))
+    end
+    local usable = canUseWith(armorSub, classes, cls, m.unit)
+    if not usable then filtered = true end
+    if m.online ~= false and m.name then
+      onlineAll[#onlineAll + 1] = m.name
+      if usable then eligibleNames[#eligibleNames + 1] = m.name end
+    end
+  end
+  if #eligibleNames == 0 then
+    eligibleNames = onlineAll
+    filtered = false
+  end
+  if filtered then
+    open(k, "B", eligibleNames, {
+      all = false,
+      incompleteRoster = false,
+      expectedCount = #eligibleNames,
+    })
+  else
+    local groupSize = (ns.group and ns.group.size and ns.group.size()) or #roster
+    local onlineTotal = (ns.group and ns.group.onlineCount and ns.group.onlineCount()) or #eligibleNames
+    open(k, "B", eligibleNames, {
+      all = true,
+      incompleteRoster = groupSize > #roster,
+      expectedCount = math.max(#eligibleNames, onlineTotal),
+    })
+  end
   return true
 end
 
@@ -962,7 +1193,7 @@ finish = function(pid)
     for n, a in pairs(p.answers) do if a ~= "roll" then it.passed[n] = true end end
     local best, tied = top(p)
     if not best then
-      local line = ml.line(r.item, it.passed)
+      local line = ml.line(r.item, it.passed, p.link or slotLink(p.k))
       local nxt = line and line.ranks[1]
       if nxt then
         result(p, ("rank %d: everyone passed. Rank %d is next."):format(p.rank or 0, nxt.rank))
@@ -1336,4 +1567,4 @@ ns.on("PLAYER_LOGIN", hookMasterLooterFrame)
 ns.on("ADDON_LOADED", hookMasterLooterFrame)
 
 -- Test hook: forget every prompt (a new raid night, or a test).
-function ml.reset() items, prompts, inbox, hasAddon, helloAt, lastRosterAsk = {}, {}, {}, {}, -1e9, -1e9 end
+function ml.reset() items, prompts, inbox, hasAddon, helloAt, lastRosterAsk, tooltipCache = {}, {}, {}, {}, -1e9, -1e9, {} end
