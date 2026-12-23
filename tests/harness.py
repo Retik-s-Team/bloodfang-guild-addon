@@ -213,11 +213,11 @@ GetMasterLootCandidate = function(slot, i)
 end
 E2E_GIVEN = {}
 GiveMasterLoot = function(slot, i) E2E_GIVEN[#E2E_GIVEN + 1] = { slot = slot, i = i } end
--- E2E_ITEMS[id] = { name, quality, icon[, bindType] }
+-- E2E_ITEMS[id] = { name, quality, icon[, bindType], classID = ..., subclassID = ..., itemType = ..., itemSubType = ... }
 GetItemInfo = function(id)
   local n = tonumber(type(id) == "string" and id:match("item:(%d+)") or id)
   local i = E2E_ITEMS and E2E_ITEMS[n]
-  if i then return i[1], "|cffa335ee|Hitem:" .. n .. "|h[" .. i[1] .. "]|h|r", i[2] or 4, 66, 60, "Armor", "Misc", 1, "", i[3] or 134400, 0, 0, 0, i.bindType or i[4] end
+  if i then return i[1], "|cffa335ee|Hitem:" .. n .. "|h[" .. i[1] .. "]|h|r", i[2] or 4, 66, 60, i.itemType or "Armor", i.itemSubType or "Misc", 1, "", i[3] or 134400, 0, i.classID or 0, i.subclassID or 0, i.bindType or i[4] end
 end
 -- E2E_TALENTS = { { "Discipline", 11 }, { "Holy", 0 }, { "Shadow", 40 } }
 GetTalentTabInfo = function(i) local t = E2E_TALENTS and E2E_TALENTS[i] if t then return t[1], "", t[2] end end

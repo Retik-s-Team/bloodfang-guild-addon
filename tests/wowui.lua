@@ -812,7 +812,14 @@ function Tooltip:NumLines() return self._n or 0 end
 function Tooltip:SetMinimumWidth() end
 function Tooltip:SetPadding() end
 function Tooltip:SetHyperlink(link)
-  self:SetText(link)
+  local id = type(link) == "string" and (not issecretvalue or not issecretvalue(link)) and tonumber(link:match("item:(%d+)"))
+  local lines = E2E_TOOLTIPS and ((not issecretvalue or not issecretvalue(link)) and E2E_TOOLTIPS[link] or (id and E2E_TOOLTIPS[id]))
+  if type(lines) == "table" and #lines > 0 then
+    self:SetText(lines[1])
+    for i = 2, #lines do self:AddLine(lines[i]) end
+  else
+    self:SetText(link)
+  end
   self._itemSource = { kind = "hyperlink", link = link }
 end
 function Tooltip:SetItemByID(id)
