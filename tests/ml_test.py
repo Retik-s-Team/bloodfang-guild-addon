@@ -21,7 +21,8 @@ R10 the master-loot popup state exists only for the master looter while the loot
 R11 prompts over addon messages: raiders trust only the current master looter; a prompt ends at its time (also when
     minimized) and on the master looter's end message; the master looter gets the same prompt when listed; raiders
     without the addon get one raid-chat line per round and "pass" in raid chat counts; one result line per round.
-R12 roll time: the rollTime START_LOOT_ROLL reported (kept in saved variables), else 60 s.
+R12 roll time: half of the rollTime START_LOOT_ROLL reported (kept in saved variables, else 60 s), rounded half up,
+    minimum 5 s.
 R13 `loot` v2: markReady makes a v2 string with decision, reason, rank, copy, tied and roll; a list without decisions
     is the v1 golden envelope unchanged; the golden `loot.v2` payload is what the addon makes from the same rows.
 R14 the relay keeps `loot` v1 and v2 strings and refuses other versions.
@@ -128,11 +129,11 @@ def r3_tie(label):
     ok = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k))
     check(ok == [True, "prompt"], label, "R3 prompt", ok)
     p = prompt(lua, ns)
-    check(p["kind"] == "R" and p["rank"] == 1 and p["tied"] == 3 and p["names"] == ["Testaxe", "Testblade", "Testwin"] and p["secs"] == 60,
+    check(p["kind"] == "R" and p["rank"] == 1 and p["tied"] == 3 and p["names"] == ["Testaxe", "Testblade", "Testwin"] and p["secs"] == 30,
           label, "R3 prompt round", p)
     msgs = sent(lua)
     mlp = [m for m in msgs if m.startswith("RAID|MLP:1:")]
-    check(len(mlp) == 1 and mlp[0].endswith(":R:%d:60:1:3:Testaxe,Testblade,Testwin" % F.CAPE), label, "R3 MLP message", msgs)
+    check(len(mlp) == 1 and mlp[0].endswith(":R:%d:30:1:3:Testaxe,Testblade,Testwin" % F.CAPE), label, "R3 MLP message", msgs)
     sys_roll(lua, "Testcurse", 99)              # not prompted: ignored
     sys_roll(lua, "Testwin", 70, hi=99)         # wrong range: doesn't count
     sys_roll(lua, "Testwin", 50)
@@ -160,16 +161,16 @@ def r4_pass(label):
     pid = prompt(lua, ns)["id"]
     lua.globals().E2E_DELIVER(ev(lua, "function(ns) return ns.prefix end", ns), "MLA:1:%s:P" % pid, "RAID", "Testaxe-Testrealm")
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testblade-Testrealm")
-    lua.globals().E2E_ADVANCE(61)                 # Testwin doesn't answer: Pass
+    lua.globals().E2E_ADVANCE(31)                 # Testwin doesn't answer: Pass
     p = prompt(lua, ns)
     check(p is not None and p["rank"] == 2 and p["names"] == ["Testcurse", "Testfrost"], label, "R4 next rank prompted", p)
     st = L(ev(lua, "function(ns, k) local s = ns.ml.state(k) local t = {} for n in pairs(s.passed) do t[#t+1] = n end table.sort(t) return t end", ns, k))
     check(st == ["testaxe", "testblade", "testwin"], label, "R4 dropped", st)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     p = prompt(lua, ns)
     check(p is not None and p["rank"] == 4 and p["names"] == ["Testchar", "Testknife", "Testspark"], label, "R4 rank 4", p)
     check(list(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k)) == [None, "locked"], label, "R4 MS / OS still locked")
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     st = L(ev(lua, "function(ns, k) local s = ns.ml.state(k) return { all = s.allPassed, locked = s.msosLocked, open = s.prompt ~= nil } end", ns, k))
     check(st == {"all": True, "locked": False, "open": False}, label, "R4 everyone passed: MS / OS unlocked", st)
     check(ev(lua, "function(ns, k) return ns.ml.msosStart(k) end", ns, k) is True, label, "R4 MS / OS starts without a reason")
@@ -191,9 +192,9 @@ def r5_override(label):
     sent(lua)
     check(L(start(ns, k, "  Testwin is away and said he doesn't need it.  ")) == {"ok": True}, label, "R5 started with a reason")
     msgs = sent(lua)
-    check(any(m.startswith("RAID|MLE:1:") for m in msgs) and any(":B:%d:60:0:0:*" % F.CAPE in m for m in msgs), label, "R5 rank round ended, MS / OS for all", msgs)
+    check(any(m.startswith("RAID|MLE:1:") for m in msgs) and any(":B:%d:30:0:0:*" % F.CAPE in m for m in msgs), label, "R5 rank round ended, MS / OS for all", msgs)
     sys_roll(lua, "Teststorm", 40)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     r = row(lua, ns, k)
     check((r["decision"], r["wname"], r["roll"], r["reason"]) == ("ms-roll", "Teststorm", 40, "Testwin is away and said he doesn't need it."),
           label, "R5 reason kept on the row", r)
@@ -211,7 +212,7 @@ def r6_msos(label):
     sys_roll(lua, "Testmend", 60)                # MS 60
     sys_roll(lua, "Teststorm", 60)               # MS 60: tie
     sys_roll(lua, "Testabsent", 100)             # not in the raid: ignored
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     p = prompt(lua, ns)
     check(p is not None and p["kind"] == "M" and p["names"] == ["Testmend", "Teststorm"], label, "R6 MS tie rolls again, MS only", p)
     sys_roll(lua, "Teststorm", 98, hi=99)        # OS in an MS reroll: doesn't count
@@ -225,7 +226,7 @@ def r6_msos(label):
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k)
     sys_roll(lua, "Testtotem", 50, hi=99)
     sys_roll(lua, "Testmend", 50, hi=99)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     p = prompt(lua, ns)
     check(p is not None and p["kind"] == "O" and p["names"] == ["Testmend", "Testtotem"], label, "R6 OS tie rolls again, OS only", p)
     sys_roll(lua, "Testmend", 100)               # MS range in an OS round: ignored
@@ -237,7 +238,7 @@ def r6_msos(label):
     lua, ns, ks = rt(label)
     k = ks[F.BINDINGS]
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(row(lua, ns, k).get("decision") is None and ev(lua, "function(ns, k) return ns.ml.state(k).nobody end", ns, k) is True,
           label, "R6 nobody rolled")
 
@@ -333,11 +334,11 @@ def r11_comms(label):
     pre = ev(lua, "function(ns) return ns.prefix end", ns)
     deliver = lua.globals().E2E_DELIVER
     mine = "function(ns) local p = ns.ml.myPrompt() if not p then return nil end return { id = p.id, kind = p.kind, rank = p.rank, min = p.min == true } end"
-    deliver(pre, "MLP:1:abc123:R:%d:60:4:3:Testchar,Testknife,Testspark" % F.CAPE, "RAID", "Testaxe-Testrealm")
+    deliver(pre, "MLP:1:abc123:R:%d:30:4:3:Testchar,Testknife,Testspark" % F.CAPE, "RAID", "Testaxe-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 a prompt from someone else is ignored")
-    deliver(pre, "MLP:2:abc123:R:%d:60:4:3:Testchar" % F.CAPE, "RAID", "Testwin-Testrealm")
+    deliver(pre, "MLP:2:abc123:R:%d:30:4:3:Testchar" % F.CAPE, "RAID", "Testwin-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 unknown message version ignored")
-    deliver(pre, "MLP:1:abc123:R:%d:60:4:3:Testchar,Testknife,Testspark" % F.CAPE, "RAID", "Testwin-Testrealm")
+    deliver(pre, "MLP:1:abc123:R:%d:30:4:3:Testchar,Testknife,Testspark" % F.CAPE, "RAID", "Testwin-Testrealm")
     p = L(ev(lua, mine, ns))
     check(p == {"id": "abc123", "kind": "R", "rank": 4, "min": False}, label, "R11 prompt from the master looter", p)
     ev(lua, "function(ns) ns.ml.minimize('abc123', true) end", ns)
@@ -345,16 +346,16 @@ def r11_comms(label):
     ev(lua, "function(ns) ns.ml.answer('abc123', 'roll') end", ns)
     rolls = L(lua.globals().E2E_ROLLS)
     check(rolls == [{"lo": 1, "hi": 100}] and sent(lua) == ["RAID|MLA:1:abc123:R"], label, "R11 Roll = RandomRoll(1, 100)", rolls)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(ev(lua, mine, ns) is None, label, "R11 minimized prompt vanishes at its time")
-    deliver(pre, "MLP:1:def456:B:%d:60:0:0:*" % F.BINDINGS, "RAID", "Testwin-Testrealm")
+    deliver(pre, "MLP:1:def456:B:%d:30:0:0:*" % F.BINDINGS, "RAID", "Testwin-Testrealm")
     check(L(ev(lua, mine, ns))["kind"] == "B", label, "R11 MS / OS for every raider")
     ev(lua, "function(ns) ns.ml.answer('def456', 'os') end", ns)
     check(L(lua.globals().E2E_ROLLS)[-1] == {"lo": 1, "hi": 99}, label, "R11 OS = RandomRoll(1, 99)")
     deliver(pre, "MLE:1:def456", "RAID", "Testwin-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 the master looter's end message closes it")
     # a raider not in the round, or receiving an older client's MLD drop note, gets no prompt and no error
-    deliver(pre, "MLP:1:aaa111:R:%d:60:1:3:Testaxe,Testblade,Testwin" % F.CAPE, "RAID", "Testwin-Testrealm")
+    deliver(pre, "MLP:1:aaa111:R:%d:30:1:3:Testaxe,Testblade,Testwin" % F.CAPE, "RAID", "Testwin-Testrealm")
     check(ev(lua, mine, ns) is None, label, "R11 non-mine prompt does not open a prompt")
     deliver(pre, "MLD:1:%d:C:0:0" % F.SULFURAS, "RAID", "Testwin-Testrealm")
     deliver(pre, "MLD:1:%d:N:0:0" % F.BINDINGS, "RAID", "Testwin-Testrealm")
@@ -367,11 +368,11 @@ def r11_comms(label):
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, ks[F.CAPE])
     lines = chat(lua)
     check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
-          and lines[0].endswith(" rank 1: Testblade and Testwin: type /roll, or pass in raid chat · 60 s"), label, "R11 one raid-chat line for raiders without the addon", lines)
+          and lines[0].endswith(" rank 1: Testblade and Testwin: type /roll, or pass in raid chat · 30 s"), label, "R11 one raid-chat line for raiders without the addon", lines)
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "Pass ", "Testblade-Testrealm")
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testcurse-Testrealm")    # not prompted: nothing
     sys_roll(lua, "Testaxe", 40)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     lines = chat(lua)
     check(len(lines) == 1 and "goes to Testaxe (rank 1 roll 40)" in lines[0], label, "R11 one result line", lines)
     check("testblade" in L(ev(lua, "function(ns, k) return ns.ml.state(k).passed end", ns, ks[F.CAPE])), label, "R11 raid-chat pass counts")
@@ -379,8 +380,8 @@ def r11_comms(label):
     lua, ns, ks = rt(label)
     k = ks[F.CAPE]
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
-    lua.globals().E2E_ADVANCE(61)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
+    lua.globals().E2E_ADVANCE(31)
     p = ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and p.rank end", ns)
     check(p == 4, label, "R11 the master looter gets the prompt at rank 4", p)
     ev(lua, "function(ns) ns.ml.answer(ns.ml.myPrompt().id, 'pass') end", ns)
@@ -389,12 +390,23 @@ def r11_comms(label):
 
 def r12_roll_time(label):
     lua, ns, ks = rt(label)
-    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 60, label, "R12 default 60 s")
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 30, label, "R12 default halved 60 -> 30 s")
+    ev(lua, "function(ns) ns.db().loot.rollTime = 60 end", ns)
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 30, label, "R12 stored 60 -> 30 s")
+    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 60, label, "R12 stored 60 unchanged")
+    ev(lua, "function(ns) ns.db().loot.rollTime = 180 end", ns)
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 90, label, "R12 stored 180 -> 90 s")
+    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 180, label, "R12 stored 180 unchanged")
+    ev(lua, "function(ns) ns.db().loot.rollTime = 5 end", ns)
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 5, label, "R12 stored 5 stays 5 s (minimum)")
+    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 5, label, "R12 stored 5 unchanged")
+    ev(lua, "function(ns) ns.db().loot.rollTime = 11 end", ns)
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 6, label, "R12 stored 11 -> 6 s (round half up)")
     lua.globals().E2E_FIRE("START_LOOT_ROLL", 7, 120000)
-    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 120, label, "R12 from START_LOOT_ROLL (ms)")
-    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 120, label, "R12 kept in saved variables")
+    check(ev(lua, "function(ns) return ns.ml.rollTime() end", ns) == 60, label, "R12 from START_LOOT_ROLL (ms), halved")
+    check(ev(lua, "function(ns) return ns.db().loot.rollTime end", ns) == 120, label, "R12 kept in saved variables unchanged")
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, ks[F.CAPE])
-    check(prompt(lua, ns)["secs"] == 120, label, "R12 prompt uses it")
+    check(prompt(lua, ns)["secs"] == 60, label, "R12 prompt uses halved rollTime")
 
 
 # ---------------------------------------------------------------- R13, R14
@@ -532,7 +544,7 @@ def r17_skip_order(label):
     lua, ns, ks = rt(label)
     k = ks[F.CAPE]
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(L(ev(lua, rec, ns, k, "rank-roll", "Testfrost", None)) == OK, label, "R17 rank 2 after rank 1 passed")
     check(row(lua, ns, k).get("reason") is None, label, "R17 no reason for rank 2 after rank 1 passed")
 
@@ -541,7 +553,7 @@ def r17_skip_order(label):
     k = ks[F.CAPE]
     ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, k)
     for _ in range(3):
-        lua.globals().E2E_ADVANCE(61)
+        lua.globals().E2E_ADVANCE(31)
     check(ev(lua, "function(ns, k) return ns.ml.state(k).msosLocked end", ns, k) is False, label, "R17 everyone passed")
     check(L(ev(lua, rec, ns, k, "ms-roll", "Teststorm", None)) == OK, label, "R17 MS without a reason after everyone passed")
     check(row(lua, ns, k).get("reason") is None, label, "R17 no reason stored")
@@ -551,7 +563,7 @@ def r17_skip_order(label):
     k = ks[F.CAPE]
     early = "Rank 1 raiders left for the night."
     check(ev(lua, "function(ns, k, r) return ns.ml.msosStart(k, r) end", ns, k, early) is True, label, "R17 MS / OS started early")
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     check(L(ev(lua, tochar, ns, k, "disenchant", None)) == OK, label, "R17 Disenchant after the early round, its reason counts")
     check(row(lua, ns, k).get("reason") == early, label, "R17 the early reason kept", row(lua, ns, k))
 
@@ -797,7 +809,7 @@ def r20_forever_loot_method(label):
     p = L(ev(lua, "function(ns) local p = ns.ml.myPrompt() return p and { kind = p.kind, mine = p.mine } end", ns))
     check(p == {"kind": "B", "mine": True}, label, "R20 ML receives own MS/OS prompt even with secret raid names", p)
     sys_roll(lua, "Testchar", 87)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     r = row(lua, ns, k)
     check((r["decision"], r["wname"], r["roll"]) == ("ms-roll", "Testchar", 87), label, "R20 ML own roll recorded", r)
 
@@ -1164,7 +1176,7 @@ def r26_in_bag_decisions_and_grouping(label):
     # ML wins Band of Sulfuras via MS/OS roll
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_self)
     sys_roll(lua, "Testchar", 98)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     r_self = row(lua, ns, k_self)
     check(r_self["decision"] == "ms-roll" and r_self["wname"] == "Testchar", label, "R26 ML self-win award recorded", r_self)
     check(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_self) is None,
@@ -1447,7 +1459,7 @@ def r28_space_names_and_self_loot_races(label):
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, by_id[19137])
     sys_roll(lua, "Testwinner One", 88)
     sys_roll(lua, "Testwinner Two", 21)
-    lua.globals().E2E_ADVANCE(61)
+    lua.globals().E2E_ADVANCE(31)
     e_msos = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, by_id[19137]))
     check(e_msos["state"] == "decided" and e_msos["recipientName"] == "Testwinner One",
           label, "R28 MS/OS roll winner with space queued distinctly", e_msos)
@@ -1559,7 +1571,7 @@ def r28_space_names_and_self_loot_races(label):
       ns.ml.msosStart(k)
       ns.loot.lootToSelf(1)
       E2E_FIRE("CHAT_MSG_SYSTEM", "Testwinner Two rolls 95 (1-100)")
-      E2E_ADVANCE(61) -- roll finishes BEFORE LOOT_SLOT_CLEARED!
+      E2E_ADVANCE(31) -- roll finishes BEFORE LOOT_SLOT_CLEARED!
       E2E_FIRE("LOOT_SLOT_CLEARED", 1)
       E2E_FIRE("LOOT_CLOSED")
     end""", ns2)
@@ -1873,8 +1885,8 @@ def r30_in_bag_timer_expiry(label):
     sys_roll(lua, "Testbank Two", 67)
     sys_roll(lua, "Testml One", 10)
     check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True,
-          label, "R30 1 still open before 3m timer expiry")
-    lua.globals().E2E_ADVANCE(181)
+          label, "R30 1 still open before 90s timer expiry")
+    lua.globals().E2E_ADVANCE(91)
     r1 = row(lua, ns, k1)
     e1 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k1))
     counts1 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
@@ -1917,7 +1929,7 @@ def r30_in_bag_timer_expiry(label):
     check(ev(lua, "function(ns) return ns.ml.openPrompt() ~= nil end", ns) is True,
           label, "R30 2 incomplete secret roster does not prematurely self-award on ML roll alone")
     sys_roll(lua, "Testbank Two", 67)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     r2 = row(lua, ns, k2)
     e2 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k2))
     check((r2["decision"], r2["wname"], r2["roll"]) == ("ms-roll", "Testbank Two", 67),
@@ -1948,7 +1960,7 @@ def r30_in_bag_timer_expiry(label):
     end""", ns)
     k3 = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k3)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     r3 = row(lua, ns, k3)
     e3 = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k3))
     counts3 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
@@ -1977,7 +1989,7 @@ def r30_in_bag_timer_expiry(label):
       UnitGUID = function() return nil end
       UnitIsUnit = function(a, b) return (a == "raid1" and b == "player") or (a == "player" and b == "raid1") or a == b end
     end""")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     ev(lua, "function() UnitName = E2E_ORIG_UN_R30B UnitGUID = E2E_ORIG_UG_R30B UnitIsUnit = E2E_ORIG_UIU_R30B end")
     r4 = row(lua, ns, k3)
     counts4 = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
@@ -2013,13 +2025,13 @@ def r30_in_bag_timer_expiry(label):
     end""", ns)
     k_rec = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_rec)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     check(L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns)) == {"total": 1, "pending": 1, "decided": 0},
           label, "R30 6a recipe no-rolls stays in Decide · 1")
     ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_rec)
     sys_roll(lua, "Testbank Two", 73)
     sys_roll(lua, "Testml One", 19)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     e_rec = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k_rec))
     check(e_rec is not None and e_rec["state"] == "decided" and e_rec["recipientName"] == "Testbank Two"
           and e_rec["isBoP"] is False,
@@ -2045,7 +2057,7 @@ def r30_in_bag_timer_expiry(label):
     sys_roll(lua, "Testbank Two", 67)
     sys_roll(lua, "Testml One", 10)
     # Advance clock past endsAt + 1 without firing timers/tickers to verify openPrompt is read-only before expirePrompts runs
-    ev(lua, "function() E2E_ADV = E2E_ADV + 183 end")
+    ev(lua, "function() E2E_ADV = E2E_ADV + 93 end")
     check(ev(lua, "function(ns) return ns.ml.openPrompt() end", ns) is None
           and row(lua, ns, k7).get("decision") is None,
           label, "R30 7 openPrompt is read-only for overdue prompt")
@@ -2079,7 +2091,7 @@ def r30_in_bag_timer_expiry(label):
     check(list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k8a)) == [True, "prompt"],
           label, "R30 8a wishlist rankStart prompts tied raiders")
     sys_roll(lua, "Testbank Two", 55)
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     e8a = L(ev(lua, "function(ns, k) return ns.loot.bagEntryForRow(k) end", ns, k8a))
     check(e8a is not None and e8a["state"] == "decided" and e8a["recipientName"] == "Testbank Two",
           label, "R30 8a wishlist rank timer expiry moves item to Ready to trade · 1", e8a)
@@ -2092,7 +2104,7 @@ def r30_in_bag_timer_expiry(label):
     end""", ns)
     check(list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k8b)) == [True, "prompt"],
           label, "R30 8b wishlist rankStart prompts second copy")
-    lua.globals().E2E_ADVANCE(181)
+    lua.globals().E2E_ADVANCE(91)
     counts8b = L(ev(lua, "function(ns) return ns.loot.bagCounts() end", ns))
     check(counts8b == {"total": 1, "pending": 1, "decided": 0}
           and ev(lua, "function(ns, k) return ns.ml.state(k).allPassed end", ns, k8b) is True,
