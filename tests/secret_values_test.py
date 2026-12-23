@@ -154,12 +154,39 @@ def s3_secret_chat_and_usable_target(label, flag):
     check(lua.eval("function(ns) return ns.loot.current().bosses end")(ns) == 2, label, flag, "S3 usable kill counted")
 
 
+def s4_secret_item_tooltip(label, flag):
+    lua, ns = setup(label, flag)
+    # Load wowui so GameTooltip and Kit item tooltip helpers run with full UI stubs + secret guards.
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wowui.lua"), encoding="utf-8") as fh:
+        lua.execute(fh.read())
+    res = list(lua.eval(r'''function(ns)
+      local sLink = E2E_SECRET("|cffa335ee|Hitem:19137:0:0:0:0:0:0:0:60|h[Secret Belt]|h|r")
+      local sName = E2E_SECRET("Secret Belt")
+      local origSlotLink = GetLootSlotLink
+      GetLootSlotLink = function() return sLink end
+      local ok1, err1 = pcall(ns.ui.K.fillItemTooltip, GameTooltip, { slot = 1, link = sLink, item = 19137, name = sName, quality = 4 })
+      local lines1 = GameTooltip:NumLines()
+      local ok2, err2 = pcall(ns.ui.K.fillItemTooltip, GameTooltip, { link = sLink, name = sName })
+      local ok3, err3 = pcall(function()
+        local b = CreateFrame("Button", nil, UIParent)
+        ns.ui.K.itemTip(b, { link = sLink, item = 19137, name = sName, quality = 4 })
+        E2E_ENTER(b)
+        E2E_LEAVE(b)
+      end)
+      GetLootSlotLink = origSlotLink
+      return ok1, err1, lines1, ok2, err2, ok3, err3
+    end''')(ns))
+    check(res[0] is True and res[2] >= 1, label, flag, "S4 secret link/name falls back to numeric item ID cleanly", res)
+    check(res[3] is True, label, flag, "S4 all-secret item tooltip does not raise", res)
+    check(res[5] is True, label, flag, "S4 K.itemTip hover/leave with secret fields does not raise", res)
+
+
 def main():
     for label in ("luajit", "lua51"):
         for flag in (False, True):
-            for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target):
+            for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target, s4_secret_item_tooltip):
                 fn(label, flag)
-    print("secret-value tests passed (3 x 2 flags x 2 runtimes)")
+    print("secret-value tests passed (4 x 2 flags x 2 runtimes)")
 
 
 if __name__ == "__main__":

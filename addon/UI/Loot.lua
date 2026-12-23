@@ -125,6 +125,9 @@ local function itemCell(c, key, x, y, w, r, h, compact)
   local off = compact and 25 or 30
   c:icon(key .. "I", x, y, ic, r.icon or K.TEX.question, { mid = h })
   c:text(key .. "N", "[" .. (r.name or ("Item " .. tostring(r.item))) .. "]", x + off, y, { size = compact and 12 or 13, color = q, mid = h, w = w - off })
+  c:itemHit(key .. "Tip", x, y, w, h, {
+    k = r.k, link = r.link, item = r.item, name = r.name, quality = r.quality,
+  })
 end
 
 -- ---------------------------------------------------------------- This raid
@@ -392,6 +395,7 @@ local function panelFrame()
     f = CreateFrame("Frame", nil, UI.win)
     f:SetFrameLevel(UI.win:GetFrameLevel() + 45)
     f:EnableMouse(true)
+    f:SetScript("OnHide", function(self) K.hideTipFor(self) end)
     f.c = K.canvas(f)
     UI.lootPanel = f
     UI.sidePanels = UI.sidePanels or {}
@@ -428,6 +432,9 @@ local function drawEdit(o, st)
   if r then
     o:icon("edIcon", ix, y0 + 14, 22, r.icon or K.TEX.question)
     o:text("edItem", "[" .. (r.name or "?") .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = iw - 30 - 150 })
+    o:itemHit("edItemTip", ix, y0 + 14, iw - 150, 22, {
+      k = r.k, link = r.link, item = r.item, name = r.name, quality = r.quality,
+    })
   else
     o:text("edItem", "Add an item", ix, y0 + 14, { size = 16, color = "gold", mid = 22 })
   end
@@ -711,7 +718,8 @@ local function drawEdit(o, st)
         if q == nil and type(q2) == "number" and not ns.unusable(q2) then q = q2 end
         if not ns.unusable(ic) then icon = ic end
       end
-      local row, why = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, boss = (e.boss and e.boss ~= "") and e.boss or nil,
+      local link = text:find("|Hitem:%d+") and text or nil
+      local row, why = api("loot", "addRow", { item = id, name = name, quality = q, icon = icon, link = link, boss = (e.boss and e.boss ~= "") and e.boss or nil,
         winner = e.winner, wname = e.wname, method = e.decision and ns.ml and ns.ml.METHOD[e.decision] or "MS", note = (e.note ~= "" and e.note) or nil })
       if row and e.decision then
         local ok, err = api("ml", "record", row.k, { decision = e.decision, name = e.wname, reason = e.reason })
@@ -755,6 +763,9 @@ local function drawOverride(o, st)
   local y = y0 + 60
   o:icon("ovIcon", ix, y, 22, r.icon or K.TEX.question)
   o:text("ovItem", "[" .. (r.name or "?") .. "]", ix + 30, y, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = iw - 30 })
+  o:itemHit("ovItemTip", ix, y, iw, 22, {
+    k = r.k, link = r.link, item = r.item, name = r.name, quality = r.quality,
+  })
   y = y + 32
   local was = r.wname or (r.decision == "bank" and "the bank") or (r.decision == "disenchant" and "the enchanter") or "nobody"
   local how = decisionText(r)
@@ -1085,7 +1096,7 @@ local function drawHistory(c, st, bw, bh)
     c:text("h" .. i .. "B", r.boss or "", xs[2], ry, { size = 12, color = "ink3", mid = 33, w = ws[2] })
     local q
     if ns.getItemInfo and r.item then local _, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(r.item) q = q2 r.icon = r.icon or ic end
-    itemCell(c, "h" .. i .. "I", xs[3], ry, ws[3], { name = r.name, item = r.item, quality = q or 4, icon = r.icon }, 33)
+    itemCell(c, "h" .. i .. "I", xs[3], ry, ws[3], { name = r.name, item = r.item, link = r.link, quality = q or 4, icon = r.icon }, 33)
     local cl = K.charClass(r.winner)
     c:classIcon("h" .. i .. "WI", xs[4], ry, 16, cl, { mid = 33 })
     c:text("h" .. i .. "W", r.wname or K.charName(r.winner) or "?", xs[4] + 23, ry, { size = 13, color = K.classHex(cl), mid = 33, w = ws[4] - 23 })

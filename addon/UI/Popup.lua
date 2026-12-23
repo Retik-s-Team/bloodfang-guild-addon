@@ -70,6 +70,7 @@ local function build()
   pop:EnableMouse(true)
   pop:SetSize(W, 100)
   pop:Hide()
+  pop:SetScript("OnHide", function(self) K.hideTipFor(self) end)
   pop.c = K.canvas(pop)
   pop.dlg = CreateFrame("Frame", nil, pop)
   pop.dlg:SetAllPoints(pop)
@@ -220,6 +221,10 @@ local function drawItem(c, st, it, y)
   local availW = math.max(60, rightX - (chipW > 0 and (chipW + 10) or 0) - 56)
   c:text("itN", "[" .. (it.name or r.name or "?") .. "]", 56, y + 8, { size = 14, color = K.qualityHex(it.quality or r.quality), w = availW })
   c:text("itBind", bindText(st), 56, y + 27, { size = 12, color = "ink3", w = availW })
+  c:itemHit("itTip", 12, y + 8, 44 + availW, 34, {
+    slot = it.slot, k = it.k, link = it.link or (r and r.link),
+    item = it.item or (r and r.item), name = it.name or (r and r.name), quality = it.quality or (r and r.quality),
+  })
   return y + 50
 end
 
@@ -637,6 +642,11 @@ function UI.drawPopup()
       local tw = math.ceil(tagFs:GetStringWidth())
       local nameW = math.max(40, rightEdge - tw - 10 - 42)
       c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = nameW })
+      local qr = api("loot", "row", it.k)
+      c:itemHit(key .. "Tip", 12, y + 8, 30 + nameW, 22, {
+        slot = it.slot, k = it.k, link = it.link or (qr and qr.link),
+        item = it.item or (qr and qr.item), name = it.name or (qr and qr.name), quality = it.quality or (qr and qr.quality),
+      })
       c:hline(key .. "Line", 0, y + 37, W)
       y = y + 38
     end
@@ -646,6 +656,10 @@ function UI.drawPopup()
     local key = "d" .. i
     c:icon(key .. "Ic", 12, y + 8, 22, it.icon or K.TEX.question)
     c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = W - 12 - 42 })
+    c:itemHit(key .. "Tip", 12, y + 8, W - 24, 22, {
+      slot = it.slot, k = it.k, link = it.link or (r and r.link),
+      item = it.item or (r and r.item), name = it.name or (r and r.name), quality = it.quality or (r and r.quality),
+    })
     local row2Y = y + 34
     local giveable = r.wname and api("ml", "inRaid", r.wname)
     local _, gw = c:button(key .. "Give", W - 12, row2Y, giveable and ("Give to " .. r.wname) or "By hand", { sm = true, right = true, variant = giveable and "pri" or "ghost",
@@ -766,7 +780,7 @@ local function buildBagPopup()
   bagPop:SetSize(BW, 120)
   bagPop:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
   bagPop:Hide()
-  bagPop:SetScript("OnHide", function() K.closeMenu() undockBagFromTrade() ensureTicker() end)
+  bagPop:SetScript("OnHide", function(self) K.hideTipFor(self) K.closeMenu() undockBagFromTrade() ensureTicker() end)
   bagPop.c = K.canvas(bagPop)
   bagPop.dlg = CreateFrame("Frame", nil, bagPop)
   bagPop.dlg:SetAllPoints(bagPop)
@@ -814,6 +828,12 @@ local function drawBagItem(c, st, entry, y)
   local bindStr = st and bindText(st) or (entry.isBoP and "Binds when picked up" or "Does not bind on pickup")
   local bindW = math.max(60, BW - 12 - badgeW - 10 - 56)
   c:text("itBind", bindStr, 56, y + 30, { size = 12, color = "ink3", mid = 20, w = bindW })
+  c:itemHit("itTip", 12, y + 10, 44 + nameW, 34, {
+    k = entry and entry.rowKey, inBag = true,
+    link = (entry and entry.itemLink) or (r and r.link),
+    item = (entry and entry.itemId) or (r and r.item),
+    name = name, quality = quality,
+  })
   return y + 58
 end
 
@@ -883,6 +903,9 @@ local function drawBagDecide(c, pending, decided, y, iw)
       local tw = math.ceil(tagFs:GetStringWidth())
       local nameW = math.max(60, tagX - tw - 10 - 42)
       c:text(key .. "N", "[" .. (e.itemName or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(e.quality), mid = 22, w = nameW })
+      c:itemHit(key .. "Tip", 12, y + 8, 30 + nameW, 22, {
+        k = e.rowKey, inBag = true, link = e.itemLink, item = e.itemId, name = e.itemName, quality = e.quality,
+      })
       c:hline(key .. "Line", 0, y + 37, BW)
       y = y + 38
     end
@@ -899,6 +922,9 @@ local function drawBagDecide(c, pending, decided, y, iw)
       local sw = math.ceil(subFs:GetStringWidth())
       local nameW = math.max(60, subX - sw - 10 - 42)
       c:text(key .. "N", "[" .. (e.itemName or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(e.quality), mid = 22, w = nameW })
+      c:itemHit(key .. "Tip", 12, y + 8, 30 + nameW, 22, {
+        k = e.rowKey, inBag = true, link = e.itemLink, item = e.itemId, name = e.itemName, quality = e.quality,
+      })
       c:hline(key .. "Line", 0, y + 37, BW)
       y = y + 38
     end
@@ -982,6 +1008,9 @@ local function drawBagTrade(c, y, iw)
       end
       local nameW = math.max(60, cardIw - decW - 24)
       c:text(ikey .. "N", "[" .. (e.itemName or "?") .. "]", ix + 24, ry, { size = 12.5, color = K.qualityHex(e.quality), mid = 30, w = nameW })
+      c:itemHit(ikey .. "Tip", ix, ry, 24 + nameW, 30, {
+        k = e.rowKey, inBag = true, link = e.itemLink, item = e.itemId, name = e.itemName, quality = e.quality,
+      })
       ry = ry + 30
     end
     local cardH = (ry + 4) - cardY
@@ -1108,6 +1137,7 @@ local function buildPrompt()
   rp:SetScript("OnDragStop", rp.StopMovingOrSizing)
   rp:SetSize(RW, 100)
   rp:Hide()
+  rp:SetScript("OnHide", function(self) K.hideTipFor(self) end)
   rp.c = K.canvas(rp)
   UI.rollPrompt = rp
   return rp
@@ -1131,6 +1161,9 @@ local function drawMinimized(c, p)
   local nm = c:text("mN", "[" .. itemName(p) .. "]", 48, 8, { size = 12.5, color = K.qualityHex(itemQuality(p)), w = 150 })
   local nw = math.min(150, math.ceil(nm:GetStringWidth()))
   nm:SetWidth(nw)
+  c:itemHit("mTip", 10, 8, 38 + nw, 28, {
+    link = p.link, item = p.item, name = itemName(p), quality = itemQuality(p),
+  })
   -- up to the restore button (26 wide, 10 from the edge, 6 apart); the kind goes when the answer doesn't fit beside it
   -- (the answer says it anyway)
   local sw = w - 10 - 26 - 6 - 48 - nw
@@ -1157,6 +1190,9 @@ local function drawPrompt(c, p)
   local y = 54
   c:icon("ic", 12, y, 34, itemIcon(p))
   c:text("item", "[" .. itemName(p) .. "]", 56, y, { size = 14, color = K.qualityHex(itemQuality(p)), mid = 34, w = iw - 44 })
+  c:itemHit("itemTip", 12, y, iw, 34, {
+    link = p.link, item = p.item, name = itemName(p), quality = itemQuality(p),
+  })
   y = y + 42
   local bind = p.kind ~= "R" and api("ml", "bindLabel", p.item)
   if p.kind ~= "R" and bind ~= nil then
@@ -1236,6 +1272,7 @@ local function buildToast()
   toast:SetFrameLevel(60)
   toast:SetSize(360, 36)
   toast:Hide()
+  toast:SetScript("OnHide", function(self) K.hideTipFor(self) end)
   toast.c = K.canvas(toast)
   UI.toast = toast
   return toast
@@ -1262,9 +1299,14 @@ function UI.showToast(text, r)
     x = x + 20 + math.ceil(nm:GetStringWidth()) + 6
     local dot = c:text("sep", "·", x, 0, { size = 12.5, color = "ink3", mid = 36 })
     x = x + 10
+    local itemX = x
     c:icon("ii", x, 0, 18, r.icon or K.TEX.question, { mid = 36 })
     local item = c:text("item", "[" .. (r.name or "?") .. "]", x + 23, 0, { size = 12.5, color = K.qualityHex(r.quality), mid = 36 })
-    x = x + 23 + math.ceil(item:GetStringWidth())
+    local itemW = 23 + math.ceil(item:GetStringWidth())
+    c:itemHit("itemTip", itemX, 0, itemW, 36, {
+      k = r.k, link = r.link, item = r.item, name = r.name, quality = r.quality,
+    })
+    x = x + itemW
     local bossW = 0
     if r.boss then
       local boss = c:text("boss", r.boss, 0, 0, { size = 11, color = "ink3", right = true, mid = 36 })

@@ -5785,11 +5785,469 @@ def t_ml_priest_warlock_popup_and_timer(label):
     check(not errors(ns_ml) and not errors(ns_wl), label, "pw-ui: zero errors", errors(ns_ml), errors(ns_wl))
 
 
+def rect_covers(outer, inner, tol=1.5):
+    return (outer[0] <= inner[0] + tol and outer[1] <= inner[1] + tol
+            and outer[0] + outer[2] >= inner[0] + inner[2] - tol
+            and outer[1] + outer[3] >= inner[1] + inner[3] - tol)
+
+
+def tip_source(lua):
+    return ev(lua, "function() local s = GameTooltip._itemSource return s and s.kind or nil end")
+
+
+def t_item_tooltip_helper_priority(label):
+    """K.fillItemTooltip priority: corpse loot slot (open & matching) > bag slot > full hyperlink > item ID > name fallback;
+    clears stale lines, guards missing/failing APIs, flips anchor near screen right edge, restores scale."""
+    lua, ns = F.build(label, "ml-e")
+    tip = lua.globals().GameTooltip
+    K = ns.ui.K
+    ev(lua, """function(ns)
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 18821, hyperlink = "|cffa335ee|Hitem:18821:1894:0:0:0:0:0:0:60|h[Quick Strike Ring]|h|r", isLocked = false, stackCount = 1 },
+          [2] = { itemID = 19137, hyperlink = "|cffa335ee|Hitem:19137:0:0:0:0:0:0:0:60|h[Onslaught Girdle]|h|r", isLocked = true, stackCount = 1 },
+        }
+      }
+      C_Container = {
+        GetContainerNumSlots = function(b) return E2E_BAGS[b] and 4 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] or nil end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink or nil end,
+      }
+    end""", ns)
+    # 1. Corpse loot slot wins while loot window is open and slot matches
+    res = list(ev(lua, """function(ns)
+      GameTooltip:SetOwner(UIParent, "ANCHOR_RIGHT")
+      GameTooltip:AddLine("STALE LINE", 1, 0, 0)
+      local ps = ns.loot.popupState()
+      local it = ps.items[1]
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { slot = it.slot, k = it.k, bag = 0, bagSlot = 1,
+        link = "|cffa335ee|Hitem:18821:1894:0:0:0:0:0:0:60|h[Quick Strike Ring]|h|r", item = it.item, name = it.name, quality = 4 })
+      return ok, src, GameTooltip:NumLines(), GameTooltip:GetLine(1):GetText(), GameTooltip._itemSource and GameTooltip._itemSource.kind
+    end""", ns))
+    check(res[0] is True and res[1] == "loot" and res[2] == 1 and "STALE" not in str(res[3]) and res[4] == "loot",
+          label, "priority-1 SetLootItem wins & clears stale line", res)
+
+    # 1b. SetLootSlot fallback when SetLootItem is unavailable
+    res1b = list(ev(lua, """function(ns)
+      GameTooltip.SetLootItem = false
+      local ps = ns.loot.popupState()
+      local it = ps.items[1]
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { slot = it.slot, k = it.k, item = it.item, name = it.name })
+      GameTooltip.SetLootItem = nil
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind
+    end""", ns))
+    check(res1b == [True, "loot", "lootSlot"], label, "priority-1b SetLootSlot fallback", res1b)
+
+    # 1c. Slot holding a different item is rejected -> falls through to bag slot (Priority 2)
+    res2 = list(ev(lua, """function(ns)
+      local ps = ns.loot.popupState()
+      local it = ps.items[1]
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { slot = it.slot, bag = 0, bagSlot = 1,
+        link = "|cffa335ee|Hitem:18821:1894:0:0:0:0:0:0:60|h[Quick Strike Ring]|h|r", item = 18821, name = "Quick Strike Ring", quality = 4 })
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.bag, GameTooltip._itemSource and GameTooltip._itemSource.slot
+    end""", ns))
+    check(res2 == [True, "bag", "bag", 0, 1], label, "priority-2 SetBagItem when corpse slot mismatches", res2)
+
+    # 2b. Locked bag item resolved via inBag=true still uses SetBagItem
+    res2b = list(ev(lua, """function(ns)
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { inBag = true, item = 19137, name = "Onslaught Girdle", quality = 4 })
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.slot
+    end""", ns))
+    check(res2b == [True, "bag", "bag", 2], label, "priority-2b locked bag item resolved via inBag=true", res2b)
+
+    # 3. Full stored item link (preserves enchants/suffixes) when neither corpse slot nor bag slot applies
+    full_link = "|cffa335ee|Hitem:18821:1894:0:0:0:0:1234:0:60|h[Quick Strike Ring]|h|r"
+    res3 = list(ev(lua, """function(ns, lnk)
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { link = lnk, item = 18821, name = "Quick Strike Ring", quality = 4 })
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.link
+    end""", ns, full_link))
+    check(res3 == [True, "link", "hyperlink", full_link], label, "priority-3 full hyperlink preserves enchant/suffix", res3)
+
+    # 4a. Numeric item ID -> SetItemByID
+    res4a = list(ev(lua, """function(ns)
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { item = 17103, name = "Azuresong Mageblade", quality = 4 })
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.id
+    end""", ns))
+    check(res4a == [True, "id", "itemID", 17103], label, "priority-4a SetItemByID", res4a)
+
+    # 4b. Numeric item ID -> SetHyperlink("item:"..id) when SetItemByID is missing or raises
+    res4b = list(ev(lua, """function(ns)
+      local orig = GameTooltip.SetItemByID
+      GameTooltip.SetItemByID = function() error("no SetItemByID") end
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { item = 17103, name = "Azuresong Mageblade", quality = 4 })
+      GameTooltip.SetItemByID = orig
+      return ok, src, GameTooltip._itemSource and GameTooltip._itemSource.kind, GameTooltip._itemSource and GameTooltip._itemSource.link
+    end""", ns))
+    check(res4b == [True, "id-link", "hyperlink", "item:17103"], label, "priority-4b SetHyperlink item:id fallback on SetItemByID error", res4b)
+
+    # 5. Name fallback when all item tooltip APIs are absent or fail
+    res5 = list(ev(lua, """function(ns)
+      GameTooltip.SetLootItem, GameTooltip.SetLootSlot, GameTooltip.SetBagItem, GameTooltip.SetHyperlink, GameTooltip.SetItemByID = false, false, false, false, false
+      GameTooltip:AddLine("STALE", 1, 0, 0)
+      local ok, src = ns.ui.K.fillItemTooltip(GameTooltip, { item = 17103, name = "Azuresong Mageblade", quality = 4 })
+      GameTooltip.SetLootItem, GameTooltip.SetLootSlot, GameTooltip.SetBagItem, GameTooltip.SetHyperlink, GameTooltip.SetItemByID = nil, nil, nil, nil, nil
+      return ok, src, GameTooltip:NumLines(), GameTooltip:GetLine(1):GetText()
+    end""", ns))
+    check(res5 == [True, "name", 1, "Azuresong Mageblade"], label, "priority-5 name fallback clears stale lines", res5)
+
+    # Anchor flips to ANCHOR_LEFT near right edge of screen, stays ANCHOR_RIGHT on left side
+    anchors = list(ev(lua, """function(ns)
+      local fL = CreateFrame("Frame", nil, UIParent)
+      fL:SetSize(100, 30) fL:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 100, -100)
+      local fR = CreateFrame("Frame", nil, UIParent)
+      fR:SetSize(100, 30) fR:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -20, -100)
+      return ns.ui.K.tipAnchor(fL), ns.ui.K.tipAnchor(fR)
+    end""", ns))
+    check(anchors == ["ANCHOR_RIGHT", "ANCHOR_LEFT"], label, "tipAnchor flips near right edge", anchors)
+    check(not errors(ns), label, "helper-priority zero errors", errors(ns))
+
+
+def t_item_tooltips_popups(label):
+    """Every popup item surface shows a hover GameTooltip without stealing clicks or blocking popup drag:
+    corpse popup (active, undecided queue, decided queue, Bank-disabled text tip preserved),
+    BagLootFrame (Decide active, Also-in-bags pending/decided, Ready-to-trade rows, drag preserved),
+    RollPrompt (expanded & minimized, drag preserved), and LootToast (hover & hide on fade)."""
+    lua, ns = F.build(label, "ml-e")
+    g = lua.globals()
+    tip = g.GameTooltip
+    pop = ns.ui.popup
+
+    # --- 1. Master-loot corpse popup: active item, undecided queue row, decided row ---
+    # Active item header (slot 1)
+    it_tip = popw(ns, "itTip")
+    check(shown(it_tip) and it_tip.IsMouseEnabled(it_tip), label, "corpse active item hit shown & mouse-enabled")
+    check(rect_covers(rect(lua, it_tip), rect(lua, popw(ns, "itIc").frame))
+          and rect_covers(rect(lua, it_tip), rect(lua, popw(ns, "itN"))),
+          label, "corpse active itTip covers icon and name")
+    check(not rects_overlap(rect(lua, it_tip), rect(lua, popw(ns, "lootSelf"))),
+          label, "corpse active itTip does not overlap Loot to me button")
+    g.E2E_ENTER(it_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and tip_source(lua) == "loot"
+          and "Dragon's Blood Cape" in text(tip.GetLine(tip, 1)),
+          label, "corpse active item tooltip filled from corpse loot slot", tip_source(lua), text(tip.GetLine(tip, 1)))
+    check(abs(tip.GetEffectiveScale(tip) - pop.GetEffectiveScale(pop)) < 1e-5, label, "corpse tooltip scale synced")
+    g.E2E_LEAVE(it_tip)
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "corpse tooltip hidden & scale restored on leave")
+
+    # Undecided queue row (slot 2)
+    q1_tip = popw(ns, "q1Tip")
+    check(shown(q1_tip) and rect_covers(rect(lua, q1_tip), rect(lua, popw(ns, "q1Ic").frame))
+          and rect_covers(rect(lua, q1_tip), rect(lua, popw(ns, "q1N"))),
+          label, "corpse queue q1Tip covers icon and name")
+    check(not rects_overlap(rect(lua, q1_tip), rect(lua, popw(ns, "q1Open"))),
+          label, "corpse queue q1Tip does not overlap Open button")
+    g.E2E_ENTER(q1_tip)
+    check(tip.IsVisible(tip) and tip_source(lua) == "loot" and "Sulfuras, Hand of Ragnaros" in text(tip.GetLine(tip, 1)),
+          label, "corpse queue row tooltip filled from loot slot", tip_source(lua), text(tip.GetLine(tip, 1)))
+    # Clicking Open still selects q1 and recycles/hides tooltip
+    click(popw(ns, "q1Open"))
+    check("Sulfuras, Hand of Ragnaros" in text(popw(ns, "itN")), label, "corpse queue Open click still works")
+    check(not tip.IsVisible(tip), label, "corpse queue tooltip hidden when row recycled")
+
+    # Bank-disabled text tooltip still works (Dragon's Blood Cape is BoP)
+    click(popw(ns, "q1Open"))  # back to Dragon's Blood Cape
+    g.E2E_ENTER(popw(ns, "bank"))
+    check(tip.IsVisible(tip) and text(tip.GetLine(tip, 1)) == "Bank", label, "Bank-disabled text tooltip preserved")
+    g.E2E_LEAVE(popw(ns, "bank"))
+
+    # Decided / not-yet-given row on corpse popup
+    ev(lua, """function(ns)
+      local ps = ns.loot.popupState()
+      ns.ml.record(ps.items[3].k, { decision = "ms-roll", name = "Testwar" })
+      ns.ui.drawPopup()
+    end""", ns)
+    d1_tip = popw(ns, "d1Tip")
+    check(shown(d1_tip) and rect_covers(rect(lua, d1_tip), rect(lua, popw(ns, "d1Ic").frame))
+          and rect_covers(rect(lua, d1_tip), rect(lua, popw(ns, "d1N"))),
+          label, "corpse decided d1Tip covers icon and name")
+    check(not rects_overlap(rect(lua, d1_tip), rect(lua, popw(ns, "d1Give"))),
+          label, "corpse decided d1Tip does not overlap Give button")
+    g.E2E_ENTER(d1_tip)
+    check(tip.IsVisible(tip) and tip_source(lua) == "loot" and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
+          label, "corpse decided row tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
+    # Hiding corpse popup hides tooltip & restores scale
+    pop.Hide(pop)
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "corpse popup OnHide hides tooltip & restores scale")
+
+    # --- 2. In-bag decide/trade dialog (BagLootFrame) ---
+    ev(lua, """function(ns)
+      local s = ns.loot.current()
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 19137, hyperlink = "|cffa335ee|Hitem:19137:0:0:0:0:0:0:0:60|h[Onslaught Girdle]|h|r", isLocked = false, stackCount = 1 },
+          [2] = { itemID = 17063, hyperlink = "|cffa335ee|Hitem:17063:0:0:0:0:0:0:0:60|h[Band of Accuria]|h|r", isLocked = false, stackCount = 1 },
+          [3] = { itemID = 18821, hyperlink = "|cffa335ee|Hitem:18821:1894:0:0:0:0:0:0:60|h[Quick Strike Ring]|h|r", isLocked = true, stackCount = 1 },
+        }
+      }
+      C_Container = {
+        GetContainerNumSlots = function(b) return E2E_BAGS[b] and 4 or 0 end,
+        GetContainerItemInfo = function(b, slot) return E2E_BAGS[b] and E2E_BAGS[b][slot] or nil end,
+        GetContainerItemLink = function(b, slot) local x = E2E_BAGS[b] and E2E_BAGS[b][slot] return x and x.hyperlink or nil end,
+      }
+      local q = ns.db().loot.bagQueue
+      for i = #q, 1, -1 do table.remove(q, i) end
+      local me = UnitGUID("player")
+      q[1] = { id = "b1", rowKey = s.rows[1].k, ownerGuid = me, itemId = 19137, itemName = "Onslaught Girdle",
+               itemLink = E2E_BAGS[0][1].hyperlink, quality = 4, icon = 132506, isBoP = true, lootedAt = GetServerTime(), state = "pending" }
+      q[2] = { id = "b2", rowKey = s.rows[2].k, ownerGuid = me, itemId = 17063, itemName = "Band of Accuria",
+               itemLink = E2E_BAGS[0][2].hyperlink, quality = 4, icon = 133396, isBoP = true, lootedAt = GetServerTime(), state = "pending" }
+      q[3] = { id = "b3", rowKey = s.rows[3].k, ownerGuid = me, itemId = 18821, itemName = "Quick Strike Ring",
+               itemLink = E2E_BAGS[0][3].hyperlink, quality = 4, icon = 133399, isBoP = true, lootedAt = GetServerTime(), state = "decided",
+               recipientName = "Testwar", recipientClass = "WARRIOR", destinationKind = "winner", decisionLabel = "MS 85" }
+      E2E_FIRE("LOOT_CLOSED")
+      ns.ui.showBagQueue("decide")
+    end""", ns)
+    bp = ns.ui.bagPopup
+    check(shown(bp), label, "bag popup shown")
+
+    # 2a. Decide tab active item
+    bit = bagw(ns, "itTip")
+    check(shown(bit) and rect_covers(rect(lua, bit), rect(lua, bagw(ns, "itIc").frame))
+          and rect_covers(rect(lua, bit), rect(lua, bagw(ns, "itN"))),
+          label, "bag active itTip covers icon and name")
+    g.E2E_ENTER(bit)
+    check(tip.IsVisible(tip) and tip_source(lua) == "bag" and "Onslaught Girdle" in text(tip.GetLine(tip, 1)),
+          label, "bag active item tooltip uses SetBagItem", tip_source(lua), text(tip.GetLine(tip, 1)))
+    # Dragging on bag item hit moves BagLootFrame and hides tooltip
+    bx0, by0 = rect(lua, bp)[0], rect(lua, bp)[1]
+    g.E2E_DRAG(bit, 40, 25)
+    bx1, by1 = rect(lua, bp)[0], rect(lua, bp)[1]
+    check(abs((bx1 - bx0) - 40) < 2 and abs((by1 - by0) - 25) < 2, label, "dragging on bag itTip moves BagLootFrame", bx0, bx1, by0, by1)
+    check(not tip.IsVisible(tip), label, "dragging on bag itTip hides tooltip")
+
+    # 2b. "Also in your bags" pending row
+    bq1 = bagw(ns, "bq1Tip")
+    check(shown(bq1) and rect_covers(rect(lua, bq1), rect(lua, bagw(ns, "bq1Ic").frame))
+          and rect_covers(rect(lua, bq1), rect(lua, bagw(ns, "bq1N")))
+          and not rects_overlap(rect(lua, bq1), rect(lua, bagw(ns, "bq1Open"))),
+          label, "bag pending row bq1Tip covers icon+name and avoids Open button")
+    g.E2E_ENTER(bq1)
+    check(tip.IsVisible(tip) and tip_source(lua) == "bag" and "Band of Accuria" in text(tip.GetLine(tip, 1)),
+          label, "bag pending row tooltip uses SetBagItem", tip_source(lua), text(tip.GetLine(tip, 1)))
+    g.E2E_LEAVE(bq1)
+
+    # 2c. "Also in your bags" decided row
+    bd1 = bagw(ns, "bd1Tip")
+    check(shown(bd1) and rect_covers(rect(lua, bd1), rect(lua, bagw(ns, "bd1Ic").frame))
+          and rect_covers(rect(lua, bd1), rect(lua, bagw(ns, "bd1N")))
+          and not rects_overlap(rect(lua, bd1), rect(lua, bagw(ns, "bd1Hit"))),
+          label, "bag decided row bd1Tip covers icon+name and avoids Ready-to-trade chip")
+    g.E2E_ENTER(bd1)
+    check(tip.IsVisible(tip) and tip_source(lua) == "bag" and "Quick Strike Ring" in text(tip.GetLine(tip, 1)),
+          label, "bag decided row tooltip uses SetBagItem (even when locked)", tip_source(lua), text(tip.GetLine(tip, 1)))
+    # Clicking Ready to trade chip still switches tab & hides tooltip
+    click(bagw(ns, "bd1Hit"))
+    check(shown(bagw(ns, "tabTradeBar")), label, "bd1Hit click still switches to Ready to trade tab")
+    check(not tip.IsVisible(tip), label, "switching bag tab hides previous item tooltip")
+
+    # 2d. Ready to trade tab item row
+    tr1 = bagw(ns, "tr1I1Tip")
+    check(shown(tr1) and rect_covers(rect(lua, tr1), rect(lua, bagw(ns, "tr1I1Ic").frame))
+          and rect_covers(rect(lua, tr1), rect(lua, bagw(ns, "tr1I1N")))
+          and not rects_overlap(rect(lua, tr1), rect(lua, bagw(ns, "tr1Btn"))),
+          label, "bag trade row tr1I1Tip covers icon+name and avoids Trade button")
+    g.E2E_ENTER(tr1)
+    check(tip.IsVisible(tip) and tip_source(lua) == "bag" and "Quick Strike Ring" in text(tip.GetLine(tip, 1)),
+          label, "bag trade row tooltip uses SetBagItem", tip_source(lua), text(tip.GetLine(tip, 1)))
+    bp.Hide(bp)
+    check(not tip.IsVisible(tip) and abs(tip.GetScale(tip) - 1) < 1e-6, label, "bag popup OnHide hides tooltip & restores scale")
+
+    # --- 3. Raider roll prompt (expanded & minimized) ---
+    lua_r, ns_r = F.build(label, "ml-e-raider")
+    gr = lua_r.globals()
+    tip_r = gr.GameTooltip
+    rp = ns_r.ui.rollPrompt
+    check(shown(rp), label, "raider prompt shown")
+    rp_tip = promptw(ns_r, "itemTip")
+    check(shown(rp_tip) and rect_covers(rect(lua_r, rp_tip), rect(lua_r, promptw(ns_r, "ic").frame))
+          and rect_covers(rect(lua_r, rp_tip), rect(lua_r, promptw(ns_r, "item"))),
+          label, "roll prompt expanded itemTip covers icon and name")
+    check(not rects_overlap(rect(lua_r, rp_tip), rect(lua_r, promptw(ns_r, "minimize"))),
+          label, "roll prompt itemTip avoids minimize button")
+    gr.E2E_ENTER(rp_tip)
+    check(tip_r.IsVisible(tip_r) and tip_r.NumLines(tip_r) >= 1 and "Dragon's Blood Cape" in text(tip_r.GetLine(tip_r, 1)),
+          label, "roll prompt expanded tooltip filled", text(tip_r.GetLine(tip_r, 1)))
+    rx0, ry0 = rect(lua_r, rp)[0], rect(lua_r, rp)[1]
+    gr.E2E_DRAG(rp_tip, 30, 15)
+    rx1, ry1 = rect(lua_r, rp)[0], rect(lua_r, rp)[1]
+    check(abs((rx1 - rx0) - 30) < 2 and abs((ry1 - ry0) - 15) < 2, label, "dragging on roll prompt itemTip moves RollPrompt")
+    # Minimize -> minimized itemTip
+    click(promptw(ns_r, "minimize"))
+    m_tip = promptw(ns_r, "mTip")
+    check(shown(m_tip) and rect_covers(rect(lua_r, m_tip), rect(lua_r, promptw(ns_r, "mIc").frame))
+          and rect_covers(rect(lua_r, m_tip), rect(lua_r, promptw(ns_r, "mN")))
+          and not rects_overlap(rect(lua_r, m_tip), rect(lua_r, promptw(ns_r, "restore"))),
+          label, "roll prompt minimized mTip covers icon+name and avoids restore button")
+    gr.E2E_ENTER(m_tip)
+    check(tip_r.IsVisible(tip_r) and "Dragon's Blood Cape" in text(tip_r.GetLine(tip_r, 1)),
+          label, "roll prompt minimized tooltip filled", text(tip_r.GetLine(tip_r, 1)))
+    rp.Hide(rp)
+    check(not tip_r.IsVisible(tip_r) and abs(tip_r.GetScale(tip_r) - 1) < 1e-6, label, "roll prompt OnHide hides tooltip")
+
+    # --- 4. Loot toast ---
+    toast_link = "|cffa335ee|Hitem:19137:0:0:0:0:0:0:0:60|h[Onslaught Girdle]|h|r"
+    ev(lua_r, """function(ns, lnk)
+      ns.db().settings.toast = true
+      ns.ui.showToast("Testwar receives [Onslaught Girdle]", {
+        item = 19137, name = "Onslaught Girdle", quality = 4, icon = 132506,
+        link = lnk, wname = "Testwar", boss = "Ragnaros", display = true,
+      })
+    end""", ns_r, toast_link)
+    t_frame = ns_r.ui.toast
+    t_tip = t_frame.c.w["itemTip"]
+    check(shown(t_tip) and rect_covers(rect(lua_r, t_tip), rect(lua_r, t_frame.c.w["ii"].frame))
+          and rect_covers(rect(lua_r, t_tip), rect(lua_r, t_frame.c.w["item"])),
+          label, "toast itemTip covers icon and name")
+    gr.E2E_ENTER(t_tip)
+    check(tip_r.IsVisible(tip_r) and tip_source(lua_r) == "hyperlink" and "Onslaught Girdle" in text(tip_r.GetLine(tip_r, 1)),
+          label, "toast tooltip filled from item link", tip_source(lua_r), text(tip_r.GetLine(tip_r, 1)))
+    # Auto-hide after 4s hides GameTooltip
+    gr.E2E_ADVANCE(5)
+    check(not shown(t_frame) and not tip_r.IsVisible(tip_r) and abs(tip_r.GetScale(tip_r) - 1) < 1e-6,
+          label, "toast auto-hide hides tooltip & restores scale")
+    # Plain-text toast has no itemTip shown
+    ev(lua_r, "function(ns) ns.ui.showToast('Plain notice') end", ns_r)
+    check(not shown(t_frame.c.w["itemTip"]), label, "plain-text toast hides itemTip")
+
+    check(not errors(ns) and not errors(ns_r), label, "popup tooltips zero errors", errors(ns), errors(ns_r))
+
+
+def t_item_tooltips_loot_window(label):
+    """Every item surface in the main Loot window shows a hover GameTooltip:
+    This raid rows (with Recording & Reason text tooltips preserved, row recycle hides stale tip),
+    Edit side panel & Override side panel (keyboard focus preserved, anchor flips left when near right edge),
+    Review & send (Needs a decision + Overrides), and History (with Note text tooltip preserved)."""
+    lua, ns = F.build(label, "ml-d2")
+    g = lua.globals()
+    tip = g.GameTooltip
+
+    # --- 1. Loot > This raid ---
+    r1_tip = body(ns, "r1ItTip")
+    check(shown(r1_tip) and rect_covers(rect(lua, r1_tip), rect(lua, body(ns, "r1ItI").frame))
+          and rect_covers(rect(lua, r1_tip), rect(lua, body(ns, "r1ItN"))),
+          label, "This raid r1ItTip covers icon and name")
+    check(not rects_overlap(rect(lua, r1_tip), rect(lua, body(ns, "r1E"))),
+          label, "This raid r1ItTip does not overlap Edit button")
+    g.E2E_ENTER(r1_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
+          label, "This raid row 1 tooltip filled", text(tip.GetLine(tip, 1)))
+    # Row recycled via filter switch hides stale tooltip owned by r1ItTip
+    ev(lua, "function(ns) ns.ui.state('loot').filter = 'needs' ns.ui.redraw() end", ns)
+    check(not tip.IsVisible(tip), label, "This raid row recycle hides stale item tooltip")
+    ev(lua, "function(ns) ns.ui.state('loot').filter = 'all' ns.ui.redraw() end", ns)
+
+    # Existing text tooltips on This raid still work: Recording chip & Reason cell
+    g.E2E_ENTER(body(ns, "recTip"))
+    check(tip.IsVisible(tip) and "Recording" in text(tip.GetLine(tip, 1)), label, "Recording chip tooltip preserved")
+    g.E2E_LEAVE(body(ns, "recTip"))
+    # Find the overridden row that has MTip
+    mtip_key = ev(lua, """function(ns)
+      for i = 1, 10 do
+        local h = ns.ui.canvas.body.w["r" .. i .. "MTip"]
+        if h and h:IsShown() then return "r" .. i .. "MTip" end
+      end
+    end""", ns)
+    check(mtip_key is not None, label, "ml-d2 has an override row with MTip")
+    g.E2E_ENTER(body(ns, mtip_key))
+    check(tip.IsVisible(tip) and text(tip.GetLine(tip, 1)) == "Reason", label, "Reason cell tooltip preserved")
+    g.E2E_LEAVE(body(ns, mtip_key))
+
+    # --- 2. Loot Edit side panel ---
+    ed_tip = panel(ns, "edItemTip")
+    check(shown(ed_tip) and rect_covers(rect(lua, ed_tip), rect(lua, panel(ns, "edIcon").frame))
+          and rect_covers(rect(lua, ed_tip), rect(lua, panel(ns, "edItem")))
+          and not rects_overlap(rect(lua, ed_tip), rect(lua, panel(ns, "edClose"))),
+          label, "Edit panel edItemTip covers icon+name and avoids Close button")
+    # Focus on edNote is NOT broken by hovering edItemTip
+    note_eb = panel(ns, "edNote")
+    note_eb.SetFocus(note_eb)
+    check(note_eb.HasFocus(note_eb), label, "edNote focused before hover")
+    g.E2E_ENTER(ed_tip)
+    check(tip.IsVisible(tip) and "Arcanist Bindings" in text(tip.GetLine(tip, 1)),
+          label, "Edit panel item tooltip filled", text(tip.GetLine(tip, 1)))
+    check(tip.GetAnchorType(tip) == "ANCHOR_LEFT", label, "Edit side panel near right edge flips tooltip to ANCHOR_LEFT",
+          tip.GetAnchorType(tip))
+    check(note_eb.HasFocus(note_eb), label, "hovering edItemTip does not break keyboard focus on edNote")
+    # Closing Edit panel hides GameTooltip
+    click(panel(ns, "edClose"))
+    check(not tip.IsVisible(tip), label, "closing Edit panel hides tooltip")
+
+    # Add an item mode (no row) does not show edItemTip
+    click(head(ns, "addRow"))
+    check(panel(ns, "edItemTip") is None or not shown(panel(ns, "edItemTip")),
+          label, "Add an item panel has no edItemTip")
+    click(panel(ns, "edClose"))
+
+    # --- 3. Loot Override side panel ---
+    ev(lua, "function(ns) ns.ui.overrideLoot(ns.loot.current().rows[1].k) end", ns)
+    ov_tip = panel(ns, "ovItemTip")
+    check(shown(ov_tip) and rect_covers(rect(lua, ov_tip), rect(lua, panel(ns, "ovIcon").frame))
+          and rect_covers(rect(lua, ov_tip), rect(lua, panel(ns, "ovItem")))
+          and not rects_overlap(rect(lua, ov_tip), rect(lua, panel(ns, "ovClose"))),
+          label, "Override panel ovItemTip covers icon+name and avoids Close button")
+    ov_eb = panel(ns, "ovReason")
+    ov_eb.SetFocus(ov_eb)
+    g.E2E_ENTER(ov_tip)
+    check(tip.IsVisible(tip) and tip_source(lua) == "itemID" and "18815" in text(tip.GetLine(tip, 1)),
+          label, "Override panel item tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
+    check(ov_eb.HasFocus(ov_eb), label, "hovering ovItemTip does not break keyboard focus on ovReason")
+    click(panel(ns, "ovClose"))
+    check(not tip.IsVisible(tip), label, "closing Override panel hides tooltip")
+
+    # --- 4. Loot > Review & send (Needs a decision + Overrides) ---
+    ev(lua, "function(ns) ns.ui.show('loot', { tab = 'review' }) end", ns)
+    nd_tip = body(ns, "nd1ItTip")
+    check(shown(nd_tip) and rect_covers(rect(lua, nd_tip), rect(lua, body(ns, "nd1ItI").frame))
+          and rect_covers(rect(lua, nd_tip), rect(lua, body(ns, "nd1ItN")))
+          and not rects_overlap(rect(lua, nd_tip), rect(lua, body(ns, "nd1A1"))),
+          label, "Review Needs nd1ItTip covers icon+name and avoids fix buttons")
+    g.E2E_ENTER(nd_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and "Sulfuras, Hand of Ragnaros" in text(tip.GetLine(tip, 1)),
+          label, "Review Needs item tooltip filled", text(tip.GetLine(tip, 1)))
+    g.E2E_LEAVE(nd_tip)
+
+    ov1_tip = body(ns, "ov1ItTip")
+    check(shown(ov1_tip) and rect_covers(rect(lua, ov1_tip), rect(lua, body(ns, "ov1ItI").frame))
+          and rect_covers(rect(lua, ov1_tip), rect(lua, body(ns, "ov1ItN"))),
+          label, "Review Overrides ov1ItTip covers icon and name")
+    g.E2E_ENTER(ov1_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and "Dragon's Blood Cape" in text(tip.GetLine(tip, 1)),
+          label, "Review Overrides item tooltip filled", text(tip.GetLine(tip, 1)))
+
+    # --- 5. Loot > History (site loot history + Note cell tooltip preserved) ---
+    ev(lua, """function(ns)
+      local hist = ns.feed.lootHistory and ns.feed.lootHistory() or {}
+      if hist[1] then hist[1].note = "Traded after raid" end
+      ns.ui.show('loot', { tab = 'history' })
+    end""", ns)
+    check(not tip.IsVisible(tip), label, "switching tab hides previous item tooltip")
+    h1_tip = body(ns, "h1ITip")
+    check(shown(h1_tip) and rect_covers(rect(lua, h1_tip), rect(lua, body(ns, "h1II").frame))
+          and rect_covers(rect(lua, h1_tip), rect(lua, body(ns, "h1IN"))),
+          label, "History h1ITip covers icon and name")
+    g.E2E_ENTER(h1_tip)
+    check(tip.IsVisible(tip) and tip.NumLines(tip) >= 1 and tip_source(lua) in ("itemID", "hyperlink"),
+          label, "History row item tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
+    g.E2E_LEAVE(h1_tip)
+
+    # Note cell tooltip on History still works and does not overlap item tooltip hit
+    h1_ntip = body(ns, "h1NTip")
+    check(shown(h1_ntip) and not rects_overlap(rect(lua, h1_tip), rect(lua, h1_ntip)),
+          label, "History Note cell h1NTip shown and separate from h1ITip")
+    g.E2E_ENTER(h1_ntip)
+    check(tip.IsVisible(tip) and text(tip.GetLine(tip, 1)) == "Note" and "Traded after raid" in text(tip.GetLine(tip, 2)),
+          label, "History Note cell tooltip preserved")
+    g.E2E_LEAVE(h1_ntip)
+
+    check(not errors(ns), label, "loot window tooltips zero errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,

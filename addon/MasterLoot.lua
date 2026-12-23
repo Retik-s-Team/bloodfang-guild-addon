@@ -757,7 +757,7 @@ local function slotLink(k)
   if r and r.link then return r.link end
 end
 local function receive(p) -- the master looter's own copy of a prompt (rules 8: the same prompt as everyone else)
-  ml.receivePrompt(p.id, p.kind, p.item, p.secs, p.rank, p.tied, p.all and "*" or table.concat(p.names, ","), p.iname)
+  ml.receivePrompt(p.id, p.kind, p.item, p.secs, p.rank, p.tied, p.all and "*" or table.concat(p.names, ","), p.iname, p.link)
 end
 
 local function sendPrompt(p)
@@ -1182,7 +1182,7 @@ end
 -- ---------- raider side ----------
 -- A prompt from the master looter (or the master looter's own copy). names: "*" (every raider) or a comma list; split
 -- prompts with the same id add names.
-function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
+function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname, link)
   local mine = names == "*"
   local my = selfRosterName() or me()
   local list = {}
@@ -1190,9 +1190,11 @@ function ml.receivePrompt(pid, kind, item, secs, rank, tied, names, iname)
   local p = inbox[pid]
   if not p then
     p = { id = pid, kind = kind, item = item, secs = secs, rank = rank, tied = tied, names = {}, endsAt = clock() + secs, mine = false,
-      iname = iname or select(1, ns.getItemInfo(item)) }
+      iname = iname or select(1, ns.getItemInfo(item)), link = link }
     inbox[pid] = p
     if C_Timer and C_Timer.After then C_Timer.After(secs, function() ml.endPrompt(pid) end) end
+  elseif link and not p.link then
+    p.link = link
   end
   for _, n in ipairs(list) do p.names[#p.names + 1] = n end
   if mine then p.mine = true end
