@@ -578,13 +578,16 @@ def r9_loot(label):
     st = lua.eval("function(ns) local r = ns.loot.current().rows[1] return r.was, ns.loot.status(r) end")(ns)
     check(list(st) == ["Player-4395-0ABCDEF2", "edited"], label, "R9 was", st)
     # Who may send: not the ML, not the leader, no officer section -> refused; the leader or an officer may.
+    # Toast is on by default for everyone (senders and non-senders alike); explicit false/true overrides it.
     for kw, want in [({}, False), ({"leader": True}, True), ({"officer": True}, True)]:
         lua3, ns3 = loot_runtime(label, **kw)
         can = lua3.eval("function(ns) return (ns.loot.canSend()) end")(ns3)
         toast = lua3.eval("function(ns) return ns.loot.toastEnabled() end")(ns3)
-        check(can is want and toast is want, label, "R9 who may send / toast default", kw, can, toast)
-    lua3.execute("GuildaddonDB.settings.toast = false")
-    check(lua3.eval("function(ns) return ns.loot.toastEnabled() end")(ns3) is False, label, "R9 toast setting")
+        check(can is want and toast is True, label, "R9 who may send / toast default on", kw, can, toast)
+        lua3.execute("GuildaddonDB.settings.toast = false")
+        check(lua3.eval("function(ns) return ns.loot.toastEnabled() end")(ns3) is False, label, "R9 toast explicit off", kw)
+        lua3.execute("GuildaddonDB.settings.toast = true")
+        check(lua3.eval("function(ns) return ns.loot.toastEnabled() end")(ns3) is True, label, "R9 toast explicit on", kw)
     # A raider has no list of their own now, so the list is made while the player is the master looter, then the role is lost
     # (and not remembered on the list): the player can't send it.
     lua4, ns4 = loot_runtime(label, ml=True)
