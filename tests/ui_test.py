@@ -6879,13 +6879,20 @@ def t_history_edit_officer(label):
           label, "removed 'Guild members see...' helper line is absent")
     check(panel(ns, "heInfo") is None or not shown(panel(ns, "heInfo")),
           label, "removed 'Choose a different holder...' callout box is absent")
-    # Save and Cancel sit cleanly right below Reason input and panel height shrinks to fit.
-    rr_box = rect(lua, panel(ns, "heReason"))
+    # Save and Cancel sit cleanly 12px below the visible bordered Reason box (heReasonBox) and panel height fits with 14px bottom padding.
+    rb_wrap = panel(ns, "heReasonBox")
+    check(rb_wrap is not None and shown(rb_wrap)
+          and ev(lua, "function(ns) return ns.ui.lootPanel.c.w.heReason.box == ns.ui.lootPanel.c.w.heReasonBox end", ns),
+          label, "Reason input wrapped in fixed-height container box heReasonBox")
+    rr_box = rect(lua, rb_wrap)
+    rr_bot_edge = rect(lua, rb_wrap.edges[2])
     sv_box = rect(lua, panel(ns, "heSave"))
     cn_box = rect(lua, panel(ns, "heCancel"))
-    check(abs((sv_box[1] - (rr_box[1] + rr_box[3])) - 12) < 1.5 and abs(sv_box[1] - cn_box[1]) < 1.0,
-          label, "Save and Cancel sit 12px below Reason input", rr_box, sv_box, cn_box)
-    check(abs((pr[1] + pr[3]) - (sv_box[1] + sv_box[3]) - 14) < 1.5 and abs(pr[3] - 458) < 1.5,
+    check(all(shown(rb_wrap.edges[i]) for i in (1, 2, 3, 4)) and abs(rr_box[3] - 52) < 1.0,
+          label, "Reason box shows all 4 borders at crisp 52px height", rr_box)
+    check(abs((sv_box[1] - (rr_bot_edge[1] + rr_bot_edge[3])) - 12) < 1.5 and abs(sv_box[1] - cn_box[1]) < 1.0,
+          label, "Save and Cancel sit 12px below Reason box bottom border", rr_box, rr_bot_edge, sv_box, cn_box)
+    check(abs((pr[1] + pr[3]) - (sv_box[1] + sv_box[3]) - 14) < 1.5 and abs(pr[3] - 455) < 1.5,
           label, "History panel height shrunk cleanly with 14px bottom padding", pr, sv_box)
 
     # Collect all visible text nodes inside the side panel.
@@ -7176,9 +7183,112 @@ def t_history_edit_fallback_and_refusal(label):
     check(not errors(ns), label, "fallback & refusal zero errors", errors(ns))
 
 
+def t_history_edit_panel_layout(label):
+    """History edit panel Reason box borders, exact Reason-to-Save gap, bottom padding (short/long list, 200-char reason, error), and Loot UI polish alignments."""
+    g_win = F.PEOPLE["Testwin"][0]
+    loot_body = {"loot": [
+        {"id": "loot_lay_1", "event": "ev_lay_1", "group": 1, "boss": "Ancient of Decay", "item": 17107,
+         "name": "Dragon's Blood Cape", "winner": g_win, "wname": "Testwin", "method": "MS",
+         "at": F.at(1, 20, 41), "ed": None},
+    ]}
+
+    def open_panel(n_members):
+        mems = [{"guid": F.PEOPLE[nm][0], "name": nm, "class": F.PEOPLE[nm][1]} for nm, _, _, _ in F.ROSTER[:n_members]]
+        secs = [
+            F.section("raids", "guild", F.T0 - 540, {"raids": F.RAIDS}),
+            F.section("rosters", "guild", F.T0 - 540, F.rosters()),
+            F.section("chars", "guild", F.T0 - 540, F.guild_chars()),
+            F.section("receipts", "guild", F.T0 - 540, {"receipts": []}),
+            F.section("loot", "guild", F.T0 - 540, loot_body),
+            F.section("me", "chars:" + F.ME, F.T0 - 540, F.me_section()),
+            F.section("officer", "chars:" + F.ME, F.T0 - 540, {"notes": [], "lootNotes": [], "raidRosters": [{"event": "ev_lay_1", "members": mems}]}),
+        ]
+        lua, ns = F._runtime(label, feed_secs=secs, loot={"sessions": {"s1": F.loot_session()}, "current": "s1"})
+        ns.ui.show("loot", lua.table_from({"tab": "history"}))
+        # Saved-on-this-PC Delete button aligns with Site loot history Edit button & subtitle at 16px right inset.
+        hbr = rect(lua, ns.ui.win.bodyChild)
+        del_r = rect(lua, body(ns, "hS1X"))
+        ed_r = rect(lua, body(ns, "h1E"))
+        check(abs((hbr[0] + hbr[2]) - (del_r[0] + del_r[2]) - 16) < 0.5 and abs((del_r[0] + del_r[2]) - (ed_r[0] + ed_r[2])) < 0.5,
+              label, "History Saved Delete button aligns with Edit button at 16px right inset", del_r, ed_r, hbr)
+        click(body(ns, "h1E"))
+        return lua, ns
+
+    def check_reason_and_bottom(lua, ns, tag, expect_err=False):
+        pr = rect(lua, ns.ui.lootPanel)
+        wrap = panel(ns, "heReasonBox")
+        eb = panel(ns, "heReason")
+        sv = rect(lua, panel(ns, "heSave"))
+        cn = rect(lua, panel(ns, "heCancel"))
+        wb = rect(lua, wrap)
+        # All 4 visible border edges are shown on the fixed-height container box and none on the inner EditBox.
+        check(all(shown(wrap.edges[i]) for i in (1, 2, 3, 4)), label, tag + ": Reason box shows all 4 borders")
+        check(all(not shown(eb.edges[i]) for i in (1, 2, 3, 4)), label, tag + ": inner multi-line EditBox hides duplicate borders")
+        top_e = rect(lua, wrap.edges[1])
+        bot_e = rect(lua, wrap.edges[2])
+        left_e = rect(lua, wrap.edges[3])
+        right_e = rect(lua, wrap.edges[4])
+        check(abs(wb[3] - 52) < 0.5 and abs(top_e[1] - wb[1]) < 0.5 and abs((bot_e[1] + bot_e[3]) - (wb[1] + wb[3])) < 0.5,
+              label, tag + ": Reason box borders span full 52px height", wb, top_e, bot_e)
+        check(abs(left_e[0] - wb[0]) < 0.5 and abs((right_e[0] + right_e[2]) - (wb[0] + wb[2])) < 0.5,
+              label, tag + ": Reason box left/right borders span full width", wb, left_e, right_e)
+        if expect_err:
+            err_r = rect(lua, panel(ns, "heErr"))
+            check(abs((err_r[1] - (bot_e[1] + bot_e[3])) - 6) < 1.5,
+                  label, tag + ": error text sits 6px below Reason box bottom border", bot_e, err_r)
+            check(abs((sv[1] - (err_r[1] + err_r[3])) - 10) < 1.5 and abs(sv[1] - cn[1]) < 0.5,
+                  label, tag + ": Save/Cancel sit 10px below error text", err_r, sv, cn)
+        else:
+            gap = sv[1] - (bot_e[1] + bot_e[3])
+            check(12 <= gap <= 14 and abs(gap - 12) < 1.0 and abs(sv[1] - cn[1]) < 0.5,
+                  label, tag + ": Save/Cancel sit 12px below Reason box bottom border", bot_e, sv, cn)
+        bot_pad = (pr[1] + pr[3]) - (sv[1] + sv[3])
+        check(abs(bot_pad - 14) < 1.0, label, tag + ": panel bottom padding is 14px below Save/Cancel", pr, sv)
+        # Header title box leaves >=10px clearance before History · officers; search box has no double border inside picker box.
+        hi_r = rect(lua, panel(ns, "heItem"))
+        hr_r = rect(lua, panel(ns, "heRole"))
+        check(not rects_overlap(hi_r, hr_r) and hi_r[0] + hi_r[2] <= hr_r[0] - 9.5,
+              label, tag + ": header item box leaves >=10px clearance before History · officers", hi_r, hr_r)
+        sb = panel(ns, "heSearch")
+        check(all(not shown(sb.edges[i]) for i in (1, 2, 3, 4)), label, tag + ": heSearch has no double border inside picker")
+        check(not text_problems(lua, ns), label, tag + ": zero text_problems", text_problems(lua, ns))
+        check(not errors(ns), label, tag + ": zero errors", errors(ns))
+
+    # 1. Short list (3 members)
+    lua_s, ns_s = open_panel(3)
+    check_reason_and_bottom(lua_s, ns_s, "short-3")
+
+    # 2. Long list (10 members, scrollable) + 200-char reason wrapping inside fixed-height ScrollFrame + error shown
+    lua_l, ns_l = open_panel(10)
+    check_reason_and_bottom(lua_l, ns_l, "long-10-empty")
+    check(shown(panel(ns_l, "heSbThumb")), label, "long-10: scrollbar shown for >5 raid members")
+    # Type a 200-character reason: container stays 52px tall (never pushes into Save/Cancel) and ScrollFrame scrolls.
+    long_reason = ("Traded after raid because original winner already had a better upgrade in bags. " * 3)[:200]
+    ev(lua_l, "function(ns, t) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, t) end", ns_l, long_reason)
+    check(text(panel(ns_l, "heReason")) == long_reason, label, "long-10: 200-char reason accepted")
+    check_reason_and_bottom(lua_l, ns_l, "long-10-200chars")
+    scroll_range = ev(lua_l, "function(ns) return ns.ui.lootPanel.c.w.heReasonBox.scroll:GetVerticalScrollRange() end", ns_l)
+    check(scroll_range > 0, label, "long-10: 200-char reason scrolls inside fixed 52px box", scroll_range)
+    # Error shown: layout shifts cleanly and panel height grows to keep 14px bottom padding.
+    ev(lua_l, "function(ns) ns.ui.state('loot').histEdit.err = 'Give a reason: 3 to 200 characters.' ns.ui.redraw() end", ns_l)
+    check_reason_and_bottom(lua_l, ns_l, "long-10-error", expect_err=True)
+
+    # 3. Review & send polish: stat cards span full body width and Needs-a-decision headers align with columns.
+    lua_r, ns_r = F.build(label, "ml-d3")
+    rbr = rect(lua_r, ns_r.ui.win.bodyChild)
+    st4r = rect(lua_r, body(ns_r, "st4").bg)
+    check(abs((rbr[0] + rbr[2]) - (st4r[0] + st4r[2])) < 0.5, label, "Review st4 right edge flush with body width", rbr, st4r)
+    for idx, cell_key in ((1, "nd1ItI"), (2, "nd1B"), (3, "nd1Why")):
+        hr = rect(lua_r, body(ns_r, "nhd%d" % idx))
+        cw = body(ns_r, cell_key)
+        cr = rect(lua_r, cw.frame if hasattr(cw, "frame") and cw.frame is not None else cw)
+        check(abs(hr[0] - cr[0]) < 0.5, label, "Review Needs header %d aligned with column" % idx, hr, cr)
+    check(not text_problems(lua_r, ns_r), label, "Review ml-d3 zero text_problems", text_problems(lua_r, ns_r))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_history_edit_panel_layout, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,

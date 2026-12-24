@@ -195,6 +195,14 @@ local rectOf
 local function natural(o)
   -- size in own units when not set by two anchors
   if o._textW then return o:_textW() end
+  if getmetatable(o) == EditBox and o._multi then
+    -- Real WoW multi-line EditBoxes ignore SetHeight and auto-size vertically to their text lines + vertical insets.
+    local w = o._w or 0
+    local ins = o._insets or { 0, 0, 0, 0 }
+    local innerW = w > 0 and math.max(1, w - (ins[1] or 0) - (ins[2] or 0)) or nil
+    local _, th = W.measure({ _fontObj = o._fontObj, _font = o._font, _text = o._text or "", _spacing = o._spacing, _wrap = true, _nsw = true }, innerW)
+    return w, th + (ins[3] or 0) + (ins[4] or 0)
+  end
   return o._w or 0, o._h or 0
 end
 local function pointXY(o, point)

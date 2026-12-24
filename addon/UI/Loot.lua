@@ -294,7 +294,7 @@ local function drawRaid(c, st, bw, bh)
   if older > 0 then
     local names, seen = {}, {}
     for i = first + fit + 1, #list do local b = list[i].boss if b and not seen[b] then seen[b] = true names[#names + 1] = b end end
-    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true, w = bw })
+    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true, w = 252 })
   end
 end
 
@@ -462,17 +462,19 @@ local function drawEdit(o, st)
   local w = PW
   local ix, iw = x0 + 16, w - 32
   local mst = r and api("ml", "state", r.k)
+  o:button("edClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() st.edit = nil UI.redraw() end })
+  local mlW = 0
+  if api("loot", "isML") then _, mlW = o:chip("edML", x0 + w - 16 - 22 - 8, y0 + 14, "gold", "MASTER LOOTER", { right = true, mid = 22 }) end
+  local headRightReserve = 22 + (mlW > 0 and (mlW + 8) or 0) + 10
   if r then
     o:icon("edIcon", ix, y0 + 14, 22, r.icon or K.TEX.question)
-    o:text("edItem", "[" .. (r.name or "?") .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = iw - 30 - 150 })
-    o:itemHit("edItemTip", ix, y0 + 14, iw - 150, 22, {
+    o:text("edItem", "[" .. (r.name or "?") .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = math.max(60, iw - 30 - headRightReserve) })
+    o:itemHit("edItemTip", ix, y0 + 14, math.max(90, iw - headRightReserve), 22, {
       k = r.k, link = r.link, item = r.item, name = r.name, quality = r.quality,
     })
   else
     o:text("edItem", "Add an item", ix, y0 + 14, { size = 16, color = "gold", mid = 22 })
   end
-  o:button("edClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() st.edit = nil UI.redraw() end })
-  if api("loot", "isML") then o:chip("edML", x0 + w - 16 - 22 - 8, y0 + 14, "gold", "MASTER LOOTER", { right = true, mid = 22 }) end
   o:hline("edTL", x0, y0 + 48, w)
   local y = y0 + 49 + 12
   if not r then
@@ -580,7 +582,7 @@ local function drawEdit(o, st)
     o:box("edO" .. i, ix, ry, iw, 25, on and "bg3" or "bg", on and "edge" or "line", { sub = -5 })
     o:rect("edO" .. i .. "Dot", ix + 8, ry + 8, 9, 9, on and "gold" or "edge2", off and .4 or 1, "ARTWORK", 1)
     o:text("edO" .. i .. "L", opt[2], ix + 24, ry, { size = 12.5, color = on and "gold" or (off and "ink3" or "ink"), mid = 25 })
-    o:text("edO" .. i .. "D", why, ix + 112, ry, { size = 11.5, color = "ink3", mid = 25, w = iw - 118 })
+    o:text("edO" .. i .. "D", why, ix + 116, ry, { size = 11.5, color = "ink3", mid = 25, w = iw - 122 })
     o:hit("edO" .. i .. "H", ix, ry, iw, 25, (not off) and function()
       local prev = e.decision
       e.decision = id
@@ -641,7 +643,7 @@ local function drawEdit(o, st)
     local toLabel = curDest or "the new destination"
     notePh = recDest and ("Why " .. toLabel .. " gets it instead of " .. recDest) or ("Why " .. toLabel .. " gets it")
   end
-  local eb = o:edit("edNote", ix, y + 20, iw, 26, { placeholder = notePh, maxLetters = 140, focusLook = destChanged and not noteReasonOk,
+  local eb = o:edit("edNote", ix, y + 20, iw, 28, { placeholder = notePh, maxLetters = 140, focusLook = destChanged and not noteReasonOk,
     onChange = function(t, user)
       if not user then return end
       e.note = t
@@ -663,7 +665,7 @@ local function drawEdit(o, st)
       end
     end })
   if eb:GetText() ~= (e.note or "") then eb:SetText(e.note or "") end
-  y = y + 20 + 26 + 6
+  y = y + 20 + 28 + 6
   if destChanged and not noteReasonOk then
     local trimmed = (e.note or ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
     local helpText = trimmed == "" and "Save only stays off until the note says why."
@@ -898,28 +900,32 @@ local function drawReview(c, st, bw, bh)
       y = y + h + 8
     end
   end
-  local tw = math.floor((bw - 30) / 4)
+  local gap = 10
+  local baseW = math.floor((bw - gap * 3) / 4)
+  local rem = (bw - gap * 3) - baseW * 4
   local nOver = #(rv.overrides or {})
   local stats = { { rv.total or 0, "items recorded", "ink" }, { rv.withWinner or 0, "decided", "ink" },
     { rv.needsWinner or 0, (rv.needsWinner == 1) and "needs a decision" or "need a decision", "warn" }, { nOver, "changed, with a reason", "gold" } }
   local boxH = 72
+  local sx = 0
   for i, t in ipairs(stats) do
-    local x = (i - 1) * (tw + 10)
-    c:box("st" .. i, x, y, tw, boxH, "bg2", "line")
-    c:text("st" .. i .. "N", tostring(t[1]), x + 12, y + 9, { size = 22, narrow = true, color = (t[1] > 0 or i < 3) and t[3] or "ink" })
+    local tw = baseW + (i <= rem and 1 or 0)
+    c:box("st" .. i, sx, y, tw, boxH, "bg2", "line")
+    c:text("st" .. i .. "N", tostring(t[1]), sx + 12, y + 9, { size = 22, narrow = true, color = (t[1] > 0 or i < 3) and t[3] or "ink" })
     -- 12 px inner padding on both sides, same on all four boxes, so a long label does not run to the edge.
-    c:text("st" .. i .. "L", t[2], x + 12, y + 38, { size = 12, color = "ink3", w = tw - 24, wrap = true, spacing = 1 })
+    c:text("st" .. i .. "L", t[2], sx + 12, y + 38, { size = 12, color = "ink3", w = tw - 24, wrap = true, spacing = 1 })
+    sx = sx + tw + gap
   end
   y = y + boxH
   y = c:sec("needSec", 0, y + 14, bw, "Needs a decision", "Sending unlocks when this list is empty")
   local needs = rv.needs or {}
-  local xs, ws = K.cols(bw, { "fr", 80, 352 })
+  local xs, ws = K.cols(bw, { "fr", 80, 352 }, 12, 6)
   if #needs == 0 then
     local _, h = c:banner("need0", 0, y, bw, "ok", "Every item has a decision.", nil)
     y = y + h + 6
   else
     c:hline("needTop", 0, y, bw)
-    for i, t in ipairs({ "Item", "Boss", "What's missing" }) do c:text("nhd" .. i, t:upper(), xs[i] + 6, y + 1, { size = 10.5, color = "ink3", mid = 24 }) end
+    for i, t in ipairs({ "Item", "Boss", "What's missing" }) do c:text("nhd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 24 }) end
     c:hline("needHd", 0, y + 25, bw)
     y = y + 26
     for i, r in ipairs(needs) do
@@ -930,7 +936,7 @@ local function drawReview(c, st, bw, bh)
       end
       local key = "nd" .. i
       local why, fixes = missing(r)
-      itemCell(c, key .. "It", xs[1] + 6, y, ws[1] - 12, r, 52)
+      itemCell(c, key .. "It", xs[1], y, ws[1], r, 52)
       c:text(key .. "B", r.boss or "", xs[2], y, { size = 12.5, color = "ink3", mid = 52, w = ws[2], wrap = true })
       c:text(key .. "Why", why, xs[3], y + 6, { size = 12.5, color = "ink2", w = ws[3] })
       local bx = xs[3]
@@ -1119,25 +1125,26 @@ local function drawHistoryEdit(o, st)
     if q2 then q = q2 end
     if ic and not icon then icon = ic end
   end
+  o:button("heClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() st.histEdit = nil UI.redraw() end })
+  local roleFs = o:text("heRole", "History · officers", x0 + w - 16 - 22 - 10, y0 + 14, { size = 11.5, color = "ink3", right = true, mid = 22 })
+  local headRightReserve = 22 + 10 + math.ceil(roleFs:GetStringWidth()) + 10
   o:icon("heIcon", ix, y0 + 14, 22, icon or K.TEX.question)
-  o:text("heItem", "[" .. (r.name or ("Item " .. tostring(r.item))) .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(q), mid = 22, w = iw - 30 - 132 })
-  o:itemHit("heItemTip", ix, y0 + 14, iw - 132, 22, {
+  o:text("heItem", "[" .. (r.name or ("Item " .. tostring(r.item))) .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(q), mid = 22, w = math.max(60, iw - 30 - headRightReserve) })
+  o:itemHit("heItemTip", ix, y0 + 14, math.max(90, iw - headRightReserve), 22, {
     link = r.link, item = r.item, name = r.name, quality = q,
   })
-  o:button("heClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() st.histEdit = nil UI.redraw() end })
-  o:text("heRole", "History · officers", x0 + w - 16 - 22 - 10, y0 + 14, { size = 11.5, color = "ink3", right = true, mid = 22 })
   o:hline("heTL", x0, y0 + 48, w)
 
-  local y = y0 + 60
+  local y = y0 + 49 + 12
   -- "Recorded for" + boss/date/method on the right, then current holder with class icon/color.
   local recorded = api("loot", "historyHolderOf", r) or { kind = "char", guid = r.winner, name = r.wname or K.charName(r.winner) or "?", class = K.charClass(r.winner) }
-  o:text("heRecL", "Recorded for", ix, y, { size = 11.5, color = "ink3" })
+  local recL = o:text("heRecL", "Recorded for", ix, y, { size = 11.5, color = "ink3" })
   local metaParts = {}
   if r.boss and r.boss ~= "" then metaParts[#metaParts + 1] = r.boss end
   if r.at then metaParts[#metaParts + 1] = K.dateShort(r.at) end
   local mLabel = METHOD_TEXT[r.method or ""]
   if mLabel and mLabel ~= "" then metaParts[#metaParts + 1] = mLabel end
-  o:text("heRecR", table.concat(metaParts, " · "), ix + iw, y, { size = 11.5, color = "ink3", right = true })
+  o:text("heRecR", table.concat(metaParts, " · "), ix + iw, y, { size = 11.5, color = "ink3", right = true, w = math.max(60, iw - math.ceil(recL:GetStringWidth()) - 10) })
   y = y + 18
   drawHistoryHolder(o, "heRecH", ix, y, iw, 22, recorded, 12.5)
   y = y + 28
@@ -1166,6 +1173,7 @@ local function drawHistoryEdit(o, st)
   local sb = o:edit("heSearch", ix + 1, y + 1, iw - 2, searchH, {
     size = 12,
     placeholder = "Type a name",
+    noBorder = true,
     onChange = function(t, user)
       if user then
         he.query = t or ""
@@ -1277,14 +1285,16 @@ local function drawHistoryEdit(o, st)
   o:box("hePickerBox", ix, boxTop, iw, y - boxTop, "input", "line", { sub = -5 })
   y = y + 12
 
-  -- Reason · required (3 to 200 characters), multi-line text box + helper.
+  -- Reason · required (3 to 200 characters), fixed-height scrolling multi-line text box.
+  local REASON_H = 52
   o:text("heReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
   o:text("heReasonR", "3 to 200 characters", ix + iw, y, { size = 11.5, color = "ink3", right = true })
   y = y + 20
   local different = not historyHolderEqual(recorded, sel)
   local reasonOk = api("loot", "cleanHistoryReason", he.reason or "") ~= nil
   local canSave = different and reasonOk
-  local rb = o:edit("heReason", ix, y, iw, 56, {
+  local rb = o:edit("heReason", ix, y, iw, REASON_H, {
+    size = 12.5,
     maxLetters = 400,
     multi = true,
     focusLook = true,
@@ -1297,14 +1307,18 @@ local function drawHistoryEdit(o, st)
     end,
   })
   if rb:GetText() ~= (he.reason or "") then rb:SetText(he.reason or "") end
-  y = y + 56 + 12
+  y = y + REASON_H
 
   if he.err then
+    y = y + 6
     local fs = o:text("heErr", he.err, ix, y, { size = 11.5, color = "bad", w = iw, wrap = true })
-    y = y + math.ceil(fs:GetHeight()) + 8
+    y = y + math.ceil(fs:GetHeight()) + 10
+  else
+    y = y + 12
   end
 
-  local _, sw = o:button("heSave", ix, y, "Save", {
+  local fy = y
+  local _, sw = o:button("heSave", ix, fy, "Save", {
     variant = "pri",
     disabled = not canSave,
     onClick = function()
@@ -1317,15 +1331,15 @@ local function drawHistoryEdit(o, st)
       UI.redraw()
     end,
   })
-  o:button("heCancel", ix + sw + 8, y, "Cancel", {
+  o:button("heCancel", ix + sw + 8, fy, "Cancel", {
     variant = "ghost",
     onClick = function()
       st.histEdit = nil
       UI.redraw()
     end,
   })
-  y = y + 26 + 14
-  panelBox(o, x0, y0, w, y - y0)
+  local h = fy + 26 + 14 - y0
+  panelBox(o, x0, y0, w, h)
 end
 
 -- Delete (a saved list on this PC): asks first, then removes the list from the saved variables and its upload from the
@@ -1360,7 +1374,7 @@ local MAX_SAVED = 6
 local function drawSavedLists(c, st, bw)
   local lists = api("loot", "sessions") or {}
   if #lists == 0 then return 0 end
-  local y = c:sec("hSavedSec", 0, 0, bw, "Saved on this PC", #lists > MAX_SAVED and ("newest " .. MAX_SAVED .. " of " .. #lists) or nil)
+  local y = c:sec("hSavedSec", 0, 0, bw - HIST_RIGHT_INSET, "Saved on this PC", #lists > MAX_SAVED and ("newest " .. MAX_SAVED .. " of " .. #lists) or nil)
   c:hline("hSavedTop", 0, y, bw)
   y = y + 1
   for i = 1, math.min(MAX_SAVED, #lists) do
@@ -1370,15 +1384,15 @@ local function drawSavedLists(c, st, bw)
     local n = #rows(s)
     local when = K.dateShort(s.startedAt) .. ", " .. K.time(s.startedAt)
     c:text("hS" .. i .. "D", when, 8, ry, { size = 12, color = "ink3", mid = 33 })
-    c:text("hS" .. i .. "N", label, 150, ry, { size = 13, mid = 33, w = bw - 150 - 330 })
-    c:text("hS" .. i .. "C", K.plural(n, "item"), bw - 320, ry, { size = 12, color = "ink3", mid = 33 })
+    c:text("hS" .. i .. "N", label, 150, ry, { size = 13, mid = 33, w = bw - 150 - 338 })
+    c:text("hS" .. i .. "C", K.plural(n, "item"), bw - 328, ry, { size = 12, color = "ink3", mid = 33 })
     local w = waiting(s)
-    if api("loot", "isRecording", s) then c:chip("hS" .. i .. "T", bw - 250, ry, "red", "Recording", { mid = 33 })
-    elseif w > 0 then c:chip("hS" .. i .. "T", bw - 250, ry, "warn", w .. " pending upload", { mid = 33 })
-    elseif s.sentAt then c:chip("hS" .. i .. "T", bw - 250, ry, "ok", "Sent", { mid = 33 })
-    else c:chip("hS" .. i .. "T", bw - 250, ry, "mute", "Not sent", { mid = 33 }) end
+    if api("loot", "isRecording", s) then c:chip("hS" .. i .. "T", bw - 258, ry, "red", "Recording", { mid = 33 })
+    elseif w > 0 then c:chip("hS" .. i .. "T", bw - 258, ry, "warn", w .. " pending upload", { mid = 33 })
+    elseif s.sentAt then c:chip("hS" .. i .. "T", bw - 258, ry, "ok", "Sent", { mid = 33 })
+    else c:chip("hS" .. i .. "T", bw - 258, ry, "mute", "Not sent", { mid = 33 }) end
     local id = s.id
-    c:button("hS" .. i .. "X", bw - 8, ry, "Delete", { variant = "danger", sm = true, right = true, mid = 33,
+    c:button("hS" .. i .. "X", bw - HIST_RIGHT_INSET, ry, "Delete", { variant = "danger", sm = true, right = true, mid = 33,
       onClick = function() UI.confirmDeleteLoot(id, label .. ", " .. K.dateShort(s.startedAt)) end })
     c:hline("hS" .. i .. "L", 0, ry + 33, bw)
   end
@@ -1477,7 +1491,7 @@ local function drawHistory(c, st, bw, bh)
   local fy = y + math.min(fit, #list - first) * 34 + 10
   if nPending > 0 then
     local _, cw = c:chip("hPendChip", 0, fy, "warn", K.plural(nPending, "edit") .. " pending upload", { h = 21 })
-    c:text("hPendHelp", "The note icon shows the reason for the edit.", cw + 12, fy, { size = 12, color = "ink3", mid = 21, w = bw - cw - 12 })
+    c:text("hPendHelp", "The note icon shows the reason for the edit.", cw + 12, fy, { size = 12, color = "ink3", mid = 21, w = math.max(60, bw - HIST_RIGHT_INSET - cw - 12) })
     fy = fy + 28
   end
   if nRefused > 0 then
@@ -1507,7 +1521,7 @@ local function drawHistory(c, st, bw, bh)
     local helpText = nRefused == 1
       and (api("loot", "historyRefusalText", refusedList[1].refused) or "The site refused this edit.")
       or "The site refused these edits. Hover for details."
-    c:text("hRefHelp", helpText, rw + 12, fy, { size = 12, color = "ink3", mid = 21, w = math.max(60, bw - rw - 12 - dw - 10) })
+    c:text("hRefHelp", helpText, rw + 12, fy, { size = 12, color = "ink3", mid = 21, w = math.max(60, bw - HIST_RIGHT_INSET - dw - 10 - (rw + 12)) })
   end
 end
 
