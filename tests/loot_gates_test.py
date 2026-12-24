@@ -37,8 +37,10 @@ def make_feed(instance="Upper Blackrock Spire", start=None, end=None, cancelled=
     return golden.feed_lua(signing.feed(secs), fetched=T9)
 
 
-def setup(label, ml=True, method="master", threshold=3, instance="Upper Blackrock Spire", map_id=229, **feed_kw):
+def setup(label, ml=True, method="master", threshold=3, instance="Upper Blackrock Spire", map_id=229, feed_instance=None, **feed_kw):
     """The player in a 2-person raid group inside UBRS, master loot with the player (ml) or DruidDuo as the looter."""
+    if feed_instance is not None:
+        feed_kw["instance"] = feed_instance
     lua, ns = harness.new(label, t0=T9 + 60, feed_lua=make_feed(**feed_kw))
     harness.login(lua)
     lua.eval("function(ns) ns.feed.verifyNow() end")(ns)
@@ -470,6 +472,62 @@ def g8_below_threshold_enforced(label):
 
 
 TESTS.append(g8_below_threshold_enforced)
+
+
+def g9_barrow_deeps_instance_name_alias(label):
+    """The Barrow Deeps and Barrow Deeps match in both directions for scheduled-raid checks; other instances stay strict."""
+    for client_inst, feed_inst in [
+        ("The Barrow Deeps", "Barrow Deeps"),
+        ("The Barrow Deeps", "The Barrow Deeps"),
+        ("Barrow Deeps", "The Barrow Deeps"),
+    ]:
+        lua, ns = setup(label, instance=client_inst, map_id=3052, feed_instance=feed_inst)
+        stock(lua)
+        # Gate passes, ml.group resolves the scheduled raid before any session starts.
+        gate_res = list(lua.eval("function(ns) local ok, r, ev = ns.loot.gate() return ok, r and r.group, ev, ns.ml.group() end")(ns))
+        check(gate_res == [True, 2, "ev-night", 2], label, "G9 gate & ml.group", client_inst, feed_inst, gate_res)
+        # Opening the loot window starts the session, creates a row, and popupState returns the item.
+        open_window(lua, [13359])
+        res = list(lua.eval("""function(ns)
+          local s = ns.loot.current()
+          local ps = ns.loot.popupState()
+          return s ~= nil, s and s.group, s and s.event, ns.loot.isRecording(s),
+            s and #s.rows or 0, s and s.rows[1] and s.rows[1].item,
+            ps ~= nil, ps and ps.item, ps and #ps.items or 0
+        end""")(ns))
+        check(res == [True, 2, "ev-night", True, 1, 13359, True, 13359, 1],
+              label, "G9 session, row, and popupState", client_inst, feed_inst, res)
+        # loot.matchRaid matches an unlinked session with this client instance name.
+        matched = list(lua.eval("""function(ns)
+          local s = ns.loot.current()
+          s.group, s.event = nil, nil
+          local ok = ns.loot.matchRaid(s)
+          return ok, s.group, s.event
+        end""")(ns))
+        check(matched == [True, 2, "ev-night"], label, "G9 matchRaid", client_inst, feed_inst, matched)
+        # Non-ML raider with toast enabled sees the loot toast in this instance.
+        lua_r, ns_r = setup(label, ml=False, instance=client_inst, map_id=3052, feed_instance=feed_inst)
+        lua_r.execute("GuildaddonDB.settings.toast = true")
+        lua_r.eval("function(ns) ns.loot.onToast[#ns.loot.onToast + 1] = function(_, r) GOT = (GOT or 0) + 1 end end")(ns_r)
+        stock(lua_r)
+        fire(lua_r, "CHAT_MSG_LOOT", "DruidDuo receives loot: %s." % link(13359, "Crown of Tyranny", "a335ee"))
+        check((lua_r.globals().GOT or 0) == 1, label, "G9 raider toast", client_inst, feed_inst)
+
+    # Different instance: client Hyjal Summit with feed only The Barrow Deeps is still refused (no-event).
+    for client_inst, map_id, feed_inst in [
+        ("Hyjal Summit", 534, "The Barrow Deeps"),
+        ("The Hyjal Summit", 9999, "Hyjal Summit"),
+    ]:
+        lua, ns = setup(label, instance=client_inst, map_id=map_id, feed_instance=feed_inst)
+        stock(lua)
+        ok, why = list(lua.eval("function(ns) return ns.loot.gate() end")(ns))[:2]
+        check(ok is False and why == "no-event", label, "G9 different instance stays no-event", client_inst, feed_inst, ok, why)
+        open_window(lua, [13359])
+        check(state(lua, ns) == [0, 0, 0, 0, False], label, "G9 different instance records nothing", client_inst, feed_inst, state(lua, ns))
+        check(lua.eval("function(ns) return ns.loot.popupState() end")(ns) is None, label, "G9 different instance no popup", client_inst, feed_inst)
+
+
+TESTS.append(g9_barrow_deeps_instance_name_alias)
 
 
 def main():

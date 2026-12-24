@@ -4,6 +4,10 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
+## 0.3.9 (Dec 23, 2026)
+
+- Fix: loot recording, the master looter popup, and the raid icon now work in The Barrow Deeps whether the site lists the instance as "The Barrow Deeps" or "Barrow Deeps" (not verified in game).
+
 ## 0.3.8 (Dec 22, 2026)
 
 - New: Addon versions audit. A new "Addon versions" tab in Raids & Signups lists each player in the current raid or party with their class icon, addon version, and status (`Up to date`, `Out of date`, `No response`, `Checking...`), shows "Newest version seen in the guild", counts, and a "Check again" button. The slash command `<cmd> audit` prints the same list in chat, and `<cmd> help` lists it (not verified in game).

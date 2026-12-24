@@ -3126,12 +3126,14 @@ def t_instance_icons(label):
     names = [
         "Molten Core", "Onyxia's Lair", "Onyxia\N{RIGHT SINGLE QUOTATION MARK}s Lair", "Blackwing Lair", "Zul'Gurub",
         "Ruins of Ahn'Qiraj", "Temple of Ahn'Qiraj", "Naxxramas", "Upper Blackrock Spire",
-        "Hyjal Summit", "Barrow Deeps",
+        "Hyjal Summit", "Barrow Deeps", "The Barrow Deeps",
     ]
     question = ev(lua, "function(ns) return ns.ui.K.TEX.question end", ns)
     for name in names:
         got = ev(lua, "function(ns, n) return ns.ui.K.instanceIcon(n) end", ns, name)
         check(got and got != question, label, "icon for " + repr(name), got, question)
+    check(ev(lua, "function(ns) return ns.ui.K.instanceIcon('The Barrow Deeps') == ns.ui.K.instanceIcon('Barrow Deeps') end", ns),
+          label, "The Barrow Deeps shares Barrow Deeps icon")
     check(ev(lua, "function(ns) return ns.ui.K.instanceIcon('Unknown Raid') end", ns) == question, label, "unknown still the question mark")
 
 
