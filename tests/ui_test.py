@@ -7333,9 +7333,141 @@ def t_history_edit_panel_layout(label):
     check(not text_problems(lua_r, ns_r), label, "Review ml-d3 zero text_problems", text_problems(lua_r, ns_r))
 
 
+def t_this_raid_clear_uploaded(label):
+    """When out of a raid, This raid and Review & send only fall back to the last saved session if it still
+    has un-uploaded work. Once fully uploaded (or 0 items and ended), This raid shows its clean empty state
+    while the saved session stays in SavedVariables and History > Saved on this PC."""
+    # Helper: make a clean raid runtime with one decided item in Molten Core.
+    def make_raid():
+        lua, ns = F._ml_rt(label)
+        ev(lua, """function(ns)
+          ns.loot.addRow({ item = 17063, name = 'Band of Accuria', quality = 5, boss = 'Ragnaros', wname = 'Testblade', method = 'MS' })
+        end""", ns)
+        return lua, ns
+
+    # 1. Actively in a raid (loot.current() set & recording): This raid & Review & send show the current raid
+    #    even after every item is marked ready and Accepted ("Uploaded").
+    lua, ns = make_raid()
+    ok = ev(lua, """function(ns)
+      local s = ns.loot.current()
+      local r = ns.loot.markReady(s)
+      if not r then return false end
+      local e = ns.outbox.get('loot:' .. s.id)
+      e.state, e.entries = 'Accepted', {}
+      return ns.loot.readyState(s) == 'uploaded' and ns.loot.status(s.rows[1], s) == 'uploaded'
+    end""", ns)
+    check(ok is True, label, "active raid: all items uploaded")
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "rec").label) == "Recording", label, "active raid: Recording chip shown even when uploaded")
+    check(text(body(ns, "r1ItN")) == "[Band of Accuria]" and text(body(ns, "r1S").label) == "Uploaded",
+          label, "active raid: uploaded row still shown while in raid")
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    check(text(body(ns, "st1N")) == "1" and shown(body(ns, "marked")), label, "active raid: Review & send still shows uploaded raid")
+
+    # 2. Leave the raid (out of instance, not recording) with everything already uploaded:
+    #    both when loot.current() still points at s and when loot.current() is nil, This raid and Review & send clear.
+    harness.leave_instance(lua, "Eastern Kingdoms", 0)
+    harness.zone_change(lua)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    ban = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Not recording yet." in ban and (body(ns, "r1ItN") is None or not shown(body(ns, "r1ItN"))),
+          label, "left raid + fully uploaded (current still set): This raid shows empty state", ban[:200])
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    check(text(body(ns, "st1N")) == "0" and (body(ns, "marked") is None or not shown(body(ns, "marked"))),
+          label, "left raid + fully uploaded: Review & send shows empty state", text(body(ns, "st1N")))
+    check(ns.ui.lootSendBlocked() is True, label, "left raid + fully uploaded: send blocked")
+    F._show(lua, ns, "home")
+    h_txt = text(body(ns, "tile2Text"))
+    check(h_txt.startswith("Not recording\nStarts in a raid") and "in the last list" not in h_txt,
+          label, "Home Loot tracker clears old uploaded raid", h_txt)
+
+    # Same when loot.current() is explicitly nil (stopped / cleared current) and sessions()[1] is fully uploaded.
+    ev(lua, "function(ns) ns.loot.stop() end", ns)
+    check(ev(lua, "function(ns) return ns.loot.current() == nil and ns.loot.displaySession() == nil end", ns) is True,
+          label, "loot.current() nil + uploaded sessions()[1] -> displaySession() is nil")
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    ban2 = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Not recording yet." in ban2 and (body(ns, "r1ItN") is None or not shown(body(ns, "r1ItN"))),
+          label, "current nil + uploaded sessions()[1]: This raid shows empty state", ban2[:200])
+
+    # 3. Saved session is NOT deleted from SavedVariables and still appears in History > Saved on this PC.
+    kept = ev(lua, "function(ns) local L = ns.db().loot return L.sessions['m1'] ~= nil and #ns.loot.sessions() == 1 end", ns)
+    check(kept is True, label, "fully uploaded session preserved in SavedVariables")
+    ns.ui.show("loot", lua.table_from({"tab": "history"}))
+    hist_txt = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("saved on this pc" in hist_txt.lower() and "Molten Core" in hist_txt,
+          label, "History > Saved on this PC still lists the uploaded session", hist_txt[:260])
+
+    # 4. Officer edits a row AFTER upload (note edit in same second, with loot.current() nil):
+    #    unsent change causes This raid and Review & send to show the session again until re-uploaded.
+    ev(lua, """function(ns)
+      local s = ns.loot.sessions()[1]
+      ns.loot.edit(s.rows[1].k, { note = 'corrected after upload' })
+    end""", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "r1ItN")) == "[Band of Accuria]",
+          label, "post-upload note edit while out of raid: This raid shows session again")
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    mr = foot(ns, "markReady")
+    check(text(body(ns, "st1N")) == "1" and mr is not None and shown(mr) and mr.IsEnabled(mr),
+          label, "post-upload edit while out of raid: Review & send allows re-uploading")
+
+    # Re-upload -> Pending in outbox (not yet Accepted): still shown until Accepted.
+    ev(lua, "function(ns) assert(ns.loot.markReady(ns.loot.sessions()[1])) end", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "r1ItN")) == "[Band of Accuria]",
+          label, "outbox Pending (not yet Accepted): This raid still shows session")
+    # Accepted with an entry-level refusal -> still shown.
+    ev(lua, """function(ns)
+      local s = ns.loot.sessions()[1]
+      local e = ns.outbox.get('loot:' .. s.id)
+      e.state = 'Accepted'
+      e.entries = { { k = s.rows[1].k, error = 'unknown_winner' } }
+    end""", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "r1ItN")) == "[Band of Accuria]" and text(body(ns, "r1S").label) == "Refused",
+          label, "entry-level Refused on Accepted receipt: This raid still shows session")
+    # Cleanly Accepted -> clears again.
+    ev(lua, """function(ns)
+      local s = ns.loot.sessions()[1]
+      local e = ns.outbox.get('loot:' .. s.id)
+      e.entries = {}
+    end""", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(body(ns, "r1ItN") is None or not shown(body(ns, "r1ItN")),
+          label, "re-uploaded and cleanly Accepted: This raid clears again")
+
+    # 5. Removing an uploaded row creates an unsent deletion -> session shows until re-uploaded.
+    ev(lua, "function(ns) local s = ns.loot.sessions()[1] ns.loot.remove(s.rows[1].k) end", ns)
+    check(ev(lua, "function(ns) return ns.loot.displaySession() ~= nil and ns.loot.readyState(ns.loot.sessions()[1]) == 'needs' end", ns) is True,
+          label, "removing an uploaded row counts as unsent work")
+    ev(lua, """function(ns)
+      local s = ns.loot.sessions()[1]
+      assert(ns.loot.markReady(s))
+      local e = ns.outbox.get('loot:' .. s.id)
+      e.state, e.entries = 'Accepted', {}
+    end""", ns)
+    check(ev(lua, "function(ns) return ns.loot.displaySession() == nil end", ns) is True,
+          label, "0 visible items after uploaded deletion -> displaySession() is nil")
+
+    # 6. Raid disbanded BEFORE uploading (both with current nil and with current set + not recording):
+    #    session MUST still show in This raid and Review & send so it can be reviewed and uploaded.
+    lua2, ns2 = make_raid()
+    harness.leave_instance(lua2, "Eastern Kingdoms", 0)
+    harness.zone_change(lua2)
+    ev(lua2, "function(ns) ns.loot.stop() end", ns2)
+    ns2.ui.show("loot", lua2.table_from({"tab": "raid"}))
+    check(text(body(ns2, "rec").label) == "Not recording" and text(body(ns2, "r1ItN")) == "[Band of Accuria]",
+          label, "disbanded before upload (current nil): This raid still shows session")
+    ns2.ui.show("loot", lua2.table_from({"tab": "review"}))
+    mr2 = foot(ns2, "markReady")
+    check(text(body(ns2, "st1N")) == "1" and mr2 is not None and shown(mr2) and mr2.IsEnabled(mr2),
+          label, "disbanded before upload: Review & send still shows session ready to send")
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_history_edit_panel_layout, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_this_raid_clear_uploaded, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_history_edit_panel_layout, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,

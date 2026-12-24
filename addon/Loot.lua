@@ -144,7 +144,7 @@ function loot.canSend(s)
   if loot.isML() then return true, "ml" end
   if loot.isLeader() then return true, "leader" end
   if ns.feed.isOfficer() then return true, "officer" end
-  s = s or loot.current() or loot.sessions()[1]
+  s = s or loot.displaySession()
   local g = usable(call(UnitGUID, "player"))
   if s and g then
     if s.ml == g then return true, "ml" end
@@ -682,7 +682,7 @@ end
 
 -- ---------- review and send (d3) ----------
 function loot.review(s)
-  s = s or loot.current() or loot.sessions()[1]
+  s = s or loot.displaySession()
   local rv = { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, edited = 0, checks = {}, byBoss = {}, needs = {}, overrides = {} }
   if not s then return rv end
   local haveChars = ns.feed.get("chars") ~= nil
@@ -778,7 +778,7 @@ end
 -- "Mark ready to send": one signed list per raid night into the outbox. Returns true, or nil and a reason:
 -- "perm", "no-raid", "needs-winner", "empty", "not-linked".
 function loot.markReady(s)
-  s = s or loot.current() or loot.sessions()[1]
+  s = s or loot.displaySession()
   if not s then return nil, "empty" end
   if not loot.canSend(s) then return nil, "perm" end
   loot.matchRaid(s)
@@ -805,7 +805,7 @@ end
 -- Whether a loot session has unsent changes ("needs"), is waiting in the outbox ("ready"),
 -- was accepted by the site with no newer changes ("uploaded"), or has nothing recorded ("empty").
 function loot.readyState(s)
-  s = s or loot.current() or loot.sessions()[1]
+  s = s or loot.displaySession()
   if not s then return "empty" end
   local anyRow, unsent = false, false
   for _, r in ipairs(s.rows or {}) do
@@ -831,6 +831,37 @@ function loot.readyState(s)
   if e and e.state == "Accepted" then return "uploaded" end
   if e and (e.state == "Refused" or e.state == "Conflict" or e.state == "Expired") then return "needs" end
   return "ready"
+end
+
+-- Whether a saved loot session still has un-uploaded work: not yet uploaded, waiting in the outbox,
+-- refused/expired/conflict, has any item whose status is not "uploaded" (needs/pending/edited/refused),
+-- or has unsent edits/removals after upload.
+function loot.hasUnuploadedWork(s)
+  if not s then return false end
+  local rs = loot.readyState(s)
+  if rs == "needs" or rs == "ready" then return true end
+  for _, r in ipairs(s.rows or {}) do
+    if not r.gone and not loot.rowBelowThreshold(r) then
+      if loot.status(r, s) ~= "uploaded" then return true end
+    end
+  end
+  return false
+end
+
+-- The session shown on Loot > This raid, Review & send, and the Home "Loot tracker" card:
+-- while actively recording in a raid, always show the current raid; when not recording (or when
+-- loot.current() is nil), only show the current/most-recent saved session if it still has un-uploaded
+-- work. Saved sessions are never deleted here (History and "Saved on this PC" keep listing them).
+function loot.displaySession()
+  local cur = loot.current()
+  if cur then
+    if loot.isRecording(cur) or (cur.recording and loot.inRaidInstance()) then return cur end
+    if loot.hasUnuploadedWork(cur) then return cur end
+    return nil
+  end
+  local last = loot.sessions()[1]
+  if last and loot.hasUnuploadedWork(last) then return last end
+  return nil
 end
 
 -- ---------- client events ----------

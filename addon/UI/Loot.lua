@@ -39,8 +39,8 @@ function page.head(st)
   return "Loot", "Where each item went this raid. Check it here, then send it to the site."
 end
 
-local function session() return api("loot", "current") or (api("loot", "sessions") or {})[1] end
-local function canSend() return api("loot", "canSend") and true or false end
+local function session() return api("loot", "displaySession") end
+local function canSend() return api("loot", "canSend", session()) and true or false end
 local function statusOf(r, s) return api("loot", "status", r, s) or r.status or (r.winner and "pending" or "needs") end
 local function rows(s)
   local out = {}
@@ -55,13 +55,13 @@ local function waiting(s)
   return n
 end
 function page.badge()
-  local s = api("loot", "current")
+  local s = session()
   local n = s and waiting(s) or 0
   if n > 0 then return "red", n end
 end
 function page.right(c, x, y, st)
   if st.tab ~= "raid" and st.tab ~= nil then return end
-  local s = api("loot", "current")
+  local s = session()
   if canSend() then
     local _, w = c:button("addRow", x, y, "Add an item", { sm = true, right = true, mid = 26, onClick = function() st.edit = { k = false, note = "" } UI.redraw() end })
     x = x - w - 8
@@ -181,7 +181,7 @@ end
 
 local function drawRaid(c, st, bw, bh)
   local y0 = drawBagBanner(c, bw)
-  local s = api("loot", "current")
+  local s = session()
   if not s then
     -- Recording is automatic: no Start button. It begins at the first boss kill in a raid instance, and "Add an item"
     -- can add to tonight's list; it never starts a list in the open world.
@@ -854,8 +854,14 @@ end
 local MARK_ERR = { perm = "Only the master looter, the raid leader or an officer can send this list.",
   ["no-raid"] = "No raid on the site matches this night, so the site can't take this list.",
   ["needs-winner"] = "Every item needs a decision first.", empty = "There is nothing to send yet." }
-local function review(s) return api("loot", "review", s) or { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, checks = {}, byBoss = {}, needs = {}, overrides = {} } end
-local function readyState(s) return api("loot", "readyState", s) or "empty" end
+local function review(s)
+  if not s then return { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, checks = {}, byBoss = {}, needs = {}, overrides = {} } end
+  return api("loot", "review", s) or { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, checks = {}, byBoss = {}, needs = {}, overrides = {} }
+end
+local function readyState(s)
+  if not s then return "empty" end
+  return api("loot", "readyState", s) or "empty"
+end
 local function sendBlocked(s, rv)
   if not s then return true end
   if not canSend() then return true end
