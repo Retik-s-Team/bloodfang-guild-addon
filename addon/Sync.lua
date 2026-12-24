@@ -345,6 +345,16 @@ function feed.upcoming(n, at)
   while n and #out > n do table.remove(out) end
   return out
 end
+-- Canonical instance names for scheduled-raid matching when the game client and the site use different forms.
+local INSTANCE_ALIAS = {
+  ["barrow deeps"] = "the barrow deeps",
+  ["the barrow deeps"] = "the barrow deeps",
+}
+local function normInstance(name)
+  if type(name) ~= "string" then return nil end
+  local k = name:gsub("\226\128\153", "'"):lower()
+  return INSTANCE_ALIAS[k] or k
+end
 -- The raid night a loot list belongs to (SPEC 3.6.3: [start - 1 h, end + 4 h]): raid, event id, occurrence.
 -- When multiple raids overlap, prefer one matching the current instance and the player's roster membership.
 -- opts (all optional) make the match strict, for "is this group a scheduled guild raid?":
@@ -352,13 +362,13 @@ end
 --   member: only a raid the player is signed up for or is on the roster of (playerGuid).
 function feed.raidAt(at, instanceName, playerGuid, opts)
   opts = opts or {}
-  local inst = type(instanceName) == "string" and instanceName:gsub("\226\128\153", "'"):lower() or nil
+  local inst = normInstance(instanceName)
   local bestRaid, bestEv, bestOcc, bestScore, bestDist
   for _, r in ipairs(feed.raids()) do
     for _, e in ipairs(r.next or {}) do
       if not e.cancelled and at >= (e.start or 0) - 3600 and at <= (e["end"] or 0) + 4 * 3600 then
         local score = 0
-        local sameInstance = inst and type(r.instance) == "string" and r.instance:gsub("\226\128\153", "'"):lower() == inst
+        local sameInstance = inst ~= nil and normInstance(r.instance) == inst
         if sameInstance then score = score + 2 end
         local onRoster = false
         if playerGuid then

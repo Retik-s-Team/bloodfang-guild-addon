@@ -179,7 +179,9 @@ local INSTANCE_ICON = {
   ["Upper Blackrock Spire"] = "Interface\\Icons\\INV_Misc_Idol_03", ["Onyxia's Lair"] = "Interface\\Icons\\INV_Misc_Head_Dragon_01",
   ["Zul'Gurub"] = "Interface\\Icons\\INV_Misc_Idol_02", ["Ruins of Ahn'Qiraj"] = "Interface\\Icons\\INV_Misc_Idol_01",
   ["Temple of Ahn'Qiraj"] = "Interface\\Icons\\INV_Misc_Idol_01", ["Naxxramas"] = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
-  ["Hyjal Summit"] = "Interface\\Icons\\INV_Misc_Head_Dragon_Green", ["Barrow Deeps"] = "Interface\\Icons\\Spell_Nature_Sleep",
+  ["Hyjal Summit"] = "Interface\\Icons\\INV_Misc_Head_Dragon_Green",
+  ["Barrow Deeps"] = "Interface\\Icons\\Spell_Nature_Sleep",
+  ["The Barrow Deeps"] = "Interface\\Icons\\Spell_Nature_Sleep",
 }
 function K.instanceIcon(name)
   if type(name) == "string" then
