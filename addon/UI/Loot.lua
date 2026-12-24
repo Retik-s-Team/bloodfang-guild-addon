@@ -224,7 +224,7 @@ local function drawRaid(c, st, bw, bh)
   c:seg("filter", bw, y0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
     { right = true, onPick = function(v) st.filter, st.scroll = v, 0 UI.redraw() end })
   local y = y0 + 36
-  local xs, ws = K.cols(bw, { 34, 58, "fr", 120, 124, 106, 22 }, 6, 4)
+  local xs, ws = K.cols(bw, { 32, 54, "fr", 116, 118, 108, 38 }, 4, 2)
   c:hline("tTop", 0, y, bw)
   local hd = { "Time", "Boss", "Item", "Destination", "Decision", "Status" }
   for i, t in ipairs(hd) do c:text("hd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
@@ -280,8 +280,8 @@ local function drawRaid(c, st, bw, bh)
     c:chip(key .. "S", xs[6], ry, stt[1], stt[2], { check = stt[3], mid = 33 })
     if edit then
       local k = r.k
-      local b = c:button(key .. "E", xs[7], ry + 5, "", { variant = "ghost", w = 22, h = 22, onClick = function() UI.editLoot(k) end })
-      if not b.pen then b.pen = K.tex(b, "ARTWORK") b.pen:SetTexture(K.TEX.note) b.pen:SetSize(14, 14) b.pen:SetPoint("CENTER", b, "CENTER", 0, 0) end
+      local b = c:button(key .. "E", xs[7], ry, "Edit", { variant = "gold", sm = true, w = 38, mid = 33, onClick = function() UI.editLoot(k) end })
+      if b.pen then b.pen:Hide() end
       b.k = k
     end
     c:hline(key .. "L", 0, ry + 33, bw)
@@ -1014,6 +1014,329 @@ function page.foot(st)
 end
 
 -- ---------------------------------------------------------------- history
+local function isOfficer() return api("feed", "isOfficer") and true or false end
+
+local HIST_ERR = {
+  perm = "Only officers can edit past loot history.",
+  reason = "Give a reason: 3 to 200 characters.",
+  same = "Choose a different holder first.",
+  ["not-in-raid"] = "Only someone who was in that raid (or Guild bank / Disenchant) can hold this item.",
+  ["not-linked"] = "Link this character to the site before saving an edit.",
+}
+
+local function historyHolderEqual(a, b)
+  if not a or not b then return false end
+  if a.kind ~= b.kind then return false end
+  if a.kind ~= "char" then return true end
+  if a.guid and b.guid then return a.guid == b.guid end
+  local fa, fb = fkey(a.name), fkey(b.name)
+  return fa ~= nil and fa == fb
+end
+
+local function historyEffectiveHolder(r, pe)
+  if pe then
+    return { kind = pe.toKind, guid = pe.toGuid, name = pe.toName, class = pe.toClass }
+  end
+  return api("loot", "historyHolderOf", r) or { kind = "char", guid = r.winner, name = r.wname or K.charName(r.winner) or "?", class = K.charClass(r.winner) }
+end
+
+local function historyEffectiveMethod(r, pe)
+  if pe then
+    if pe.toKind == "bank" then return "Bank" end
+    if pe.toKind == "disenchant" then return "Disenchant" end
+    if r.method == "BANK" or r.method == "DE" then return "MS" end
+  end
+  return METHOD_TEXT[r.method or ""] or ""
+end
+
+local function drawHistoryHolder(c, key, x, y, w, h, holder, size)
+  size = size or 13
+  if holder.kind == "bank" or holder.kind == "disenchant" then
+    c:icon(key .. "I", x, y, 16, holder.kind == "bank" and K.TEX.coin or K.TEX.disenchant, { mid = h })
+    c:text(key .. "N", holder.kind == "bank" and "Guild bank" or "Disenchant", x + 23, y, { size = size, color = "ink2", mid = h, w = math.max(20, w - 23) })
+  else
+    local cl = holder.class or K.charClass(holder.guid)
+    c:classIcon(key .. "I", x, y, 16, cl, { mid = h })
+    c:text(key .. "N", holder.name or "?", x + 23, y, { size = size, color = K.classHex(cl), mid = h, w = math.max(20, w - 23) })
+  end
+end
+
+function UI.editHistoryLoot(r)
+  if not isOfficer() or type(r) ~= "table" then return end
+  local st = UI.state("loot")
+  local key = api("loot", "historyKey", r)
+  local pe = api("loot", "historyEditFor", r)
+  local recorded = api("loot", "historyHolderOf", r) or { kind = "char", guid = r.winner, name = r.wname or K.charName(r.winner) or "?", class = K.charClass(r.winner) }
+  local sel = pe and { kind = pe.toKind, guid = pe.toGuid, name = pe.toName, class = pe.toClass } or recorded
+  st.edit, st.override = nil, nil
+  st.histEdit = {
+    key = key,
+    row = r,
+    selected = { kind = sel.kind, guid = sel.guid, name = sel.name, class = sel.class },
+    query = "",
+    scroll = 0,
+    reason = pe and pe.reason or "",
+    err = nil,
+  }
+  st.tab = "history"
+  UI.show("loot")
+end
+
+-- History edit side panel (mockup b2-officer-correct-panel.png): reuses panelFrame() to the right of UI.win.
+local HIST_LIST_ROWS = 5
+local function drawHistoryEdit(o, st)
+  local he = st.histEdit
+  if not he or not isOfficer() then st.histEdit = nil return end
+  local r = he.row
+  -- Re-sync against the current feed row if available.
+  for _, x in ipairs(api("feed", "lootHistory") or {}) do
+    if api("loot", "historyKey", x) == he.key then r = x he.row = x break end
+  end
+  if not r then st.histEdit = nil return end
+
+  local x0, y0 = panelPos()
+  local w = PW
+  local ix, iw = x0 + 16, w - 32
+
+  -- Header: item icon + quality-colored name, right label "History · officers", close X.
+  local q, icon = 4, r.icon
+  if ns.getItemInfo and r.item then
+    local _, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(r.item)
+    if q2 then q = q2 end
+    if ic and not icon then icon = ic end
+  end
+  o:icon("heIcon", ix, y0 + 14, 22, icon or K.TEX.question)
+  o:text("heItem", "[" .. (r.name or ("Item " .. tostring(r.item))) .. "]", ix + 30, y0 + 14, { size = 13, color = K.qualityHex(q), mid = 22, w = iw - 30 - 132 })
+  o:itemHit("heItemTip", ix, y0 + 14, iw - 132, 22, {
+    link = r.link, item = r.item, name = r.name, quality = q,
+  })
+  o:button("heClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() st.histEdit = nil UI.redraw() end })
+  o:text("heRole", "History · officers", x0 + w - 16 - 22 - 10, y0 + 14, { size = 11.5, color = "ink3", right = true, mid = 22 })
+  o:hline("heTL", x0, y0 + 48, w)
+
+  local y = y0 + 60
+  -- "Recorded for" + boss/date/method on the right, then current holder with class icon/color.
+  local recorded = api("loot", "historyHolderOf", r) or { kind = "char", guid = r.winner, name = r.wname or K.charName(r.winner) or "?", class = K.charClass(r.winner) }
+  o:text("heRecL", "Recorded for", ix, y, { size = 11.5, color = "ink3" })
+  local metaParts = {}
+  if r.boss and r.boss ~= "" then metaParts[#metaParts + 1] = r.boss end
+  if r.at then metaParts[#metaParts + 1] = K.dateShort(r.at) end
+  local mLabel = METHOD_TEXT[r.method or ""]
+  if mLabel and mLabel ~= "" then metaParts[#metaParts + 1] = mLabel end
+  o:text("heRecR", table.concat(metaParts, " · "), ix + iw, y, { size = 11.5, color = "ink3", right = true })
+  y = y + 18
+  drawHistoryHolder(o, "heRecH", ix, y, iw, 22, recorded, 12.5)
+  y = y + 28
+
+  -- "New holder": dropdown-style display box + search box + inline list of raid members (no group heading) + Guild bank / Disenchant.
+  o:text("heNewL", "New holder", ix, y, { size = 12.5, color = "ink" })
+  y = y + 20
+  local sel = he.selected or recorded
+  local selText = sel.kind == "bank" and "Guild bank" or (sel.kind == "disenchant" and "Disenchant" or (sel.name or "?"))
+  local selColor = sel.kind == "char" and K.classHex(sel.class or K.charClass(sel.guid)) or "ink2"
+  o:dropdown("heSel", ix, y, iw, 28, {
+    class = sel.kind == "char" and (sel.class or K.charClass(sel.guid)) or nil,
+    icon = sel.kind == "bank" and K.TEX.coin or (sel.kind == "disenchant" and K.TEX.disenchant or nil),
+    text = selText,
+    color = selColor,
+    focus = true,
+    onClick = function()
+      local sb = o.w.heSearch
+      if sb and sb.SetFocus then sb:SetFocus() end
+    end,
+  })
+  y = y + 28 + 6
+
+  local boxTop = y
+  local searchH = 28
+  local sb = o:edit("heSearch", ix + 1, y + 1, iw - 2, searchH, {
+    size = 12,
+    placeholder = "Type a name",
+    onChange = function(t, user)
+      if user then
+        he.query = t or ""
+        he.scroll = 0
+        UI.redraw()
+      end
+    end,
+  })
+  if sb:GetText() ~= (he.query or "") then sb:SetText(he.query or "") end
+  y = y + searchH + 1
+  o:hline("heSearchLine", ix + 1, y, iw - 2)
+  y = y + 2
+
+  local qlow = (he.query or ""):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+  local allRaid = api("loot", "historyHolders", r) or {}
+  local raidList = {}
+  for _, h in ipairs(allRaid) do
+    if qlow == "" or (h.name or ""):lower():find(qlow, 1, true) then
+      raidList[#raidList + 1] = h
+    end
+  end
+  local specials = {}
+  for _, sp in ipairs({
+    { kind = "bank", name = "Guild bank" },
+    { kind = "disenchant", name = "Disenchant" },
+  }) do
+    if qlow == "" or sp.name:lower():find(qlow, 1, true) then
+      specials[#specials + 1] = sp
+    end
+  end
+
+  local rowH = 24
+  local visRaid = math.min(#raidList, HIST_LIST_ROWS)
+  local maxScroll = math.max(0, #raidList - HIST_LIST_ROWS)
+  he.scroll = math.max(0, math.min(he.scroll or 0, maxScroll))
+
+  -- Invisible wheel catcher over the raid member list when scrollable.
+  if maxScroll > 0 then
+    local wh = o:get("heListWheel", function(f)
+      local fr = CreateFrame("Frame", nil, f)
+      fr:EnableMouseWheel(true)
+      return fr
+    end)
+    K.at(wh, o.frame, ix + 1, y, iw - 2, visRaid * rowH)
+    wh:SetScript("OnMouseWheel", function(_, d)
+      he.scroll = math.max(0, math.min(maxScroll, (he.scroll or 0) - d))
+      UI.redraw()
+    end)
+  end
+
+  local listW = maxScroll > 0 and (iw - 10) or (iw - 2)
+  if #raidList == 0 and #specials == 0 then
+    o:text("heNoMatch", "No matches", ix + 10, y, { size = 12, color = "ink3", mid = rowH })
+    y = y + rowH
+  else
+    for i = 1, visRaid do
+      local h = raidList[he.scroll + i]
+      local ry = y + (i - 1) * rowH
+      local isSel = historyHolderEqual(h, sel)
+      local isCur = historyHolderEqual(h, recorded)
+      if isSel then o:rect("heC" .. i .. "Bg", ix + 1, ry, listW, rowH, "sel", 1, "BACKGROUND", -2) end
+      local cl = h.class or K.charClass(h.guid)
+      o:classIcon("heC" .. i .. "I", ix + 8, ry, 16, cl, { mid = rowH })
+      o:text("heC" .. i .. "N", h.name or "?", ix + 30, ry, { size = 12.5, color = K.classHex(cl), mid = rowH, w = listW - (isCur and 88 or 38) })
+      if isCur then
+        o:text("heC" .. i .. "Cur", "current", ix + listW - 8, ry, { size = 11, color = "ink3", right = true, mid = rowH })
+      end
+      local pick = h
+      o:hit("heC" .. i .. "H", ix + 1, ry, listW, rowH, function()
+        he.selected = { kind = "char", guid = pick.guid, name = pick.name, class = pick.class }
+        he.err = nil
+        UI.redraw()
+      end)
+    end
+    if maxScroll > 0 then
+      local listH = visRaid * rowH
+      o:rect("heSbTrack", ix + iw - 6, y + 2, 3, listH - 4, "line", 1, "BORDER", 1)
+      local th = math.max(16, math.floor((listH - 4) * visRaid / #raidList))
+      local ty = y + 2 + math.floor((listH - 4 - th) * (he.scroll / maxScroll))
+      o:rect("heSbThumb", ix + iw - 6, ty, 3, th, "gold2", 1, "ARTWORK", 1)
+    end
+    y = y + visRaid * rowH
+    if #specials > 0 then
+      if visRaid > 0 then
+        o:hline("heSpecSep", ix + 1, y + 2, iw - 2)
+        y = y + 5
+      end
+      for j, sp in ipairs(specials) do
+        local ry = y + (j - 1) * rowH
+        local isSel = historyHolderEqual(sp, sel)
+        local isCur = historyHolderEqual(sp, recorded)
+        if isSel then o:rect("heSp" .. j .. "Bg", ix + 1, ry, iw - 2, rowH, "sel", 1, "BACKGROUND", -2) end
+        o:icon("heSp" .. j .. "I", ix + 8, ry, 16, sp.kind == "bank" and K.TEX.coin or K.TEX.disenchant, { mid = rowH })
+        o:text("heSp" .. j .. "N", sp.name, ix + 30, ry, { size = 12.5, color = "ink2", mid = rowH, w = iw - (isCur and 90 or 40) })
+        if isCur then
+          o:text("heSp" .. j .. "Cur", "current", ix + iw - 10, ry, { size = 11, color = "ink3", right = true, mid = rowH })
+        end
+        local pick = sp
+        o:hit("heSp" .. j .. "H", ix + 1, ry, iw - 2, rowH, function()
+          he.selected = { kind = pick.kind, name = pick.name }
+          he.err = nil
+          UI.redraw()
+        end)
+      end
+      y = y + #specials * rowH
+    end
+  end
+  y = y + 2
+  o:box("hePickerBox", ix, boxTop, iw, y - boxTop, "input", "line", { sub = -5 })
+  y = y + 12
+
+  -- Reason · required (3 to 200 characters), multi-line text box + helper.
+  o:text("heReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
+  o:text("heReasonR", "3 to 200 characters", ix + iw, y, { size = 11.5, color = "ink3", right = true })
+  y = y + 20
+  local different = not historyHolderEqual(recorded, sel)
+  local reasonOk = api("loot", "cleanHistoryReason", he.reason or "") ~= nil
+  local canSave = different and reasonOk
+  local rb = o:edit("heReason", ix, y, iw, 56, {
+    maxLetters = 400,
+    multi = true,
+    focusLook = true,
+    onChange = function(t, user)
+      if not user then return end
+      he.reason = t or ""
+      he.err = nil
+      local ok = (not historyHolderEqual(recorded, he.selected or recorded)) and (api("loot", "cleanHistoryReason", he.reason) ~= nil)
+      K.setButtonEnabled(o.w.heSave, ok)
+    end,
+  })
+  if rb:GetText() ~= (he.reason or "") then rb:SetText(he.reason or "") end
+  y = y + 56 + 6
+  o:text("heReasonH", "Guild members see the reason on the site's loot record.", ix, y, { size = 11.5, color = "ink3", w = iw })
+  y = y + 22
+
+  -- Wishlist effect info note (adapts for Guild bank / Disenchant / same holder).
+  local function paintHolder(h)
+    if h.kind == "bank" then return K.paint("ink", "Guild bank") end
+    if h.kind == "disenchant" then return K.paint("ink", "Disenchant") end
+    return K.paint(K.classHex(h.class or K.charClass(h.guid)), h.name or "?")
+  end
+  local noteText
+  if not different then
+    noteText = "Choose a different holder to change who this item is recorded for."
+  elseif recorded.kind == "char" and sel.kind == "char" then
+    noteText = ("%s's entry is no longer struck through. %s's highest open copy is struck through with today's date."):format(paintHolder(recorded), paintHolder(sel))
+  elseif recorded.kind == "char" and sel.kind ~= "char" then
+    noteText = ("%s's entry is no longer struck through. %s strikes nothing through."):format(paintHolder(recorded), paintHolder(sel))
+  elseif recorded.kind ~= "char" and sel.kind == "char" then
+    noteText = ("%s's highest open copy is struck through with today's date."):format(paintHolder(sel))
+  else
+    noteText = "Neither Guild bank nor Disenchant strikes any wishlist entry through."
+  end
+  local _, bh = o:banner("heInfo", ix, y, iw, "info", nil, noteText)
+  y = y + bh + 12
+
+  if he.err then
+    local fs = o:text("heErr", he.err, ix, y, { size = 11.5, color = "bad", w = iw, wrap = true })
+    y = y + math.ceil(fs:GetHeight()) + 8
+  end
+
+  local _, sw = o:button("heSave", ix, y, "Save", {
+    variant = "pri",
+    disabled = not canSave,
+    onClick = function()
+      local ok, err = api("loot", "correctHistory", r, he.selected, he.reason)
+      if ok then
+        st.histEdit = nil
+      else
+        he.err = HIST_ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").")
+      end
+      UI.redraw()
+    end,
+  })
+  o:button("heCancel", ix + sw + 8, y, "Cancel", {
+    variant = "ghost",
+    onClick = function()
+      st.histEdit = nil
+      UI.redraw()
+    end,
+  })
+  y = y + 26 + 14
+  panelBox(o, x0, y0, w, y - y0)
+end
+
 -- Delete (a saved list on this PC): asks first, then removes the list from the saved variables and its upload from the
 -- outbox (Loot.lua loot.deleteSession). Rows the site already has stay there.
 local DELETE_POPUP = ADDON .. "_LOOT_DELETE"
@@ -1074,50 +1397,114 @@ end
 -- The site's loot history (feed loot section), below the lists saved on this PC.
 local function drawHistory(c, st, bw, bh)
   local oy = drawSavedLists(c, st, bw)
+  local officer = isOfficer()
   local list = api("feed", "lootHistory") or {}
-  if oy > 0 then oy = c:sec("hSiteSec", 0, oy, bw, "Site loot history") - 4 end
+  local rightText = officer and "Last 4 weeks · officers can edit who an item went to" or "Last 4 weeks"
+  if oy > 0 or officer then
+    oy = c:sec("hSiteSec", 0, oy, bw, "Site loot history", rightText) - 4
+  end
   if #list == 0 then
     c:banner("histNone", 0, oy, bw, "info", "No loot history yet.", "The site's last four weeks of loot show up here after a sync.")
     return
   end
-  local xs, ws = K.cols(bw, { 60, 150, "fr", 140, 90 })
+  local xs, ws
+  if officer then
+    xs, ws = K.cols(bw, { 54, 118, "fr", 128, 86, 46 }, 10, 8)
+  else
+    xs, ws = K.cols(bw, { 60, 150, "fr", 140, 90 })
+  end
   c:hline("hTop", 0, oy, bw)
   local hd = { "Date", "Boss", "Item", "Winner", "Method" }
   for i, t in ipairs(hd) do c:text("hHd" .. i, t:upper(), xs[i], oy + 1, { size = 10.5, color = "ink3", mid = 26 }) end
   c:hline("hHdLine", 0, oy + 27, bw)
   local y = oy + 28
-  local fit = math.max(1, math.floor((bh - y) / 34))
+  local nPending = officer and (api("loot", "pendingHistoryEdits") or 0) or 0
+  local footReserve = nPending > 0 and 32 or 0
+  local fit = math.max(1, math.floor((bh - y - footReserve) / 34))
   local first = math.min(st.scroll or 0, math.max(0, #list - fit))
   st.scroll = first
+  local selKey = st.histEdit and st.histEdit.key or nil
   for i = 1, math.min(fit, #list - first) do
     local r = list[first + i]
     local ry = y + (i - 1) * 34
+    local rKey = api("loot", "historyKey", r)
+    local pe = officer and api("loot", "historyEditFor", r) or nil
+    if selKey and rKey == selKey then
+      c:box("h" .. i .. "Sel", 0, ry, bw, 33, "bg3", "edge2", { sub = -7 })
+    end
     c:text("h" .. i .. "D", K.dateShort(r.at), xs[1], ry, { size = 12, color = "ink3", mid = 33 })
     c:text("h" .. i .. "B", r.boss or "", xs[2], ry, { size = 12, color = "ink3", mid = 33, w = ws[2] })
     local q
     if ns.getItemInfo and r.item then local _, _, q2, _, _, _, _, _, _, ic = ns.getItemInfo(r.item) q = q2 r.icon = r.icon or ic end
     itemCell(c, "h" .. i .. "I", xs[3], ry, ws[3], { name = r.name, item = r.item, link = r.link, quality = q or 4, icon = r.icon }, 33)
-    local cl = K.charClass(r.winner)
-    c:classIcon("h" .. i .. "WI", xs[4], ry, 16, cl, { mid = 33 })
-    c:text("h" .. i .. "W", r.wname or K.charName(r.winner) or "?", xs[4] + 23, ry, { size = 13, color = K.classHex(cl), mid = 33, w = ws[4] - 23 })
-    local mText = METHOD_TEXT[r.method or ""] or ""
+    local holder = historyEffectiveHolder(r, pe)
+    if holder.kind == "bank" or holder.kind == "disenchant" then
+      c:icon("h" .. i .. "WI", xs[4], ry, 16, holder.kind == "bank" and K.TEX.coin or K.TEX.disenchant, { mid = 33 })
+      c:text("h" .. i .. "W", holder.kind == "bank" and "Guild bank" or "Disenchant", xs[4] + 23, ry, { size = 13, color = "ink2", mid = 33, w = ws[4] - 23 })
+    else
+      local cl = holder.class or K.charClass(holder.guid)
+      c:classIcon("h" .. i .. "WI", xs[4], ry, 16, cl, { mid = 33 })
+      c:text("h" .. i .. "W", holder.name or "?", xs[4] + 23, ry, { size = 13, color = K.classHex(cl), mid = 33, w = ws[4] - 23 })
+    end
+    local mText = historyEffectiveMethod(r, pe)
+    local reason = (pe and pe.reason) or api("feed", "lootReason", r)
     local note = api("feed", "lootNote", r) or (type(r.note) == "string" and r.note ~= "" and r.note or nil)
     local mx = xs[5]
-    if note then
-      c:icon("h" .. i .. "NI", mx, ry, 12, K.TEX.note, { mid = 33, noBorder = true })
+    if reason or note then
+      c:icon("h" .. i .. "NI", mx, ry, 12, K.TEX.note, { mid = 33, noBorder = true, vertex = pe and "warn" or "ffffff" })
       mx = mx + 16
-      c:hit("h" .. i .. "NTip", xs[5], ry, ws[5], 33, nil, function(tip) tip:AddLine("Note", 1, .82, 0) tip:AddLine(note, 1, 1, 1, true) end)
+      local tipReason, tipNote, tipPend = reason, note, pe ~= nil
+      c:hit("h" .. i .. "NTip", xs[5], ry, ws[5], 33, nil, function(tip)
+        if tipReason then
+          tip:AddLine(tipPend and "Reason (pending upload)" or "Reason", 1, .82, 0)
+          tip:AddLine(tipReason, 1, 1, 1, true)
+          if tipNote and tipNote ~= tipReason then
+            tip:AddLine("Note", 1, .82, 0)
+            tip:AddLine(tipNote, 1, 1, 1, true)
+          end
+        else
+          tip:AddLine("Note", 1, .82, 0)
+          tip:AddLine(tipNote, 1, 1, 1, true)
+        end
+      end)
     end
     c:text("h" .. i .. "M", mText, mx, ry, { size = 12, color = "ink3", mid = 33, w = ws[5] - (mx - xs[5]) })
+    if officer then
+      local rowRef = r
+      c:button("h" .. i .. "E", xs[6], ry, "Edit", { variant = "gold", sm = true, w = 44, mid = 33, onClick = function() UI.editHistoryLoot(rowRef) end })
+    end
     c:hline("h" .. i .. "L", 0, ry + 33, bw)
+  end
+  if nPending > 0 then
+    local fy = y + math.min(fit, #list - first) * 34 + 10
+    local _, cw = c:chip("hPendChip", 0, fy, "warn", K.plural(nPending, "edit") .. " pending upload", { h = 21 })
+    c:text("hPendHelp", "The note icon shows the reason for the edit.", cw + 12, fy, { size = 12, color = "ink3", mid = 21, w = bw - cw - 12 })
   end
 end
 
-function page.onTab(st) st.scroll, st.markErr = 0, nil end
+function page.onTab(st)
+  st.scroll, st.markErr = 0, nil
+  st.edit, st.override, st.histEdit = nil, nil, nil
+  if UI.lootPanel then UI.lootPanel:Hide() end
+end
 function page.render(c, st, bw, bh, o, ow, oh)
   st.tab = st.tab or "raid"
-  if st.tab == "review" then drawReview(c, st, bw, bh)
-  elseif st.tab == "history" then drawHistory(c, st, bw, bh)
+  if st.tab == "review" then
+    drawReview(c, st, bw, bh)
+    if UI.lootPanel then UI.lootPanel:Hide() end
+  elseif st.tab == "history" then
+    drawHistory(c, st, bw, bh)
+    if st.histEdit and isOfficer() then
+      local f = panelFrame()
+      local pc = f.c
+      pc:begin()
+      drawHistoryEdit(pc, st)
+      pc:finish()
+      if st.histEdit then f:Show() else f:Hide() end
+    else
+      st.histEdit = nil
+      if UI.lootPanel then UI.lootPanel:Hide() end
+    end
   else
     drawRaid(c, st, bw, bh)
     if (st.override or st.edit) and canSend() then
@@ -1129,6 +1516,7 @@ function page.render(c, st, bw, bh, o, ow, oh)
       if st.override or st.edit then f:Show() else f:Hide() end
     else
       st.edit, st.override = nil, nil
+      if UI.lootPanel then UI.lootPanel:Hide() end
     end
   end
 end

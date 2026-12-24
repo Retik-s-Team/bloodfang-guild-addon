@@ -57,6 +57,9 @@
     superseded: "The site already has a newer edit for those entries.",
     duplicate: "Those entries were already recorded on the site.",
     bad_entry: "One or more loot entries couldn't be used by the site.",
+    not_in_raid: "That character wasn't in that raid.",
+    not_found: "That loot award wasn't found on the site.",
+    same_holder: "That item is already recorded for that holder.",
   };
 
   /* "<type> skipped" or "<type> skipped (<code>)": the site chose not to use it (contract/SPEC.md 4.2).

@@ -6559,9 +6559,229 @@ def t_item_tooltips_loot_window(label):
     check(not errors(ns), label, "loot window tooltips zero errors", errors(ns))
 
 
+def t_this_raid_edit_button(label):
+    """Loot > This raid replaces the per-row pen icon with a gold 'Edit' button and keeps Save only, Override..., Remove."""
+    lua, ns = F.build(label, "ml-d2")
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    btn = body(ns, "r1E")
+    check(shown(btn), label, "This raid r1E shown for ML/officer")
+    check(text(btn.label) == "Edit", label, "This raid edit button says 'Edit'", text(btn.label))
+    check(btn.variant == "gold", label, "This raid edit button uses gold variant", btn.variant)
+    check(btn.pen is None or not shown(btn.pen), label, "This raid edit button has no pen icon")
+    # Clicking Edit on a decided row opens the This raid edit panel with Save only, Override..., and Remove intact.
+    decided_btn = None
+    for idx in range(1, 10):
+        s_chip = body(ns, "r%dS" % idx)
+        e_btn = body(ns, "r%dE" % idx)
+        if s_chip is not None and shown(s_chip) and text(s_chip.label) != "Needs a decision" and shown(e_btn):
+            decided_btn = e_btn
+            break
+    check(decided_btn is not None, label, "found decided row with Edit button")
+    click(decided_btn)
+    check(shown(panel(ns, "edBox")), label, "This raid edit panel opens on Edit click")
+    check(shown(panel(ns, "edSave")) and text(panel(ns, "edSave").label) == "Save only",
+          label, "This raid edit panel keeps Save only", panel(ns, "edSave") and text(panel(ns, "edSave").label))
+    check(shown(panel(ns, "edOverride")) and text(panel(ns, "edOverride").label) == "Override…",
+          label, "This raid edit panel keeps Override...", panel(ns, "edOverride") and text(panel(ns, "edOverride").label))
+    check(shown(panel(ns, "edRemove")) and text(panel(ns, "edRemove").label) == "Remove",
+          label, "This raid edit panel keeps Remove", panel(ns, "edRemove") and text(panel(ns, "edRemove").label))
+    # Clicking Override... still opens the Override dialog.
+    click(panel(ns, "edOverride"))
+    check(shown(panel(ns, "ovTitle")) and text(panel(ns, "ovTitle")) == "Override the outcome",
+          label, "This raid Override... still opens Override dialog")
+    check(not errors(ns), label, "This raid edit button zero errors", errors(ns))
+
+
+def t_history_edit_officer(label):
+    """Loot > History: officer Edit button, side panel with raid-only holders (no 'In that raid' heading), reason required, pending upload + clear on sync, member read-only."""
+    g_orvik = F.PEOPLE["Testwin"][0]
+    g_moon = F.PEOPLE["Testgrove"][0]
+    g_frost = F.PEOPLE["Testfrost"][0]
+    g_outsider = F.PEOPLE["Testblade"][0]  # in guild chars, NOT in this raid!
+
+    loot_body = {"loot": [
+        {"id": "loot_1", "event": "ev_mc_1", "group": 1, "boss": "Ragnaros", "item": 17107,
+         "name": "Dragon's Blood Cape", "winner": g_orvik, "wname": "Testwin", "method": "MS",
+         "at": F.at(1, 20, 41), "ed": None},
+        {"id": "loot_2", "event": "ev_mc_1", "group": 1, "boss": "Sulfuron", "item": 16806,
+         "name": "Felheart Belt", "winner": None, "wname": None, "method": "BANK",
+         "at": F.at(1, 20, 10), "ed": None},
+    ]}
+    officer_body = {
+        "notes": [],
+        "lootNotes": [],
+        "raidRosters": [{
+            "event": "ev_mc_1",
+            "members": [
+                {"guid": g_orvik, "name": "Testwin", "class": "WARRIOR"},
+                {"guid": g_moon, "name": "Testgrove", "class": "DRUID"},
+                {"guid": g_frost, "name": "Testfrost", "class": "MAGE"},
+            ],
+        }],
+    }
+
+    def make_rt(officer):
+        secs = [
+            F.section("raids", "guild", F.T0 - 540, {"raids": F.RAIDS}),
+            F.section("rosters", "guild", F.T0 - 540, F.rosters()),
+            F.section("chars", "guild", F.T0 - 540, F.guild_chars()),
+            F.section("receipts", "guild", F.T0 - 540, {"receipts": []}),
+            F.section("loot", "guild", F.T0 - 540, loot_body),
+            F.section("me", "chars:" + F.ME, F.T0 - 540, F.me_section()),
+        ]
+        if officer:
+            secs.append(F.section("officer", "chars:" + F.ME, F.T0 - 540, officer_body))
+        return F._runtime(label, feed_secs=secs, loot={"sessions": {"s1": F.loot_session()}, "current": "s1"})
+
+    # --- 1. Non-officer (member): read-only, no Edit button, no officer header text ---
+    lua_m, ns_m = make_rt(officer=False)
+    ns_m.ui.show("loot", lua_m.table_from({"tab": "history"}))
+    check(body(ns_m, "h1E") is None or not shown(body(ns_m, "h1E")), label, "member: no Edit button on History")
+    check(text(body(ns_m, "hSiteSecR")) == "Last 4 weeks", label, "member: no officer header text", text(body(ns_m, "hSiteSecR")))
+    check(text(body(ns_m, "h2W")) == "Guild bank", label, "History Bank row renders 'Guild bank'", text(body(ns_m, "h2W")))
+    # Direct API calls by non-officer are blocked.
+    ev(lua_m, "function(ns) ns.ui.editHistoryLoot(ns.feed.lootHistory()[1]) end", ns_m)
+    check(ns_m.ui.lootPanel is None or not shown(ns_m.ui.lootPanel), label, "member: History edit panel refuses to open")
+    ok_m, err_m = ev(lua_m, "function(ns) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'bank' }, 'Valid reason') end", ns_m)
+    check(ok_m is None and err_m == "perm", label, "member: correctHistory refused with perm", ok_m, err_m)
+
+    # --- 2. Officer: Edit button shown, header text matches mockup ---
+    lua, ns = make_rt(officer=True)
+    ns.ui.show("loot", lua.table_from({"tab": "history"}))
+    check(text(body(ns, "hSiteSecR")) == "Last 4 weeks · officers can edit who an item went to",
+          label, "officer: header right text", text(body(ns, "hSiteSecR")))
+    e1 = body(ns, "h1E")
+    check(shown(e1) and text(e1.label) == "Edit" and e1.variant == "gold",
+          label, "officer: History row has gold 'Edit' button", e1 and text(e1.label), e1 and e1.variant)
+    check(not rects_overlap(rect(lua, body(ns, "h1M")), rect(lua, e1)), label, "officer: Method and Edit do not overlap")
+
+    # --- 3. Open side panel: positioned right of window, raid-only holders, no 'In that raid' heading ---
+    click(e1)
+    p = ns.ui.lootPanel
+    check(shown(p), label, "History edit side panel opens")
+    wr, pr = rect(lua, ns.ui.win), rect(lua, p)
+    check(abs(pr[0] - (wr[0] + wr[2] + 16)) < 1.5 and abs(pr[1] - wr[1]) < 1.5,
+          label, "History side panel positioned 16px right of window", wr, pr)
+    check(text(panel(ns, "heRole")) == "History · officers", label, "panel header right label", text(panel(ns, "heRole")))
+    check(text(panel(ns, "heRecL")) == "Recorded for", label, "Recorded for label")
+    check("Ragnaros" in text(panel(ns, "heRecR")) and "MS" in text(panel(ns, "heRecR")),
+          label, "Recorded for right metadata", text(panel(ns, "heRecR")))
+    check(text(panel(ns, "heReasonL")) == "Reason · required" and text(panel(ns, "heReasonR")) == "3 to 200 characters",
+          label, "Reason header labels")
+    check(text(panel(ns, "heReasonH")) == "Guild members see the reason on the site's loot record.",
+          label, "Reason helper text")
+
+    # Collect all visible text nodes inside the side panel.
+    panel_texts = []
+    for k, w in panel(ns, "heBox") and p.c.w.items() or ():
+        pass
+    panel_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for k, w in pairs(ns.ui.lootPanel.c.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("in that raid" not in t.lower() for t in panel_texts), label, "no 'In that raid' heading in panel", panel_texts)
+    check("Testwin" in panel_texts and "Testgrove" in panel_texts and "Testfrost" in panel_texts,
+          label, "raid members listed in panel", panel_texts)
+    check("Testblade" not in panel_texts, label, "non-raid guild character excluded from panel", panel_texts)
+    check("Guild bank" in panel_texts and "Disenchant" in panel_texts, label, "Guild bank and Disenchant listed")
+    check(text(panel(ns, "heC1N")) == "Testwin" and text(panel(ns, "heC1Cur")) == "current",
+          label, "current holder marked 'current'", text(panel(ns, "heC1N")), text(panel(ns, "heC1Cur")))
+
+    # Non-raid guild character is also rejected by the model even if passed directly.
+    ok_nr, err_nr = ev(lua, "function(ns, g) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'char', guid = g, name = 'Testblade', class = 'ROGUE' }, 'Valid reason') end", ns, g_outsider)
+    check(ok_nr is None and err_nr == "not-in-raid", label, "model rejects non-raid guild character", ok_nr, err_nr)
+
+    # Search filter narrows inline list.
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heSearch, 'grove') end", ns)
+    check(text(panel(ns, "heC1N")) == "Testgrove" and (panel(ns, "heC2N") is None or not shown(panel(ns, "heC2N"))),
+          label, "search filters holder list to Testgrove", text(panel(ns, "heC1N")))
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heSearch, '') end", ns)
+
+    # --- 4. Reason required & Save disabled until different holder + 3..200 chars ---
+    save_btn = panel(ns, "heSave")
+    check(not save_btn.IsEnabled(save_btn), label, "Save disabled while same holder and empty reason")
+    # Pick a different holder (Testgrove, index 2 after current Testwin -> Testfrost sorted before Testgrove).
+    pick_key = None
+    for idx in range(1, 5):
+        n = panel(ns, "heC%dN" % idx)
+        if n is not None and shown(n) and text(n) == "Testgrove":
+            pick_key = "heC%dH" % idx
+            break
+    check(pick_key is not None, label, "found Testgrove choice")
+    click(panel(ns, pick_key))
+    check(text(panel(ns, "heSel").label) == "Testgrove", label, "dropdown reflects selected holder Testgrove")
+    check("no longer struck through" in text(panel(ns, "heInfo").label) and "highest open copy" in text(panel(ns, "heInfo").label),
+          label, "wishlist effect note mentions un-strike and new strike", text(panel(ns, "heInfo").label))
+    check(not save_btn.IsEnabled(save_btn), label, "Save still disabled with empty reason")
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'no') end", ns)
+    check(not save_btn.IsEnabled(save_btn), label, "Save disabled with <3 char reason")
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'Testwin traded it to Testgrove after the raid.') end", ns)
+    check(save_btn.IsEnabled(save_btn), label, "Save enabled with different holder and valid reason")
+
+    # --- 5. Save marks pending, updates row, note tooltip shows reason, queues loot v2 corrections ---
+    click(save_btn)
+    check(not shown(p), label, "panel closes on Save")
+    check(text(body(ns, "h1W")) == "Testgrove", label, "History row updated to new holder Testgrove", text(body(ns, "h1W")))
+    check(shown(body(ns, "h1NI").img) and shown(body(ns, "h1NTip")), label, "note icon shown next to method")
+    check(shown(body(ns, "hPendChip")) and text(body(ns, "hPendChip").label) == "1 edit pending upload",
+          label, "pending chip says '1 edit pending upload'", body(ns, "hPendChip") and text(body(ns, "hPendChip").label))
+    check(text(body(ns, "hPendHelp")) == "The note icon shows the reason for the edit.",
+          label, "pending helper text matches mockup", text(body(ns, "hPendHelp")))
+    g = lua.globals()
+    g.E2E_ENTER(body(ns, "h1NTip"))
+    tip = g.GameTooltip
+    check(tip.IsVisible(tip) and "Testwin traded it to Testgrove after the raid." in text(tip.GetLine(tip, 2)),
+          label, "note icon tooltip shows edit reason", text(tip.GetLine(tip, 1)), text(tip.GetLine(tip, 2)))
+    g.E2E_LEAVE(body(ns, "h1NTip"))
+
+    # Outbox carries a signed loot v2 corrections payload.
+    ob_info = ev(lua, """function(ns)
+      local e = ns.db().outbox["loot-edit:loot_1"]
+      if not e then return nil end
+      local ty, v, j = ns.decodeString(e.s)
+      local c = j and j.p and j.p.corrections and j.p.corrections[1]
+      return { state = e.state, ty = ty, v = v, lootId = c and c.lootId, to = c and c.to, reason = c and c.reason, envId = e.id }
+    end""", ns)
+    check(ob_info is not None and ob_info.ty == "loot" and ob_info.v == 2 and ob_info.lootId == "loot_1"
+          and ob_info.to == g_moon and ob_info.reason == "Testwin traded it to Testgrove after the raid.",
+          label, "outbox holds signed loot v2 correction", ob_info and dict(ob_info.items()))
+
+    # --- 6. Pending clears once the site accepts the edit (receipt + updated feed) ---
+    env_id = ob_info.envId
+    updated_loot = {"loot": [
+        {"id": "loot_1", "event": "ev_mc_1", "group": 1, "boss": "Ragnaros", "item": 17107,
+         "name": "Dragon's Blood Cape", "winner": g_moon, "wname": "Testgrove", "method": "MS",
+         "at": F.at(1, 20, 41), "ed": F.T0, "reason": "Testwin traded it to Testgrove after the raid."},
+        loot_body["loot"][1],
+    ]}
+    updated_receipts = {"receipts": [{"id": env_id, "type": "loot", "ok": True, "applied": 1, "entries": [], "at": F.T0}]}
+    sec_loot = F.section("loot", "guild", F.T0 + 10, updated_loot)
+    sec_rcpt = F.section("receipts", "guild", F.T0 + 10, updated_receipts)
+    ev(lua, """function(ns, s1, s2)
+      ns.feed.offer(s1, "file")
+      ns.feed.offer(s2, "file")
+      ns.feed.verifyNow()
+      ns.ui.redraw()
+    end""", ns, lua.table_from(sec_loot), lua.table_from(sec_rcpt))
+    check(ev(lua, "function(ns) return ns.loot.pendingHistoryEdits() end", ns) == 0,
+          label, "pending count clears after Accepted receipt")
+    check(body(ns, "hPendChip") is None or not shown(body(ns, "hPendChip")),
+          label, "pending chip hidden once site accepts edit")
+    check(text(body(ns, "h1W")) == "Testgrove" and shown(body(ns, "h1NI").img),
+          label, "accepted row keeps new holder and note icon for reason")
+    check(not text_problems(lua, ns), label, "History edit zero text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "History edit zero errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_history_edit_officer, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,
