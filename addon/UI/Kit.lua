@@ -1191,13 +1191,14 @@ function Canvas:edit(key, x, y, w, h, o)
       if sf.UpdateScrollChildRect then sf:UpdateScrollChildRect() end
       local viewH = sf:GetHeight() or 0
       if viewH <= 0 then return end
+      local range = sf:GetVerticalScrollRange() or 0
       local cur = sf:GetVerticalScroll() or 0
       local top = math.max(0, -cy)
       local bot = top + ch
       if top < cur then
-        sf:SetVerticalScroll(top)
+        sf:SetVerticalScroll(math.max(0, math.min(range, top)))
       elseif bot > cur + viewH then
-        sf:SetVerticalScroll(math.max(0, bot - viewH))
+        sf:SetVerticalScroll(math.max(0, math.min(range, bot - viewH)))
       end
     end)
   else

@@ -7269,9 +7269,56 @@ def t_history_edit_panel_layout(label):
     check_reason_and_bottom(lua_l, ns_l, "long-10-200chars")
     scroll_range = ev(lua_l, "function(ns) return ns.ui.lootPanel.c.w.heReasonBox.scroll:GetVerticalScrollRange() end", ns_l)
     check(scroll_range > 0, label, "long-10: 200-char reason scrolls inside fixed 52px box", scroll_range)
+    # Clicking container or scroll viewport focuses the multi-line EditBox, and OnCursorChanged keeps caret visible.
+    focus_and_caret = ev(lua_l, """function(ns)
+      local eb = ns.ui.lootPanel.c.w.heReason
+      local wrap = ns.ui.lootPanel.c.w.heReasonBox
+      local sf = wrap.scroll
+      eb:ClearFocus()
+      wrap:GetScript("OnMouseDown")(wrap)
+      local f1 = eb:HasFocus()
+      eb:ClearFocus()
+      sf:GetScript("OnMouseDown")(sf)
+      local f2 = eb:HasFocus()
+      sf:SetVerticalScroll(0)
+      local fn = eb:GetScript("OnCursorChanged")
+      fn(eb, 0, -64, 1, 14)
+      local sDown = sf:GetVerticalScroll()
+      fn(eb, 0, -4, 1, 14)
+      local sUp = sf:GetVerticalScroll()
+      return f1, f2, sDown, sUp
+    end""", ns_l)
+    check(focus_and_caret[0] and focus_and_caret[1], label, "long-10: clicking container or scroll focuses heReason", focus_and_caret)
+    check(focus_and_caret[2] > 0 and focus_and_caret[3] <= 4, label, "long-10: OnCursorChanged scrolls down and back up for caret", focus_and_caret)
     # Error shown: layout shifts cleanly and panel height grows to keep 14px bottom padding.
     ev(lua_l, "function(ns) ns.ui.state('loot').histEdit.err = 'Give a reason: 3 to 200 characters.' ns.ui.redraw() end", ns_l)
     check_reason_and_bottom(lua_l, ns_l, "long-10-error", expect_err=True)
+
+    # 2b. Characters linkString multi-line container: shows text, 4 borders on container, accepts selection/focus.
+    lua_b3, ns_b3 = F.build(label, "b3")
+    ls_eb = body(ns_b3, "linkString")
+    ls_box = body(ns_b3, "linkStringBox")
+    check(ls_box is not None and shown(ls_box) and all(shown(ls_box.edges[i]) for i in (1, 2, 3, 4)),
+          label, "b3: linkStringBox shows all 4 borders")
+    check(all(not shown(ls_eb.edges[i]) for i in (1, 2, 3, 4)),
+          label, "b3: linkString inner EditBox hides duplicate borders")
+    ls_txt = text(ls_eb)
+    check(ls_txt.startswith("!BF:link:v2:") and ls_eb.HasFocus(ls_eb), label, "b3: linkString shows text and has focus")
+    ls_refocus = ev(lua_b3, """function(eb, wrap)
+      eb:ClearFocus()
+      wrap:GetScript("OnMouseDown")(wrap)
+      return eb:HasFocus()
+    end""", ls_eb, ls_box)
+    check(ls_refocus, label, "b3: clicking linkStringBox focuses linkString")
+
+    # 2c. This raid footer: older summary fits uncut on d1 and stays clear of ml.
+    lua_d1, ns_d1 = F.build(label, "d1")
+    ml_fs = body(ns_d1, "ml")
+    old_fs = body(ns_d1, "older")
+    ml_r = rect(lua_d1, ml_fs)
+    old_r = rect(lua_d1, old_fs)
+    check(not old_fs.IsTruncated(old_fs) and not ml_fs.IsTruncated(ml_fs), label, "d1: ml and older both fit uncut")
+    check(ml_r[0] + ml_r[2] + 12 <= old_r[0] + 0.5, label, "d1: older stays clear of ml", ml_r, old_r)
 
     # 3. Review & send polish: stat cards span full body width and Needs-a-decision headers align with columns.
     lua_r, ns_r = F.build(label, "ml-d3")

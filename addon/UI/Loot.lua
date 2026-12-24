@@ -289,12 +289,20 @@ local function drawRaid(c, st, bw, bh)
     c:hline(key .. "L", 0, ry + 33, bw)
   end
   local ly = y + math.min(fit, #list - first) * 34 + 10
-  c:text("ml", mlLine(s), 0, ly, { size = 12, color = "ink3", w = bw - 260 })
+  local mlMax = math.max(120, bw - 260)
+  local ml = c:text("ml", mlLine(s), 0, ly, { size = 12, color = "ink3" })
+  local mlRawW = math.ceil(ml:GetStringWidth() or 0)
   local older = #list - first - fit
   if older > 0 then
     local names, seen = {}, {}
     for i = first + fit + 1, #list do local b = list[i].boss if b and not seen[b] then seen[b] = true names[#names + 1] = b end end
-    c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true, w = 252 })
+    local mlW = math.min(mlMax, mlRawW)
+    if mlRawW > mlMax then ml:SetWidth(mlMax) end
+    local olderMax = math.max(80, bw - mlW - 12)
+    local olderFs = c:text("older", ("%s · %s"):format(K.plural(older, "older row"), table.concat(names, ", ")), bw, ly, { size = 12, color = "ink3", right = true })
+    if math.ceil(olderFs:GetStringWidth() or 0) > olderMax then olderFs:SetWidth(olderMax) end
+  elseif mlRawW > bw then
+    ml:SetWidth(bw)
   end
 end
 
