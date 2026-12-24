@@ -1,8 +1,8 @@
--- Loot (mockups addon-loot-v1 d2, d2-override, d3; d1 from the first round): where each item went this raid, the
--- decision panel (Wishlist rank, MS roll, OS roll, Council, Bank, Disenchant; rolls heard; destination; Give / Save only),
--- the outcome override with its required reason, and Review & send (only what still needs a decision, then every
--- override with its reason). Everyone sees their raid's list read-only; the master looter, the raid leader and officers
--- edit and send (Q7/Q8). The rules themselves live in MasterLoot.lua.
+-- Loot (mockups addon-loot-v1 d2, d3; d1 from the first round; no-override edit flow): where each item went this raid,
+-- the decision panel (Wishlist rank, MS roll, OS roll, Council, Bank, Disenchant; rolls heard; destination; Give / Save
+-- only, with a required note as the reason when changing a recorded destination), and Review & send (only what still
+-- needs a decision, then every override with its reason). Everyone sees their raid's list read-only; the master looter,
+-- the raid leader and officers edit and send (Q7/Q8). The rules themselves live in MasterLoot.lua.
 local ADDON, ns = ...
 local UI = ns.ui
 local K = UI.K
@@ -24,7 +24,7 @@ local OPTIONS = {
   { "disenchant", "Disenchant", "To the enchanter." },
 }
 local FROM_METHOD = { MS = "ms-roll", OS = "os-roll", COUNCIL = "council", BANK = "bank", DE = "disenchant" }
-local ERR = { reason = "Changing a recorded decision is an override: use Override… and type a reason.",
+local ERR = { reason = "Give a reason in the note (3 to 200 characters).",
   ["no-priority"] = "No wishlist priority: an ordinary item goes to this character only as an MS or OS roll.",
   council = "Council is for council items only, and a council item takes only the council's choice.",
   absent = "The council's choice must be in the raid.", boe = "Bank takes only items that bind when equipped.",
@@ -61,7 +61,7 @@ function page.right(c, x, y, st)
   if st.tab ~= "raid" and st.tab ~= nil then return end
   local s = api("loot", "current")
   if canSend() then
-    local _, w = c:button("addRow", x, y, "Add an item", { sm = true, right = true, mid = 26, onClick = function() st.edit = { k = false, note = "" } st.override = nil UI.redraw() end })
+    local _, w = c:button("addRow", x, y, "Add an item", { sm = true, right = true, mid = 26, onClick = function() st.edit = { k = false, note = "" } UI.redraw() end })
     x = x - w - 8
   end
   local n = s and waiting(s) or 0
@@ -246,7 +246,7 @@ local function drawRaid(c, st, bw, bh)
     y = y + 34 -- the line under the table (master looter, threshold) sits below the message
   end
   local edit = canSend()
-  local selK = (st.edit and st.edit.k) or (st.override and st.override.k)
+  local selK = st.edit and st.edit.k
   for i = 1, math.min(fit, #list - first) do
     local r = list[first + i]
     local key = "r" .. i
@@ -320,7 +320,6 @@ function UI.editLoot(k, decision)
   local savedDecision = r.decision or FROM_METHOD[r.method or ""]
   local hasSaved = (savedDecision ~= nil) or (r.winner ~= nil) or (r.wname ~= nil)
   local dec = decision or savedDecision
-  st.override = nil
   st.edit = { k = k, winner = r.winner, wname = name, wclass = class, decision = dec, note = r.note or "" }
   if dec == "bank" or dec == "disenchant" then
     local who = (r.decision == dec and r.wname) or api("ml", dec == "bank" and "banker" or "enchanter")
@@ -346,29 +345,25 @@ function UI.editLoot(k, decision)
   st.tab = "raid"
   UI.show("loot")
 end
-function UI.overrideLoot(k)
-  local st = UI.state("loot")
-  local r = findRow(k)
-  if not r then return end
-  st.edit = nil
-  st.override = { k = k, reason = "" }
-  st.tab = "raid"
-  UI.show("loot")
-end
-
--- Characters to pick from: the item's line for Wishlist rank, else the rolls heard and the raid.
+-- Characters to pick from: the item's line for Wishlist rank on an undecided row, else the recorded winner (if any),
+-- rolls heard and the raid.
 local function candidates(r, decision)
   local out, seen = {}, {}
   local function add(name, class, guid)
     local key = name and (fkey(name) or name)
     if name and not seen[key] then seen[key] = true out[#out + 1] = { name = name, class = class, guid = guid } end
   end
-  if decision == "rank-roll" and r and r.item then
+  local decided = r and (r.decision or r.winner or r.wname)
+  if decision == "rank-roll" and not decided and r and r.item then
     local line = api("ml", "line", r.item)
     for _, rk in ipairs((line and line.ranks) or {}) do
       for _, x in ipairs(rk.raiders) do add(x.name, x.class, x.guid) end
     end
     return out
+  end
+  if decided and r.wname and r.decision ~= "bank" and r.decision ~= "disenchant" then
+    local g, cl = api("loot", "member", r.wname)
+    add(r.wname, cl or K.charClass(r.winner), r.winner or g)
   end
   for _, x in ipairs((r and (api("loot", "rollsFor", r.k) or r.rolls)) or {}) do
     if x.kind ~= "Pass" then local g, cl = api("loot", "member", x.name) add(x.name, cl, x.guid or g) end
@@ -386,7 +381,43 @@ local function candidates(r, decision)
   return out
 end
 
--- The decision panel and the override dialog sit in their own frame right of the window, where the mockup puts them
+local function recordedDest(r)
+  if not r then return nil end
+  if r.decision == "bank" or (not r.decision and r.method == "BANK" and not r.winner and not r.wname) then
+    return "bank", "Guild bank"
+  end
+  if r.decision == "disenchant" or (not r.decision and r.method == "DE" and not r.winner and not r.wname) then
+    return "disenchant", "Disenchant"
+  end
+  local name = winnerOf(r)
+  if name then return "player", name end
+  if r.decision then return "player", r.wname or K.charName(r.winner) end
+  return nil
+end
+
+local function currentDest(e)
+  if not e then return "none", nil end
+  if e.decision == "bank" then return "bank", "Guild bank" end
+  if e.decision == "disenchant" then return "disenchant", "Disenchant" end
+  if e.wname and e.wname ~= "" then return "player", e.wname end
+  return "none", nil
+end
+
+local function isDestChanged(r, e)
+  local rk, rn = recordedDest(r)
+  if not rk then return false end
+  local ck, cn = currentDest(e)
+  if ck == "none" then return false end
+  if rk ~= ck then return true end
+  if rk == "player" then
+    local fr, fc = fkey(rn), fkey(cn)
+    if fr and fc then return fr ~= fc end
+    return rn ~= cn
+  end
+  return false
+end
+
+-- The decision panel sits in its own frame right of the window, where the mockup puts it
 -- (16 px from its right edge, level with its top). UI.lootPanel; its canvas is UI.lootPanel.c.
 local PW = 460
 local function panelFrame()
@@ -518,6 +549,12 @@ local function drawEdit(o, st)
       y = y + 6
     end
   end
+  local recKind, recDest = recordedDest(r)
+  local hasRecorded = recKind ~= nil
+  local curKind, curDest = currentDest(e)
+  local destChanged = isDestChanged(r, e)
+  local noteReasonOk = (not destChanged) or (api("ml", "reason", e.note or "") ~= nil)
+  local destMissing = hasRecorded and curKind == "none"
   -- decision options
   o:text("edDecL", "Decision", ix, y, { size = 12.5, color = "ink" })
   y = y + 20
@@ -559,6 +596,13 @@ local function drawEdit(o, st)
         elseif prev == "bank" or prev == "disenchant" then
           e.wname, e.winner, e.wclass = nil, nil, nil
         end
+      elseif prev == "bank" or prev == "disenchant" then
+        if recKind == "player" and recDest then
+          local g, cl = api("loot", "member", recDest)
+          e.wname, e.winner, e.wclass = recDest, (r and r.winner) or g, cl or (r and K.charClass(r.winner))
+        else
+          e.wname, e.winner, e.wclass = nil, nil, nil
+        end
       end
       e.err = nil
       UI.redraw()
@@ -570,26 +614,70 @@ local function drawEdit(o, st)
   local fixed = e.decision == "bank" or e.decision == "disenchant"
   local list = candidates(r, e.decision)
   local destText = e.wname or (fixed and "Not set: you give it by hand" or "Pick the destination")
-  o:dropdown("edWinner", ix, y + 20, iw, 28, { class = e.wname and e.wclass, text = destText, color = e.wname and K.classHex(e.wclass) or "ink3", disabled = fixed,
+  o:dropdown("edWinner", ix, y + 20, iw, 28, { class = e.wname and e.wclass, text = destText, color = e.wname and K.classHex(e.wclass) or "ink3", disabled = fixed, focus = destChanged,
     onClick = function(self)
       local items = {}
       for _, cnd in ipairs(list) do items[#items + 1] = { text = cnd.name, value = cnd.name, on = cnd.name == e.wname, cnd = cnd } end
       if #items == 0 then items[1] = { text = "Nobody in your raid", disabled = true } end
-      K.openMenu(self, items, function(_, it) e.wname, e.winner, e.wclass = it.cnd.name, it.cnd.guid, it.cnd.class UI.redraw() end)
+      K.openMenu(self, items, function(_, it) e.wname, e.winner, e.wclass = it.cnd.name, it.cnd.guid, it.cnd.class e.err = nil UI.redraw() end)
     end })
   y = y + 20 + 28 + 10
-  o:text("edNoteL", "Note " .. K.paint("ink3", "· optional, visible to members once wishlists lock"), ix, y, { size = 12, color = "ink2" })
-  local eb = o:edit("edNote", ix, y + 20, iw, 26, { placeholder = "e.g. traded after the raid", maxLetters = 140,
-    onChange = function(t, user) if user then e.note = t end end })
+  if destChanged then
+    local nl = o:text("edNoteL", "Note " .. K.paint("gold", "· required: why it changes"), ix, y, { size = 12, color = "ink2" })
+    local nr = o:text("edNoteR", "Visible to members once wishlists lock", ix + iw, y, { size = 11, color = "ink3", right = true })
+    if math.ceil(nl:GetStringWidth()) + 8 + math.ceil(nr:GetStringWidth()) > iw then
+      nr:ClearAllPoints()
+      nr:SetPoint("TOPLEFT", o.frame, "TOPLEFT", ix, -(y + 16))
+      nr:SetJustifyH("LEFT")
+      y = y + 16
+    end
+  else
+    o:text("edNoteL", "Note " .. K.paint("ink3", "· optional, visible to members once wishlists lock"), ix, y, { size = 12, color = "ink2" })
+  end
+  local notePh = "e.g. traded after the raid"
+  if destChanged then
+    local toLabel = curDest or "the new destination"
+    notePh = recDest and ("Why " .. toLabel .. " gets it instead of " .. recDest) or ("Why " .. toLabel .. " gets it")
+  end
+  local eb = o:edit("edNote", ix, y + 20, iw, 26, { placeholder = notePh, maxLetters = 140, focusLook = destChanged and not noteReasonOk,
+    onChange = function(t, user)
+      if not user then return end
+      e.note = t
+      e.err = nil
+      if destChanged then
+        local nowOk = api("ml", "reason", t) ~= nil
+        if nowOk ~= noteReasonOk then
+          UI.redraw()
+        else
+          for _, key in ipairs({ "edGive", "edSave" }) do
+            K.setButtonEnabled(o.w[key], nowOk and not destMissing)
+          end
+          if not nowOk and o.w.edNoteHelp then
+            local trimmed = (t or ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+            o.w.edNoteHelp:SetText(trimmed == "" and "Save only stays off until the note says why."
+              or "Save only stays off until the note says why (at least 3 characters).")
+          end
+        end
+      end
+    end })
   if eb:GetText() ~= (e.note or "") then eb:SetText(e.note or "") end
-  y = y + 20 + 26 + 10
+  y = y + 20 + 26 + 6
+  if destChanged and not noteReasonOk then
+    local trimmed = (e.note or ""):gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    local helpText = trimmed == "" and "Save only stays off until the note says why."
+      or "Save only stays off until the note says why (at least 3 characters)."
+    local hf = o:text("edNoteHelp", helpText, ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true })
+    y = y + math.ceil(hf:GetHeight()) + 6
+  else
+    y = y + 4
+  end
   -- Skipping the order (rules 8.2 and 9): a first decision that passes over listed raiders who haven't passed, or a
-  -- wishlist rank below the best one left, is an override and takes a reason, as in the override dialog.
+  -- wishlist rank below the best one left, is an override and takes a reason.
   local addId = (not r) and tonumber((e.itemText or ""):match("item:(%d+)") or (e.itemText or ""):match("^%s*(%d+)%s*$")) or nil
-  local skip = (r and not r.decision and e.decision and api("ml", "needsReason", r.k, e.decision, e.wname) and api("ml", "skipsOrder", r.k, e.decision, e.wname))
+  local skip = (r and not hasRecorded and e.decision and api("ml", "needsReason", r.k, e.decision, e.wname) and api("ml", "skipsOrder", r.k, e.decision, e.wname))
     or (not r and addId and e.decision and api("ml", "skipsOrderItem", addId, e.decision, e.wname))
     or nil
-  local reasonOk = not skip or api("ml", "reason", e.reason or "") ~= nil
+  local reasonOk = (not skip or api("ml", "reason", e.reason or "") ~= nil) and noteReasonOk and (not destMissing)
   if skip then
     o:text("edReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
     o:text("edReasonR", "Shown in the public loot record on the website", ix + iw, y, { size = 11.5, color = "ink3", right = true })
@@ -625,6 +713,22 @@ local function drawEdit(o, st)
     y = y + math.ceil(fs:GetHeight()) + 10
   end
   local function decided() return { decision = e.decision, name = e.wname, reason = skip and e.reason or nil } end
+  local function saveExisting()
+    local ok, err = true, nil
+    if destChanged then
+      local dest = (e.decision == "bank" or e.decision == "disenchant") and e.decision or e.wname
+      local kind = (e.decision == "os-roll") and "os" or nil
+      ok, err = api("ml", "override", r.k, dest, e.note, kind)
+    elseif hasRecorded then
+      ok = true
+    elseif e.decision then
+      ok, err = api("ml", "record", r.k, decided())
+    elseif e.wname then
+      ok, err = api("loot", "edit", r.k, { winner = e.winner, wname = e.wname })
+    end
+    if ok and (e.note or "") ~= (r.note or "") then api("loot", "edit", r.k, { note = e.note }) end
+    return ok, err
+  end
   if e.err then
     local fs = o:text("edErr", e.err, ix, y, { size = 11.5, color = "bad", w = iw, wrap = true })
     y = y + math.ceil(fs:GetHeight()) + 6
@@ -633,10 +737,9 @@ local function drawEdit(o, st)
   local slot = r and slotOf(r.k)
   local giveTo = e.wname
   local showGive = (r and slot and giveTo and api("ml", "inRaid", giveTo)) and true or false
-  local showOver = (r and (r.decision or r.winner)) and true or false
 
   -- Measure fixed-width footer buttons first so the primary "Give to <Name>" button can be capped & ellipsized
-  -- without ever colliding with Save only, Override… or Remove.
+  -- without ever colliding with Save only or Remove.
   local rw = 0
   if r then
     local _, w_ = o:button("edRemove", ix + iw, fy, "Remove", { variant = "danger", right = true, onClick = function()
@@ -677,17 +780,15 @@ local function drawEdit(o, st)
 
   local gap = 8
   local swEst = btnWidth(saveLabel)
-  local owEst = showOver and btnWidth("Override…") or 0
   local rightReserved = rw > 0 and (rw + gap) or 0
-  local leftFixed = swEst + (showOver and (gap + owEst) or 0)
+  local leftFixed = swEst
   local bx = ix
 
   if showGive then
     local maxGiveW = math.max(72, iw - rightReserved - leftFixed - gap)
     local giveLabel = fitLabel("Give to " .. giveTo, maxGiveW)
     local _, gw = o:button("edGive", bx, fy, giveLabel, { variant = "pri", disabled = not reasonOk, onClick = function()
-      local ok, err = true, nil
-      if e.decision then ok, err = api("ml", "record", r.k, decided()) end
+      local ok, err = saveExisting()
       if not ok then e.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") UI.redraw() return end
       api("loot", "give", slot, giveTo)
       st.edit = nil
@@ -695,16 +796,9 @@ local function drawEdit(o, st)
     end })
     bx = bx + gw + gap
   end
-  local _, sw = o:button("edSave", bx, fy, saveLabel, { variant = showGive and "ghost" or "pri", disabled = not reasonOk, onClick = function()
+  o:button("edSave", bx, fy, saveLabel, { variant = showGive and "ghost" or "pri", disabled = not reasonOk, onClick = function()
     if r then
-      local ok, err = true, nil
-      if e.decision then
-        if e.decision == r.decision and e.wname == r.wname then ok = true
-        else ok, err = api("ml", "record", r.k, decided()) end
-      elseif e.wname then
-        ok, err = api("loot", "edit", r.k, { winner = e.winner, wname = e.wname })
-      end
-      if ok and (e.note or "") ~= (r.note or "") then api("loot", "edit", r.k, { note = e.note }) end
+      local ok, err = saveExisting()
       if ok then st.edit = nil else e.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") end
     else
       e.err = nil
@@ -740,90 +834,8 @@ local function drawEdit(o, st)
     end
     UI.redraw()
   end })
-  bx = bx + sw + gap
-  if showOver then
-    local k = r.k
-    o:button("edOverride", bx, fy, "Override…", { variant = "ghost", onClick = function() UI.overrideLoot(k) end })
-  end
   local h = fy + 26 + 14 - y0
   panelBox(o, x0, y0, w, h)
-end
-
--- d2-override: a different destination after a rank or roll decision; the reason is required (3-200 characters).
-local function drawOverride(o, st)
-  local v = st.override
-  local r = findRow(v.k)
-  if not r then st.override = nil return end
-  local x0, y0 = panelPos()
-  local w = PW
-  local ix, iw = x0 + 16, w - 32
-  o:text("ovTitle", "Override the outcome", ix, y0 + 14, { size = 14, color = "gold", mid = 22 })
-  o:button("ovClose", x0 + w - 16, y0 + 14, "x", { variant = "ghost", w = 22, h = 22, right = true, close = true, onClick = function() st.override = nil UI.redraw() end })
-  o:hline("ovTL", x0, y0 + 48, w)
-  local y = y0 + 60
-  o:icon("ovIcon", ix, y, 22, r.icon or K.TEX.question)
-  o:text("ovItem", "[" .. (r.name or "?") .. "]", ix + 30, y, { size = 13, color = K.qualityHex(r.quality), mid = 22, w = iw - 30 })
-  o:itemHit("ovItemTip", ix, y, iw, 22, {
-    k = r.k, link = r.link, item = r.item, name = r.name, quality = r.quality,
-  })
-  y = y + 32
-  local was = r.wname or (r.decision == "bank" and "the bank") or (r.decision == "disenchant" and "the enchanter") or "nobody"
-  local how = decisionText(r)
-  local verb = (r.decision == "rank-roll" and r.roll) and "The roll gave" or "The decision gave"
-  local _, bh = o:banner("ovInfo", ix, y, iw, "info", nil, ("%s %s (%s). You are changing it."):format(verb, K.paint("ink", was), how:lower()))
-  y = y + bh + 12
-  o:text("ovDestL", "New destination", ix, y, { size = 12.5, color = "ink" })
-  local dest = v.wname or v.dest
-  local destLabel = (v.dest == "bank" and "Guild bank (the banker)") or (v.dest == "disenchant" and "Disenchant (the enchanter)") or v.wname or "Pick the new destination"
-  o:dropdown("ovDest", ix, y + 20, iw, 28, { class = v.wname and v.wclass, text = destLabel, color = dest and (v.wname and K.classHex(v.wclass) or "ink") or "ink3",
-    onClick = function(self)
-      local items = {}
-      for _, cnd in ipairs(candidates(r, "ms-roll")) do if cnd.name ~= r.wname then items[#items + 1] = { text = cnd.name, value = cnd.name, on = cnd.name == v.wname, cnd = cnd } end end
-      items[#items + 1] = { sep = true }
-      if api("ml", "isBoe", r.item, r.link) == true and r.decision ~= "bank" then items[#items + 1] = { text = "Guild bank (the banker)", value = "bank" } end
-      if r.decision ~= "disenchant" then items[#items + 1] = { text = "Disenchant (the enchanter)", value = "disenchant" } end
-      K.openMenu(self, items, function(val, it)
-        if it and it.cnd then v.wname, v.winner, v.wclass, v.dest = it.cnd.name, it.cnd.guid, it.cnd.class, nil
-        else v.dest, v.wname = val, nil end
-        UI.redraw()
-      end)
-    end })
-  y = y + 20 + 28 + 8
-  -- a destination without wishlist priority gets an ordinary item only as MS / OS
-  if v.wname and api("ml", "isCouncil", r.item) ~= true and not api("ml", "hasPriority", v.wname) then
-    o:text("ovKindL", v.wname .. " has no wishlist priority: recorded as", ix, y, { size = 12, color = "warn", mid = 24 })
-    o:seg("ovKind", ix + iw, y, { { "MS roll", nil, "ms" }, { "OS roll", nil, "os" } }, v.kind or "ms", { right = true, onPick = function(val) v.kind = val UI.redraw() end })
-    y = y + 32
-  end
-  o:text("ovReasonL", "Reason · required", ix, y, { size = 12.5, color = "ink" })
-  o:text("ovReasonR", "Shown in the public loot record on the website", ix + iw, y, { size = 11.5, color = "ink3", right = true })
-  local valid = api("ml", "reason", v.reason or "") ~= nil and dest ~= nil
-  local eb = o:edit("ovReason", ix, y + 20, iw, 30, { maxLetters = 400, placeholder = "Why the outcome changes", focusLook = true,
-    onChange = function(t, user)
-      if not user then return end
-      v.reason = t
-      local ok = api("ml", "reason", t) ~= nil and (v.wname or v.dest) ~= nil
-      K.setButtonEnabled(o.w.ovSave, ok)
-    end })
-  if eb:GetText() ~= (v.reason or "") then eb:SetText(v.reason or "") end
-  y = y + 20 + 30 + 10
-  if v.err then
-    local fs = o:text("ovErr", v.err, ix, y, { size = 11.5, color = "bad", w = iw, wrap = true })
-    y = y + math.ceil(fs:GetHeight()) + 6
-  end
-  local _, w1 = o:button("ovSave", ix, y, "Save override", { variant = "pri", disabled = not valid, onClick = function()
-    local ok, err = api("ml", "override", r.k, v.dest or v.wname, v.reason, v.kind)
-    if ok then st.override = nil else v.err = ERR[err or ""] or ("Not saved (" .. tostring(err) .. ").") end
-    UI.redraw()
-  end })
-  local _, w2 = o:button("ovCancel", ix + w1 + 8, y, "Cancel", { variant = "ghost", onClick = function() st.override = nil UI.redraw() end })
-  o:text("ovSub", "Save is off until a reason is typed", ix + w1 + w2 + 22, y, { size = 11.5, color = "ink3", mid = 26,
-    w = iw - w1 - w2 - 22, wrap = true })
-  y = y + 26 + 12
-  local fs = o:text("ovHelp", "3 to 200 characters. The reason is kept with the row, shown in the tracker and Review & send, sent to the site with the upload and shown in the public loot record on the website. The site strikes through the entry of whoever the item is recorded for.",
-    ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
-  y = y + math.ceil(fs:GetHeight()) + 14
-  panelBox(o, x0, y0, w, y - y0)
 end
 
 -- ---------------------------------------------------------------- d3: review & send
@@ -1068,7 +1080,7 @@ function UI.editHistoryLoot(r)
   local pe = api("loot", "historyEditFor", r)
   local recorded = api("loot", "historyHolderOf", r) or { kind = "char", guid = r.winner, name = r.wname or K.charName(r.winner) or "?", class = K.charClass(r.winner) }
   local sel = pe and { kind = pe.toKind, guid = pe.toGuid, name = pe.toName, class = pe.toClass } or recorded
-  st.edit, st.override = nil, nil
+  st.edit = nil
   st.histEdit = {
     key = key,
     row = r,
@@ -1522,7 +1534,7 @@ end
 
 function page.onTab(st)
   st.scroll, st.markErr = 0, nil
-  st.edit, st.override, st.histEdit = nil, nil, nil
+  st.edit, st.histEdit = nil, nil
   if UI.lootPanel then UI.lootPanel:Hide() end
 end
 function page.render(c, st, bw, bh, o, ow, oh)
@@ -1545,15 +1557,15 @@ function page.render(c, st, bw, bh, o, ow, oh)
     end
   else
     drawRaid(c, st, bw, bh)
-    if (st.override or st.edit) and canSend() then
+    if st.edit and canSend() then
       local f = panelFrame()
       local pc = f.c
       pc:begin()
-      if st.override then st.edit = nil drawOverride(pc, st) else drawEdit(pc, st) end
+      drawEdit(pc, st)
       pc:finish()
-      if st.override or st.edit then f:Show() else f:Hide() end
+      if st.edit then f:Show() else f:Hide() end
     else
-      st.edit, st.override = nil, nil
+      st.edit = nil
       if UI.lootPanel then UI.lootPanel:Hide() end
     end
   end

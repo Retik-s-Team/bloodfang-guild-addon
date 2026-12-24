@@ -45,7 +45,7 @@ def foot(ns, key):
 
 
 def panel(ns, key):
-    """The loot decision panel and override dialog (right of the window, mockups d2 and d2-override)."""
+    """The loot decision/edit side panel (right of the window, mockup d2)."""
     p = ns.ui.lootPanel
     return p.c.w[key] if p is not None else None
 
@@ -1519,7 +1519,7 @@ def t_ml_prompt(label):
 
 
 def t_ml_tracker(label):
-    """R-UI4 (d2, d2-override): decisions on This raid, the decision panel with the live MS / OS roll, and the override."""
+    """R-UI4 (d2): decisions on This raid, the edit panel with live MS / OS roll, and destination-change note-as-reason."""
     lua, ns = F.build(label, "ml-d2")
     win = rect(lua, ns.ui.win)
     pnl = rect(lua, ns.ui.lootPanel)
@@ -1543,30 +1543,46 @@ def t_ml_tracker(label):
     check(text(panel(ns, "edO1D")) == "Off: no list here has it." and text(panel(ns, "edO5D")) == "Bind-on-equip only. To the banker, Testtide.", label, "d2 rules")
     check(text(panel(ns, "edWinner").label) == "Testtotem" and text(panel(ns, "edGive").label) == "Give to Testtotem", label, "d2 destination, Give")
     check(text(panel(ns, "edSave").label) == "Save only" and shown(panel(ns, "edRemove")), label, "d2 Save only, Remove")
-    # Bank isn't offered for bind on pickup: the cape's panel
+    # Decided row: no Override… button; Save only and Remove remain.
     k = F.row_k(lua, ns, F.CAPE)
     ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k)
-    check(shown(panel(ns, "edOverride")), label, "d2 Override… on a decided row")
+    check(panel(ns, "edOverride") is None or not shown(panel(ns, "edOverride")), label, "d2 no Override… button on a decided row")
+    check(shown(panel(ns, "edSave")) and shown(panel(ns, "edRemove")), label, "d2 decided row keeps Save only and Remove")
     lua, ns = F.build(label, "ml-d2-override")
-    check(text(panel(ns, "ovTitle")) == "Override the outcome" and text(panel(ns, "ovItem")) == "[Arcanist Leggings]", label, "d2-override head")
-    check("The roll gave" in text(panel(ns, "ovInfo").label) and "Testfrost" in text(panel(ns, "ovInfo").label) and "(rank 2 roll · 61)" in text(panel(ns, "ovInfo").label),
-          label, "d2-override what it changes", text(panel(ns, "ovInfo").label))
-    check(text(panel(ns, "ovDest").label) == "Testcurse" and text(panel(ns, "ovReasonR")) == "Shown in the public loot record on the website", label, "d2-override destination, public reason")
-    sv = panel(ns, "ovSave")
-    check(sv.IsEnabled(sv) and text(panel(ns, "ovSub")) == "Save is off until a reason is typed", label, "d2-override Save on with a reason")
-    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.ovReason eb:SetFocus() eb:SetText('') E2E_TYPE(eb, 'no') end", ns)
-    check(not sv.IsEnabled(sv), label, "d2-override Save off with 2 characters")
-    ev(lua, "function(ns, t) local eb = ns.ui.lootPanel.c.w.ovReason eb:SetText('') E2E_TYPE(eb, t) end", ns, "Testfrost left the raid before the item was given.")
+    check(text(panel(ns, "edItem")) == "[Arcanist Leggings]", label, "d2-override edit item head")
+    check(text(panel(ns, "edWinner").label) == "Testcurse"
+          and "required: why it changes" in text(panel(ns, "edNoteL"))
+          and text(panel(ns, "edNoteR")) == "Visible to members once wishlists lock",
+          label, "d2-override destination changed, required note labels", text(panel(ns, "edNoteL")), text(panel(ns, "edNoteR")))
+    sv = panel(ns, "edSave")
+    check(sv.IsEnabled(sv) and (panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp"))),
+          label, "d2-override Save only enabled with filled note and no helper line")
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() eb:SetText('') E2E_TYPE(eb, 'no') end", ns)
+    check(not sv.IsEnabled(sv) and shown(panel(ns, "edNoteHelp")), label, "d2-override Save only off with 2 characters")
+    ev(lua, "function(ns, t) local eb = ns.ui.lootPanel.c.w.edNote eb:SetText('') E2E_TYPE(eb, t) end", ns, "Testfrost left the raid before the item was given.")
+    check(sv.IsEnabled(sv), label, "d2-override Save only re-enabled with 3+ characters")
     click(sv)
     k = F.row_k(lua, ns, 16796)
-    r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason end", ns, k)
-    check(tuple(r) == ("override", "Testcurse", "Testfrost", "Testfrost left the raid before the item was given."), label, "d2-override saved", tuple(r))
+    r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason, r.note end", ns, k)
+    check(tuple(r) == ("override", "Testcurse", "Testfrost", "Testfrost left the raid before the item was given.", "Testfrost left the raid before the item was given."),
+          label, "d2-override saved with note as reason", tuple(r))
     cells = {text(body(ns, "r%dItN" % i)): text(body(ns, "r%dM" % i)) for i in range(1, 9) if body(ns, "r%dItN" % i) is not None}
     check(cells["[Arcanist Leggings]"] == "Override · was Testfrost", label, "d2-override shows on This raid", cells["[Arcanist Leggings]"])
     check(not shown(ns.ui.lootPanel), label, "d2-override closed")
-    # a destination without wishlist priority: recorded as MS / OS
-    ev(lua, "function(ns, k) ns.ui.overrideLoot(k) local st = ns.ui.state('loot') st.override.wname, st.override.wclass = 'Teststorm', 'SHAMAN' ns.ui.redraw() end", ns, k)
-    check(shown(panel(ns, "ovKindL")) and text(panel(ns, "ovKindL")).startswith("Teststorm has no wishlist priority"), label, "d2-override no priority: MS / OS only")
+    # a destination without wishlist priority: recorded as MS / OS with reason when saved via edit panel
+    ev(lua, """function(ns, k)
+      ns.ui.editLoot(k)
+      local st = ns.ui.state('loot')
+      st.edit.decision = 'os-roll'
+      st.edit.wname, st.edit.wclass = 'Teststorm', 'SHAMAN'
+      st.edit.winner = ns.loot.member('Teststorm')
+      st.edit.note = 'Testcurse traded it to Teststorm for off-spec.'
+      ns.ui.redraw()
+    end""", ns, k)
+    click(panel(ns, "edSave"))
+    r2 = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.method, r.wname, r.overFrom, r.reason end", ns, k)
+    check(tuple(r2) == ("os-roll", "OS", "Teststorm", "Testcurse", "Testcurse traded it to Teststorm for off-spec."),
+          label, "d2-override no priority: recorded as OS roll with reason", tuple(r2))
 
 
 def t_ml_skip_reason(label):
@@ -4626,7 +4642,7 @@ def t_ml_edit_and_rolls(label):
     check(got == [("Otherchar Surname", "MS", 65), ("Testchar Surname", "MS", 42)], label,
           "rollsFor deduplicates surnames keeping meaningful roll over Pass", got)
 
-    # 8: Edit dialog footer buttons (Give to <Long Name>, Save only, Override…, Remove) never overlap
+    # 8: Edit dialog footer buttons (Give to <Long Name>, Save only, Remove) never overlap and have no Override…
     long_name = "Testlongcharactername Surname"
     ev(lua, """function(ns, k, lname)
       local r = ns.loot.row(k)
@@ -4636,8 +4652,9 @@ def t_ml_edit_and_rolls(label):
       ns.ml.inRaid = function(n) if n == lname then return true end return origInRaid(n) end
       ns.ui.editLoot(k)
     end""", ns, k_bind, long_name)
-    btns = [panel(ns, key) for key in ("edGive", "edSave", "edOverride", "edRemove")]
-    check(all(shown(b) for b in btns), label, "edit footer all 4 buttons shown")
+    check(panel(ns, "edOverride") is None or not shown(panel(ns, "edOverride")), label, "edit footer has no Override button")
+    btns = [panel(ns, key) for key in ("edGive", "edSave", "edRemove")]
+    check(all(shown(b) for b in btns), label, "edit footer all 3 buttons shown")
     rs = [rect(lua, b) for b in btns]
     for i in range(len(rs)):
         for j in range(i + 1, len(rs)):
@@ -6432,7 +6449,7 @@ def t_item_tooltips_popups(label):
 def t_item_tooltips_loot_window(label):
     """Every item surface in the main Loot window shows a hover GameTooltip:
     This raid rows (with Recording & Reason text tooltips preserved, row recycle hides stale tip),
-    Edit side panel & Override side panel (keyboard focus preserved, anchor flips left when near right edge),
+    Edit side panel (keyboard focus preserved, anchor flips left when near right edge),
     Review & send (Needs a decision + Overrides), and History (with Note text tooltip preserved)."""
     lua, ns = F.build(label, "ml-d2")
     g = lua.globals()
@@ -6495,23 +6512,7 @@ def t_item_tooltips_loot_window(label):
           label, "Add an item panel has no edItemTip")
     click(panel(ns, "edClose"))
 
-    # --- 3. Loot Override side panel ---
-    ev(lua, "function(ns) ns.ui.overrideLoot(ns.loot.current().rows[1].k) end", ns)
-    ov_tip = panel(ns, "ovItemTip")
-    check(shown(ov_tip) and rect_covers(rect(lua, ov_tip), rect(lua, panel(ns, "ovIcon").frame))
-          and rect_covers(rect(lua, ov_tip), rect(lua, panel(ns, "ovItem")))
-          and not rects_overlap(rect(lua, ov_tip), rect(lua, panel(ns, "ovClose"))),
-          label, "Override panel ovItemTip covers icon+name and avoids Close button")
-    ov_eb = panel(ns, "ovReason")
-    ov_eb.SetFocus(ov_eb)
-    g.E2E_ENTER(ov_tip)
-    check(tip.IsVisible(tip) and tip_source(lua) == "itemID" and "18815" in text(tip.GetLine(tip, 1)),
-          label, "Override panel item tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
-    check(ov_eb.HasFocus(ov_eb), label, "hovering ovItemTip does not break keyboard focus on ovReason")
-    click(panel(ns, "ovClose"))
-    check(not tip.IsVisible(tip), label, "closing Override panel hides tooltip")
-
-    # --- 4. Loot > Review & send (Needs a decision + Overrides) ---
+    # --- 3. Loot > Review & send (Needs a decision + Overrides) ---
     ev(lua, "function(ns) ns.ui.show('loot', { tab = 'review' }) end", ns)
     nd_tip = body(ns, "nd1ItTip")
     check(shown(nd_tip) and rect_covers(rect(lua, nd_tip), rect(lua, body(ns, "nd1ItI").frame))
@@ -6560,7 +6561,7 @@ def t_item_tooltips_loot_window(label):
 
 
 def t_this_raid_edit_button(label):
-    """Loot > This raid replaces the per-row pen icon with a gold 'Edit' button and keeps Save only, Override..., Remove."""
+    """Loot > This raid replaces the per-row pen icon with a gold 'Edit' button and keeps Save only and Remove (no Override...)."""
     lua, ns = F.build(label, "ml-d2")
     ns.ui.show("loot", lua.table_from({"tab": "raid"}))
     btn = body(ns, "r1E")
@@ -6568,7 +6569,7 @@ def t_this_raid_edit_button(label):
     check(text(btn.label) == "Edit", label, "This raid edit button says 'Edit'", text(btn.label))
     check(btn.variant == "gold", label, "This raid edit button uses gold variant", btn.variant)
     check(btn.pen is None or not shown(btn.pen), label, "This raid edit button has no pen icon")
-    # Clicking Edit on a decided row opens the This raid edit panel with Save only, Override..., and Remove intact.
+    # Clicking Edit on a decided row opens the This raid edit panel with Save only and Remove, and no Override... button.
     decided_btn = None
     for idx in range(1, 10):
         s_chip = body(ns, "r%dS" % idx)
@@ -6581,15 +6582,156 @@ def t_this_raid_edit_button(label):
     check(shown(panel(ns, "edBox")), label, "This raid edit panel opens on Edit click")
     check(shown(panel(ns, "edSave")) and text(panel(ns, "edSave").label) == "Save only",
           label, "This raid edit panel keeps Save only", panel(ns, "edSave") and text(panel(ns, "edSave").label))
-    check(shown(panel(ns, "edOverride")) and text(panel(ns, "edOverride").label) == "Override…",
-          label, "This raid edit panel keeps Override...", panel(ns, "edOverride") and text(panel(ns, "edOverride").label))
+    check(panel(ns, "edOverride") is None or not shown(panel(ns, "edOverride")),
+          label, "This raid edit panel has no Override button")
+    check(ns.ui.overrideLoot is None, label, "UI.overrideLoot removed")
     check(shown(panel(ns, "edRemove")) and text(panel(ns, "edRemove").label) == "Remove",
           label, "This raid edit panel keeps Remove", panel(ns, "edRemove") and text(panel(ns, "edRemove").label))
-    # Clicking Override... still opens the Override dialog.
-    click(panel(ns, "edOverride"))
-    check(shown(panel(ns, "ovTitle")) and text(panel(ns, "ovTitle")) == "Override the outcome",
-          label, "This raid Override... still opens Override dialog")
     check(not errors(ns), label, "This raid edit button zero errors", errors(ns))
+
+
+def t_this_raid_edit_no_override(label):
+    """Loot > This raid edit panel: no Override button; changing destination requires note as reason, existing note counts,
+    changing back restores optional state, unchanged saves without note, changed saves as override + uploads reason."""
+    lua, ns = F.build(label, "ml-d2")
+    k_legs = F.row_k(lua, ns, 16796)  # Arcanist Leggings: rank-roll, Testfrost, note empty
+    ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k_legs)
+
+    # 1. No Override button; Save only (bottom left) and Remove (bottom right) shown; unchanged state has optional note.
+    check(panel(ns, "edOverride") is None or not shown(panel(ns, "edOverride")), label, "no-ov: no Override button")
+    check(ns.ui.overrideLoot is None, label, "no-ov: UI.overrideLoot removed")
+    sv = panel(ns, "edSave")
+    rm = panel(ns, "edRemove")
+    check(shown(sv) and text(sv.label) == "Save only" and sv.IsEnabled(sv), label, "no-ov: Save only enabled when unchanged")
+    check(shown(rm) and text(rm.label) == "Remove", label, "no-ov: Remove shown")
+    check("optional, visible to members once wishlists lock" in text(panel(ns, "edNoteL")),
+          label, "no-ov: unchanged note label optional", text(panel(ns, "edNoteL")))
+    check(panel(ns, "edNoteR") is None or not shown(panel(ns, "edNoteR")), label, "no-ov: edNoteR hidden when unchanged")
+    check(panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp")), label, "no-ov: helper hidden when unchanged")
+    check(not text_problems(lua, ns), label, "no-ov: unchanged zero text_problems", text_problems(lua, ns))
+
+    # 2. Unchanged destination saves without a note (no override/reason added).
+    click(sv)
+    check(not shown(ns.ui.lootPanel), label, "no-ov: unchanged Save only closes panel")
+    r_same = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason, r.note end", ns, k_legs)
+    check(tuple(r_same) == ("rank-roll", "Testfrost", None, None, None), label, "no-ov: unchanged save keeps decision without override", tuple(r_same))
+
+    # 2b. Unchanged destination with a note saves note as a note (still no override).
+    ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k_legs)
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() E2E_TYPE(eb, 'Traded right after kill') end", ns)
+    click(panel(ns, "edSave"))
+    r_note = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason, r.note end", ns, k_legs)
+    check(tuple(r_note) == ("rank-roll", "Testfrost", None, None, "Traded right after kill"),
+          label, "no-ov: unchanged save stores note only", tuple(r_note))
+
+    # 3. Clear note, open Edit, change destination directly via Destination dropdown to Testcurse -> note required!
+    ev(lua, "function(ns, k) ns.loot.row(k).note = nil ns.ui.editLoot(k) end", ns, k_legs)
+    click(panel(ns, "edWinner"))
+    mi_curse = ev(lua, "function(ns) return ns.ui.K.menuItem('Testcurse') end", ns)
+    check(mi_curse is not None, label, "no-ov: Destination dropdown includes Testcurse")
+    click(mi_curse)
+    check(text(panel(ns, "edWinner").label) == "Testcurse", label, "no-ov: destination updated to Testcurse")
+    check("required: why it changes" in text(panel(ns, "edNoteL")),
+          label, "no-ov: changed note label says required: why it changes", text(panel(ns, "edNoteL")))
+    nr = panel(ns, "edNoteR")
+    nl = panel(ns, "edNoteL")
+    check(shown(nr) and text(nr) == "Visible to members once wishlists lock",
+          label, "no-ov: changed note right label", nr and text(nr))
+    rl, rr = rect(lua, nl), rect(lua, nr)
+    check(abs(rl[1] - rr[1]) <= 2 and not rects_overlap(rl, rr),
+          label, "no-ov: edNoteL and edNoteR sit on same line without overlap", rl, rr)
+    check(text(panel(ns, "edNote").ph) == "Why Testcurse gets it instead of Testfrost",
+          label, "no-ov: changed placeholder matches mockup", text(panel(ns, "edNote").ph))
+    check(shown(panel(ns, "edNoteHelp")) and text(panel(ns, "edNoteHelp")) == "Save only stays off until the note says why.",
+          label, "no-ov: helper line matches mockup", panel(ns, "edNoteHelp") and text(panel(ns, "edNoteHelp")))
+    sv = panel(ns, "edSave")
+    check(not sv.IsEnabled(sv), label, "no-ov: Save only disabled when destination changed and note empty")
+    check(not text_problems(lua, ns), label, "no-ov: changed-empty zero text_problems", text_problems(lua, ns))
+
+    # 3b. Typing < 3 chars keeps Save only disabled; 3+ chars enables Save only and hides helper line.
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() E2E_TYPE(eb, 'ab') end", ns)
+    check(not sv.IsEnabled(sv) and shown(panel(ns, "edNoteHelp")), label, "no-ov: 2 chars keeps Save only disabled")
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote E2E_TYPE(eb, 'abc') end", ns)
+    check(sv.IsEnabled(sv) and (panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp"))),
+          label, "no-ov: 3 chars enables Save only and hides helper")
+
+    # 4. Changing destination back to recorded (Testfrost) returns panel to unchanged state.
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetText('') E2E_TYPE(eb, '') end", ns)
+    click(panel(ns, "edWinner"))
+    mi_frost = ev(lua, "function(ns) return ns.ui.K.menuItem('Testfrost') end", ns)
+    check(mi_frost is not None, label, "no-ov: Destination dropdown includes recorded winner Testfrost to switch back")
+    click(mi_frost)
+    check("optional, visible to members once wishlists lock" in text(panel(ns, "edNoteL")),
+          label, "no-ov: switching back restores optional note label", text(panel(ns, "edNoteL")))
+    check(panel(ns, "edNoteR") is None or not shown(panel(ns, "edNoteR")), label, "no-ov: switching back hides edNoteR")
+    check(panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp")), label, "no-ov: switching back hides helper")
+    check(panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "no-ov: switching back re-enables Save only with empty note")
+
+    # 5. Existing note counts as the reason: Save only enabled immediately, no helper line.
+    existing_note = "Testfrost thought he was DEing it and did /roll"
+    ev(lua, "function(ns, k, n) ns.loot.row(k).note = n ns.ui.editLoot(k) end", ns, k_legs, existing_note)
+    ev(lua, """function(ns)
+      local st = ns.ui.state("loot")
+      st.edit.wname, st.edit.wclass = "Testcurse", "WARLOCK"
+      st.edit.winner = ns.loot.member("Testcurse")
+      ns.ui.redraw()
+    end""", ns)
+    check("required: why it changes" in text(panel(ns, "edNoteL")), label, "no-ov: existing note shows required label")
+    check(panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp")), label, "no-ov: existing note hides helper line")
+    check(panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "no-ov: existing note enables Save only immediately")
+    check(not text_problems(lua, ns), label, "no-ov: changed-filled zero text_problems", text_problems(lua, ns))
+
+    # 6. Saving changed destination with note records override (overFrom + reason) and uploads reason in loot v2.
+    click(panel(ns, "edSave"))
+    check(not shown(ns.ui.lootPanel), label, "no-ov: save closes panel")
+    saved = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason, r.note, r.method end", ns, k_legs)
+    check(tuple(saved) == ("override", "Testcurse", "Testfrost", existing_note, existing_note, "MS"),
+          label, "no-ov: changed destination saved via override path with note as reason", tuple(saved))
+    cells = {text(body(ns, "r%dItN" % i)): (text(body(ns, "r%dWN" % i)), text(body(ns, "r%dM" % i)))
+             for i in range(1, 10) if body(ns, "r%dItN" % i) is not None}
+    check(cells["[Arcanist Leggings]"] == ("Testcurse", "Override · was Testfrost"),
+          label, "no-ov: This raid row shows new destination and Override · was Testfrost", cells["[Arcanist Leggings]"])
+    # Verify payload and encoded loot v2 outbox upload carry decision + reason + note.
+    # Decide remaining undecided rows so markReady succeeds.
+    import golden
+    payload_item, outbox_str = ev(lua, """function(ns, k)
+      local s = ns.loot.current()
+      for _, r in ipairs(s.rows) do
+        if not r.decision and not r.winner then
+          if r.item == 17182 then ns.ml.council(r.k, "Testwin")
+          else ns.ml.record(r.k, { decision = "ms-roll", name = "Testtotem" }) end
+        end
+      end
+      local p = ns.loot.payload(s)
+      local pItem
+      for _, it in ipairs(p.items) do if it.k == k then pItem = it break end end
+      local ok, err = ns.loot.markReady(s)
+      assert(ok, "markReady failed: " .. tostring(err))
+      local e = ns.outbox.get("loot:" .. s.id)
+      return pItem, e.s
+    end""", ns, k_legs)
+    p_d = F._py(payload_item)
+    check(outbox_str.startswith("!BF:loot:v2:"), label, "no-ov: outbox string is loot v2", outbox_str[:16])
+    _, _, _, env = golden.decode(outbox_str)
+    o_d = [it for it in env["p"]["items"] if it["k"] == k_legs][0]
+    check(p_d.get("decision") == "override" and p_d.get("reason") == existing_note and p_d.get("note") == existing_note and p_d.get("wname") == "Testcurse",
+          label, "no-ov: loot.payload carries override decision and reason", p_d)
+    check(o_d.get("decision") == "override" and o_d.get("reason") == existing_note and o_d.get("note") == existing_note and o_d.get("wname") == "Testcurse",
+          label, "no-ov: encoded loot v2 upload carries override decision and reason", o_d)
+
+    # 7. Switching a decided player row to Disenchant also requires a note with proper placeholder and records override.
+    ev(lua, "function(ns, k) ns.loot.row(k).note = nil ns.ui.editLoot(k) end", ns, k_legs)
+    click(panel(ns, "edO6H"))  # Disenchant
+    check(text(panel(ns, "edNote").ph) == "Why Disenchant gets it instead of Testcurse",
+          label, "no-ov: Disenchant placeholder uses Disenchant and old winner", text(panel(ns, "edNote").ph))
+    check(not panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "no-ov: Disenchant requires note")
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() E2E_TYPE(eb, 'Nobody needed it after trade') end", ns)
+    check(panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "no-ov: Disenchant enabled with note")
+    click(panel(ns, "edSave"))
+    r_de = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.method, r.overFrom, r.reason end", ns, k_legs)
+    check(tuple(r_de) == ("disenchant", "DE", "Testcurse", "Nobody needed it after trade"),
+          label, "no-ov: Disenchant override recorded with reason", tuple(r_de))
+    check(not errors(ns), label, "no-ov: zero errors", errors(ns))
 
 
 def t_history_edit_officer(label):
@@ -6950,7 +7092,7 @@ def t_history_edit_fallback_and_refusal(label):
 
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,

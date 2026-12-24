@@ -906,7 +906,7 @@ function ml.override(k, dest, reason, kind)
   if not r then return nil, "row" end
   local rs = ml.reason(reason or "")
   if not rs then return nil, "reason" end
-  if not (r.decision or r.winner) then return nil, "nothing" end
+  if not (r.decision or r.winner or r.wname) then return nil, "nothing" end
   local from = r.wname or (r.decision == "bank" and "Bank") or (r.decision == "disenchant" and "Disenchant") or nil
   local f = { reason = rs }
   if dest == "bank" or dest == "disenchant" then
@@ -946,7 +946,7 @@ function ml.changeDecision(k, dest, note, kind)
   local r = loot.row(k)
   if not r then return nil, "row" end
   if r.looted then return nil, "given" end
-  if not (r.decision or r.winner) then return nil, "nothing" end
+  if not (r.decision or r.winner or r.wname) then return nil, "nothing" end
   local rs = ml.changeNote(note or "")
   if not rs then return nil, "reason" end
   local f = {}
