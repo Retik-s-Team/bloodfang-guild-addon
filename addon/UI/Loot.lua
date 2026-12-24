@@ -1419,7 +1419,11 @@ local function drawHistory(c, st, bw, bh)
   c:hline("hHdLine", 0, oy + 27, bw)
   local y = oy + 28
   local nPending = officer and (api("loot", "pendingHistoryEdits") or 0) or 0
-  local footReserve = nPending > 0 and 32 or 0
+  local nRefused, refusedList = 0, {}
+  if officer and ns.loot and ns.loot.refusedHistoryEdits then
+    nRefused, refusedList = ns.loot.refusedHistoryEdits()
+  end
+  local footReserve = (nPending > 0 and 32 or 0) + (nRefused > 0 and 32 or 0)
   local fit = math.max(1, math.floor((bh - y - footReserve) / 34))
   local first = math.min(st.scroll or 0, math.max(0, #list - fit))
   st.scroll = first
@@ -1429,8 +1433,12 @@ local function drawHistory(c, st, bw, bh)
     local ry = y + (i - 1) * 34
     local rKey = api("loot", "historyKey", r)
     local pe = officer and api("loot", "historyEditFor", r) or nil
+    local ref = officer and not pe and api("loot", "refusedHistoryEditFor", r) or nil
     if selKey and rKey == selKey then
       c:box("h" .. i .. "Sel", 0, ry, bw, 33, "bg3", "edge2", { sub = -7 })
+    end
+    if ref then
+      c:rect("h" .. i .. "RefBar", 0, ry + 2, 3, 29, "bad", 1, "ARTWORK", 1)
     end
     c:text("h" .. i .. "D", K.dateShort(r.at), xs[1], ry, { size = 12, color = "ink3", mid = 33 })
     c:text("h" .. i .. "B", r.boss or "", xs[2], ry, { size = 12, color = "ink3", mid = 33, w = ws[2] })
@@ -1475,10 +1483,40 @@ local function drawHistory(c, st, bw, bh)
     end
     c:hline("h" .. i .. "L", 0, ry + 33, bw)
   end
+  local fy = y + math.min(fit, #list - first) * 34 + 10
   if nPending > 0 then
-    local fy = y + math.min(fit, #list - first) * 34 + 10
     local _, cw = c:chip("hPendChip", 0, fy, "warn", K.plural(nPending, "edit") .. " pending upload", { h = 21 })
     c:text("hPendHelp", "The note icon shows the reason for the edit.", cw + 12, fy, { size = 12, color = "ink3", mid = 21, w = bw - cw - 12 })
+    fy = fy + 28
+  end
+  if nRefused > 0 then
+    local refLabel = nRefused == 1 and "Edit refused" or (K.plural(nRefused, "edit") .. " refused")
+    local _, rw = c:chip("hRefChip", 0, fy, "bad", refLabel, { h = 21 })
+    local snap = refusedList
+    c:hit("hRefTip", 0, fy, rw, 21, nil, function(tip)
+      tip:AddLine(refLabel, 1, .35, .35)
+      for _, rf in ipairs(snap) do
+        local itemLabel = rf.itemName and ("[" .. rf.itemName .. "]") or ("Item " .. tostring(rf.item or "?"))
+        local toLabel = rf.toKind == "bank" and "Guild bank" or (rf.toKind == "disenchant" and "Disenchant" or (rf.toName or "?"))
+        local whyText = api("loot", "historyRefusalText", rf.refused) or tostring(rf.refused)
+        tip:AddLine(("%s → %s"):format(itemLabel, toLabel), 1, .82, 0)
+        tip:AddLine(whyText, 1, 1, 1, true)
+      end
+    end, true)
+    local _, dw = c:button("hRefDismiss", bw, fy, "Dismiss", {
+      variant = "ghost",
+      sm = true,
+      right = true,
+      mid = 21,
+      onClick = function()
+        api("loot", "dismissHistoryRefusal")
+        UI.redraw()
+      end,
+    })
+    local helpText = nRefused == 1
+      and (api("loot", "historyRefusalText", refusedList[1].refused) or "The site refused this edit.")
+      or "The site refused these edits. Hover for details."
+    c:text("hRefHelp", helpText, rw + 12, fy, { size = 12, color = "ink3", mid = 21, w = math.max(60, bw - rw - 12 - dw - 10) })
   end
 end
 

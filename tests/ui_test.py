@@ -6779,9 +6779,178 @@ def t_history_edit_officer(label):
     check(not errors(ns), label, "History edit zero errors", errors(ns))
 
 
+def t_history_edit_fallback_and_refusal(label):
+    """Loot > History: fallback holder list excludes current group roster & guild chars; refused edits show visible indicator + tooltip until dismissed or re-edited."""
+    g_win = F.PEOPLE["Testwin"][0]
+    g_grove = F.PEOPLE["Testgrove"][0]
+    g_frost = F.PEOPLE["Testfrost"][0]
+    g_tide = F.PEOPLE["Testtide"][0]
+    g_blade = F.PEOPLE["Testblade"][0]   # on group 1 current roster + different event; NOT in ev_past_1
+    g_wall = F.PEOPLE["Testwall"][0]     # on group 1 current roster only; NOT in ev_past_1
+
+    loot_body = {"loot": [
+        {"id": "loot_fb_1", "event": "ev_past_1", "group": 1, "boss": "Ragnaros", "item": 17107,
+         "name": "Dragon's Blood Cape", "winner": g_win, "wname": "Testwin", "method": "MS",
+         "at": F.at(1, 20, 41), "ed": None},
+        {"id": "loot_fb_2", "event": "ev_past_1", "group": 1, "boss": "Sulfuron", "item": 16806,
+         "name": "Felheart Belt", "winner": g_grove, "wname": "Testgrove", "method": "MS",
+         "at": F.at(1, 20, 10), "ed": None},
+        {"id": "loot_fb_other", "event": "ev_other_2", "group": 1, "boss": "Lucifron", "item": 16800,
+         "name": "Arcanist Boots", "winner": g_blade, "wname": "Testblade", "method": "MS",
+         "at": F.at(2, 20, 10), "ed": None},
+    ]}
+    # Officer feed WITHOUT raidRosters (matches live site before site deploy).
+    officer_body = {"notes": [], "lootNotes": []}
+    local_sess = {
+        "id": "s_past",
+        "event": "ev_past_1",
+        "group": 1,
+        "instance": "Molten Core",
+        "startedAt": F.at(1, 19, 0),
+        "rows": [{
+            "k": "r_local_1",
+            "item": 18821,
+            "name": "Quick Strike Ring",
+            "boss": "Majordomo",
+            "winner": g_frost,
+            "wname": "Testfrost",
+            "method": "MS",
+            "at": F.at(1, 20, 20),
+            "ed": F.at(1, 20, 20),
+            "rolls": [{"name": "Testtide", "guid": g_tide, "roll": 84, "kind": "MS"}],
+        }],
+    }
+
+    secs = [
+        F.section("raids", "guild", F.T0 - 540, {"raids": F.RAIDS}),
+        F.section("rosters", "guild", F.T0 - 540, F.rosters()),
+        F.section("chars", "guild", F.T0 - 540, F.guild_chars()),
+        F.section("receipts", "guild", F.T0 - 540, {"receipts": []}),
+        F.section("loot", "guild", F.T0 - 540, loot_body),
+        F.section("me", "chars:" + F.ME, F.T0 - 540, F.me_section()),
+        F.section("officer", "chars:" + F.ME, F.T0 - 540, officer_body),
+    ]
+    lua, ns = F._runtime(label, feed_secs=secs, loot={"sessions": {"s_past": local_sess}, "current": None})
+    ns.ui.show("loot", lua.table_from({"tab": "history"}))
+
+    # --- 1. Fallback holder list: ONLY current holder + same-event winners + matching local session winners/rollers ---
+    names = list(ev(lua, """function(ns)
+      local r = ns.feed.lootHistory()[1]
+      local out = {}
+      for _, h in ipairs(ns.loot.historyHolders(r)) do out[#out + 1] = h.name end
+      return out
+    end""", ns).values())
+    check(names == ["Testwin", "Testfrost", "Testgrove", "Testtide"],
+          label, "fallback historyHolders keeps only current holder, same-event winners, and local session winners/rollers", names)
+    check("Testblade" not in names and "Testwall" not in names and "Testwar" not in names,
+          label, "fallback excludes current group roster, other events, and guild-wide chars", names)
+
+    # Panel displays the same fallback list + Guild bank & Disenchant, excluding current-group-roster-only Testwall.
+    click(body(ns, "h1E"))
+    panel_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.lootPanel.c.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    for want in ("Testwin", "Testfrost", "Testgrove", "Testtide", "Guild bank", "Disenchant"):
+        check(want in panel_texts, label, "fallback panel lists " + want, panel_texts)
+    check("Testwall" not in panel_texts and "Testblade" not in panel_texts,
+          label, "fallback panel excludes current group roster members not in that raid", panel_texts)
+    check(text(panel(ns, "heC1N")) == "Testwin" and text(panel(ns, "heC1Cur")) == "current",
+          label, "fallback panel marks current holder 'current'")
+
+    # Model rejects a character who is on the current group roster (ns.feed.roster(1)) but not in the fallback list.
+    ok_r, err_r = ev(lua, "function(ns, g) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'char', guid = g, name = 'Testwall', class = 'WARRIOR' }, 'Valid reason') end", ns, g_wall)
+    check(ok_r is None and err_r == "not-in-raid", label, "correctHistory rejects current-group-roster-only character", ok_r, err_r)
+    ok_b, err_b = ev(lua, "function(ns, g) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'char', guid = g, name = 'Testblade', class = 'ROGUE' }, 'Valid reason') end", ns, g_blade)
+    check(ok_b is None and err_b == "not-in-raid", label, "correctHistory rejects winner from a different event", ok_b, err_b)
+
+    # --- 2. Refused edit (envelope error e.g. bad_envelope): row reverts to site holder, visible red chip + tooltip + Dismiss ---
+    # Save an edit via the panel: Testwin -> Testgrove.
+    pick_key = None
+    for idx in range(1, 6):
+        n = panel(ns, "heC%dN" % idx)
+        if n is not None and shown(n) and text(n) == "Testgrove":
+            pick_key = "heC%dH" % idx
+            break
+    check(pick_key is not None, label, "found Testgrove in fallback panel")
+    click(panel(ns, pick_key))
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'Traded after raid') end", ns)
+    click(panel(ns, "heSave"))
+    check(text(body(ns, "h1W")) == "Testgrove", label, "pending edit shows new holder before receipt")
+    env_id = ev(lua, "function(ns) return ns.db().outbox['loot-edit:loot_fb_1'].id end", ns)
+
+    # Site refuses the envelope with bad_envelope.
+    sec_ref = F.section("receipts", "guild", F.T0 + 10, {
+        "receipts": [{"id": env_id, "type": "loot", "ok": False, "error": "bad_envelope", "at": F.T0 + 10}]
+    })
+    ev(lua, """function(ns, s)
+      ns.feed.offer(s, "file")
+      ns.feed.verifyNow()
+      ns.ui.redraw()
+    end""", ns, lua.table_from(sec_ref))
+
+    check(text(body(ns, "h1W")) == "Testwin", label, "refused edit keeps row showing site holder Testwin", text(body(ns, "h1W")))
+    check(ev(lua, "function(ns) return ns.loot.pendingHistoryEdits() end", ns) == 0, label, "refused edit removed from pending count")
+    check(ev(lua, "function(ns) return (ns.loot.refusedHistoryEdits()) end", ns) == 1, label, "refusedHistoryEdits reports 1")
+    check(body(ns, "hPendChip") is None or not shown(body(ns, "hPendChip")), label, "pending chip hidden when refused")
+    ref_chip = body(ns, "hRefChip")
+    check(shown(ref_chip) and text(ref_chip.label) == "Edit refused",
+          label, "red 'Edit refused' chip shown under table", ref_chip and text(ref_chip.label))
+    check(shown(body(ns, "h1RefBar")), label, "refused row shows red left accent bar")
+    check("bad_envelope" in text(body(ns, "hRefHelp")), label, "refused help text explains reason", text(body(ns, "hRefHelp")))
+    g = lua.globals()
+    g.E2E_ENTER(body(ns, "hRefTip"))
+    tip = g.GameTooltip
+    tip_lines = [text(tip.GetLine(tip, i)) for i in range(1, 5) if tip.GetLine(tip, i) is not None]
+    check(tip.IsVisible(tip) and any("Dragon's Blood Cape" in ln for ln in tip_lines) and any("bad_envelope" in ln for ln in tip_lines),
+          label, "refused chip tooltip shows item and reason", tip_lines)
+    g.E2E_LEAVE(body(ns, "hRefTip"))
+    check(not text_problems(lua, ns), label, "refused state zero text_problems", text_problems(lua, ns))
+
+    # Dismiss clears the refusal indicator.
+    click(body(ns, "hRefDismiss"))
+    check(ev(lua, "function(ns) return (ns.loot.refusedHistoryEdits()) end", ns) == 0, label, "Dismiss clears refusedHistoryEdits")
+    check(body(ns, "hRefChip") is None or not shown(body(ns, "hRefChip")), label, "Dismiss hides 'Edit refused' chip")
+    check(body(ns, "h1RefBar") is None or not shown(body(ns, "h1RefBar")), label, "Dismiss hides row red accent bar")
+
+    # --- 3. Refused edit via entry error (ok=true, entries=[{k, error='not_in_raid'}]) cleared when officer edits row again ---
+    ok2, pe2 = ev(lua, "function(ns, g) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'char', guid = g, name = 'Testgrove', class = 'DRUID' }, 'Second attempt') end", ns, g_grove)
+    check(ok2 is True, label, "second history edit queued")
+    sec_ent_ref = F.section("receipts", "guild", F.T0 + 20, {
+        "receipts": [{"id": pe2.envelopeId, "type": "loot", "ok": True, "applied": 0,
+                      "entries": [{"k": pe2.k, "error": "not_in_raid"}], "at": F.T0 + 20}]
+    })
+    ev(lua, """function(ns, s)
+      ns.feed.offer(s, "file")
+      ns.feed.verifyNow()
+      ns.ui.redraw()
+    end""", ns, lua.table_from(sec_ent_ref))
+    check(text(body(ns, "h1W")) == "Testwin", label, "entry-refused edit keeps site holder Testwin")
+    check(shown(body(ns, "hRefChip")) and "wasn't in that raid" in text(body(ns, "hRefHelp")),
+          label, "entry error refusal shown with human-readable reason", text(body(ns, "hRefHelp")))
+
+    # Officer edits the row again (to Guild bank) -> clears refusal and shows pending chip.
+    click(body(ns, "h1E"))
+    click(panel(ns, "heSp1H"))  # Guild bank
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'Sent to guild bank instead') end", ns)
+    click(panel(ns, "heSave"))
+    check(ev(lua, "function(ns) return (ns.loot.refusedHistoryEdits()) end", ns) == 0, label, "re-editing row clears refusal")
+    check(body(ns, "hRefChip") is None or not shown(body(ns, "hRefChip")), label, "re-editing row hides 'Edit refused' chip")
+    check(shown(body(ns, "hPendChip")) and text(body(ns, "hPendChip").label) == "1 edit pending upload",
+          label, "re-editing row shows pending upload chip")
+    check(not text_problems(lua, ns), label, "fallback & refusal zero text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "fallback & refusal zero errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_history_edit_officer, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,

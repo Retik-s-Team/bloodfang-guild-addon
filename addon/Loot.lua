@@ -2627,11 +2627,11 @@ do
   end
   loot.sameHistoryHolder = sameHolder
 
-  -- People who were in that raid ONLY (never falls back to all guild characters).
+  -- People who were in that raid ONLY (never falls back to current group roster or all guild characters).
   -- Source order:
   --   1. Officer feed `raidRosters` for r.event (site Attendance ∪ loot winners, or Signup ∪ RaidGroupMember ∪ loot winners).
-  --   2. Fallback when `raidRosters` has no entry for r.event: feed `rosters` for r.group + other winners from that same
-  --      event/night in `feed.lootHistory()` + winners/rollers in any local saved session matching that raid.
+  --   2. Fallback when `raidRosters` has no entry for r.event: only the current recorded holder, other winners from that
+  --      same event/night in `feed.lootHistory()`, and winners/rollers recorded in matching local saved sessions on this PC.
   -- Always ensures the item's recorded player holder is included first (marked "current" in the panel).
   function loot.historyHolders(r)
     if type(r) ~= "table" then return {} end
@@ -2686,11 +2686,6 @@ do
         collect(m.guid, m.name, m.class)
       end
     else
-      if r.group and ns.feed and ns.feed.roster then
-        for _, m in ipairs(ns.feed.roster(r.group)) do
-          collect(m.guid, m.name, m.class)
-        end
-      end
       local rDay = r.at and date("%Y%j", r.at) or nil
       if ns.feed and ns.feed.lootHistory then
         for _, x in ipairs(ns.feed.lootHistory()) do
@@ -2702,8 +2697,8 @@ do
         end
       end
       for _, s in ipairs(loot.sessions()) do
-        local sameSess = (r.event and s.event == r.event)
-          or (r.group and s.group == r.group and rDay and s.startedAt and date("%Y%j", s.startedAt) == rDay)
+        local sameSess = (r.event and s.event and s.event == r.event)
+          or ((not r.event or not s.event) and r.group and s.group == r.group and rDay and s.startedAt and date("%Y%j", s.startedAt) == rDay)
         if sameSess then
           for _, row in ipairs(s.rows or {}) do
             if row.winner or row.wname then collect(row.winner, row.wname, nil) end
@@ -2720,6 +2715,24 @@ do
     return out
   end
 
+  local REFUSE_REASON = {
+    bad_envelope = "The site couldn't read this edit (bad_envelope).",
+    forbidden = "Only officers can edit past loot history.",
+    not_in_raid = "That character wasn't in that raid.",
+    not_found = "The site couldn't find that loot record.",
+    same_holder = "That item is already recorded for them.",
+    superseded = "The site has a newer change for this.",
+    unknown_winner = "The site doesn't know that character.",
+    refused = "The site refused this edit.",
+    Expired = "No answer from the site in 7 days.",
+    Conflict = "The site has a newer change for this.",
+  }
+
+  function loot.historyRefusalText(code)
+    if not code or code == "" then return "The site refused this edit." end
+    return REFUSE_REASON[code] or ("The site refused this edit (" .. tostring(code) .. ").")
+  end
+
   local function findFeedRowForEdit(pe)
     local hist = ns.feed and ns.feed.lootHistory and ns.feed.lootHistory() or {}
     for _, r in ipairs(hist) do
@@ -2731,17 +2744,18 @@ do
   end
 
   -- Clears pending History edits once the site accepts them (outbox receipt Accepted with no entry error, or feed reflects
-  -- the updated holder/reason) or drops refused/expired ones from the pending count.
+  -- the updated holder/reason) and marks refused/expired ones so the officer sees the refusal instead of silent revert.
   function loot.reconcileHistoryEdits()
     local edits = store().historyEdits
     if type(edits) ~= "table" then return 0 end
-    local removed = 0
+    local dirty = 0
     for key, pe in pairs(edits) do
       if type(pe) ~= "table" then
         edits[key] = nil
-        removed = removed + 1
+        dirty = dirty + 1
       else
         local e = pe.outboxKey and ns.outbox and ns.outbox.get and ns.outbox.get(pe.outboxKey)
+        if e and pe.envelopeId and e.id and e.id ~= pe.envelopeId then e = nil end
         local cleared = false
         if e and e.state == "Accepted" then
           local entryErr
@@ -2751,12 +2765,17 @@ do
           if not entryErr then
             edits[key] = nil
             cleared = true
-            removed = removed + 1
-          else
+            dirty = dirty + 1
+          elseif pe.refused ~= entryErr then
             pe.refused = entryErr
+            dirty = dirty + 1
           end
         elseif e and (e.state == "Refused" or e.state == "Conflict" or e.state == "Expired") then
-          pe.refused = e.error or e.state
+          local code = e.error or e.state
+          if pe.refused ~= code then
+            pe.refused = code
+            dirty = dirty + 1
+          end
         end
         if not cleared and not pe.refused then
           local fr = findFeedRowForEdit(pe)
@@ -2765,13 +2784,13 @@ do
             local cur = loot.historyHolderOf(fr)
             if sameHolder(cur, target) and ((fr.ed and pe.savedAt and fr.ed >= pe.savedAt - 60) or fr.reason == pe.reason) then
               edits[key] = nil
-              removed = removed + 1
+              dirty = dirty + 1
             end
           end
         end
       end
     end
-    return removed
+    return dirty
   end
 
   function loot.historyEditFor(r)
@@ -2783,6 +2802,15 @@ do
     return nil
   end
 
+  function loot.refusedHistoryEditFor(r)
+    loot.reconcileHistoryEdits()
+    local key = loot.historyKey(r)
+    if not key then return nil end
+    local pe = store().historyEdits[key]
+    if pe and pe.refused then return pe end
+    return nil
+  end
+
   function loot.pendingHistoryEdits()
     loot.reconcileHistoryEdits()
     local count = 0
@@ -2790,6 +2818,38 @@ do
       if type(pe) == "table" and not pe.refused then count = count + 1 end
     end
     return count
+  end
+
+  function loot.refusedHistoryEdits()
+    loot.reconcileHistoryEdits()
+    local list = {}
+    for _, pe in pairs(store().historyEdits) do
+      if type(pe) == "table" and pe.refused then list[#list + 1] = pe end
+    end
+    table.sort(list, function(a, b) return (a.savedAt or 0) > (b.savedAt or 0) end)
+    return #list, list
+  end
+
+  function loot.dismissHistoryRefusal(rOrKey)
+    local edits = store().historyEdits
+    if type(edits) ~= "table" then return 0 end
+    local removed = 0
+    if rOrKey == nil then
+      for key, pe in pairs(edits) do
+        if type(pe) == "table" and pe.refused then
+          edits[key] = nil
+          removed = removed + 1
+        end
+      end
+    else
+      local key = type(rOrKey) == "table" and loot.historyKey(rOrKey) or rOrKey
+      if key and type(edits[key]) == "table" and edits[key].refused then
+        edits[key] = nil
+        removed = 1
+      end
+    end
+    if removed > 0 then changed() end
+    return removed
   end
 
   -- Officer-only correction of a past site loot history row: signs a `loot` v2 corrections payload, puts it in the
@@ -2846,6 +2906,7 @@ do
       event = r.event,
       boss = r.boss,
       item = r.item,
+      itemName = r.name,
       at = r.at,
       toKind = target.kind,
       toGuid = target.guid,
