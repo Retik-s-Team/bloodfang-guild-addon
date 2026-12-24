@@ -29,7 +29,9 @@ local ERR = { reason = "Give a reason in the note (3 to 200 characters).",
   council = "Council is for council items only, and a council item takes only the council's choice.",
   absent = "The council's choice must be in the raid.", boe = "Bank takes only items that bind when equipped.",
   ["not-listed"] = "This character has no open copy of the item on a wishlist rank.", decision = "Pick a decision first.",
-  locked = "Listed raiders come first: skipping them is an override. Type a reason." }
+  locked = "Listed raiders come first: skipping them requires a reason." }
+local EDIT_BTN_W, EDIT_BTN_H = 48, 19
+local RAID_RIGHT_INSET, HIST_RIGHT_INSET = 8, 16
 
 function page.tabs() return TABS end
 function page.head(st)
@@ -93,9 +95,9 @@ local function drawWinner(c, key, x, y, w, r, h)
   end
 end
 -- The decision cell (d2): "Rank 1 · only one", "Rank 2 roll · 61", "MS roll · 77", "Council", "Bank", "Disenchant",
--- "Override · was X". Rows recorded before the master-loot rules keep their method text ("MS roll 96").
+-- "Changed · was X". Rows recorded before the master-loot rules keep their method text ("MS roll 96").
 local function decisionText(r)
-  if r.overFrom then return "Override · was " .. r.overFrom, true end
+  if r.overFrom then return "Changed · was " .. r.overFrom, true end
   local d = r.decision
   if d == "rank-roll" then
     if r.roll and (r.tied or 0) > 1 then return ("Rank %d roll · %d"):format(r.rank or 0, r.roll) end
@@ -105,7 +107,7 @@ local function decisionText(r)
   elseif d == "council" then return "Council"
   elseif d == "bank" then return "Bank"
   elseif d == "disenchant" then return "Disenchant"
-  elseif d == "override" then return "Override", true end
+  elseif d == "override" then return "Changed", true end
   if not r.method and not r.winner then return "—" end
   local m = METHOD_TEXT[r.method or ""] or (r.method or "")
   if (r.method == "MS" or r.method == "OS") then
@@ -224,7 +226,7 @@ local function drawRaid(c, st, bw, bh)
   c:seg("filter", bw, y0, { { "All", #all, "all" }, { "Needs a decision", nNeeds, "needs" }, { "Mine", nMine, "mine" } }, st.filter,
     { right = true, onPick = function(v) st.filter, st.scroll = v, 0 UI.redraw() end })
   local y = y0 + 36
-  local xs, ws = K.cols(bw, { 32, 54, "fr", 116, 118, 108, 38 }, 4, 2)
+  local xs, ws = K.cols(bw, { 32, 56, "fr", 116, 114, 108, 54 }, 4, 2)
   c:hline("tTop", 0, y, bw)
   local hd = { "Time", "Boss", "Item", "Destination", "Decision", "Status" }
   for i, t in ipairs(hd) do c:text("hd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
@@ -280,7 +282,7 @@ local function drawRaid(c, st, bw, bh)
     c:chip(key .. "S", xs[6], ry, stt[1], stt[2], { check = stt[3], mid = 33 })
     if edit then
       local k = r.k
-      local b = c:button(key .. "E", xs[7], ry, "Edit", { variant = "gold", sm = true, w = 38, mid = 33, onClick = function() UI.editLoot(k) end })
+      local b = c:button(key .. "E", bw - RAID_RIGHT_INSET, ry, "Edit", { variant = "gold", sm = true, right = true, w = EDIT_BTN_W, h = EDIT_BTN_H, mid = 33, onClick = function() UI.editLoot(k) end })
       if b.pen then b.pen:Hide() end
       b.k = k
     end
@@ -708,7 +710,7 @@ local function drawEdit(o, st)
       end
       lead = ("Listed raiders come first: %s %s this on a list and %s passed."):format(table.concat(names, ", "), #names == 1 and "has" or "have", #names == 1 and "hasn't" or "haven't")
     end
-    local fs = o:text("edReasonH", lead .. " Saving now is an override. 3 to 200 characters. The reason is kept with the row, shown in the tracker and Review & send, sent to the site with the upload and shown in the public loot record on the website.",
+    local fs = o:text("edReasonH", lead .. " Saving now requires a reason. 3 to 200 characters. The reason is kept with the row, shown in the tracker and Review & send, sent to the site with the upload and shown in the public loot record on the website.",
       ix, y, { size = 11.5, color = "ink3", w = iw, wrap = true, spacing = 2 })
     y = y + math.ceil(fs:GetHeight()) + 10
   end
@@ -899,7 +901,7 @@ local function drawReview(c, st, bw, bh)
   local tw = math.floor((bw - 30) / 4)
   local nOver = #(rv.overrides or {})
   local stats = { { rv.total or 0, "items recorded", "ink" }, { rv.withWinner or 0, "decided", "ink" },
-    { rv.needsWinner or 0, (rv.needsWinner == 1) and "needs a decision" or "need a decision", "warn" }, { nOver, "overridden, with a reason", "gold" } }
+    { rv.needsWinner or 0, (rv.needsWinner == 1) and "needs a decision" or "need a decision", "warn" }, { nOver, "changed, with a reason", "gold" } }
   local boxH = 72
   for i, t in ipairs(stats) do
     local x = (i - 1) * (tw + 10)
@@ -955,9 +957,9 @@ local function drawReview(c, st, bw, bh)
       y = y + 53
     end
   end
-  y = c:sec("ovSec", 0, y + 14, bw, "Overrides", "Your reason is sent with the upload and shown in the public loot record")
+  y = c:sec("ovSec", 0, y + 14, bw, "Changes", "Your reason is sent with the upload and shown in the public loot record")
   if nOver == 0 then
-    c:text("ov0", "No overrides.", 0, y, { size = 12.5, color = "ink3" })
+    c:text("ov0", "No changes.", 0, y, { size = 12.5, color = "ink3" })
     y = y + 22
   else
     c:hline("ovTop", 0, y, bw)
@@ -1295,30 +1297,7 @@ local function drawHistoryEdit(o, st)
     end,
   })
   if rb:GetText() ~= (he.reason or "") then rb:SetText(he.reason or "") end
-  y = y + 56 + 6
-  o:text("heReasonH", "Guild members see the reason on the site's loot record.", ix, y, { size = 11.5, color = "ink3", w = iw })
-  y = y + 22
-
-  -- Wishlist effect info note (adapts for Guild bank / Disenchant / same holder).
-  local function paintHolder(h)
-    if h.kind == "bank" then return K.paint("ink", "Guild bank") end
-    if h.kind == "disenchant" then return K.paint("ink", "Disenchant") end
-    return K.paint(K.classHex(h.class or K.charClass(h.guid)), h.name or "?")
-  end
-  local noteText
-  if not different then
-    noteText = "Choose a different holder to change who this item is recorded for."
-  elseif recorded.kind == "char" and sel.kind == "char" then
-    noteText = ("%s's entry is no longer struck through. %s's highest open copy is struck through with today's date."):format(paintHolder(recorded), paintHolder(sel))
-  elseif recorded.kind == "char" and sel.kind ~= "char" then
-    noteText = ("%s's entry is no longer struck through. %s strikes nothing through."):format(paintHolder(recorded), paintHolder(sel))
-  elseif recorded.kind ~= "char" and sel.kind == "char" then
-    noteText = ("%s's highest open copy is struck through with today's date."):format(paintHolder(sel))
-  else
-    noteText = "Neither Guild bank nor Disenchant strikes any wishlist entry through."
-  end
-  local _, bh = o:banner("heInfo", ix, y, iw, "info", nil, noteText)
-  y = y + bh + 12
+  y = y + 56 + 12
 
   if he.err then
     local fs = o:text("heErr", he.err, ix, y, { size = 11.5, color = "bad", w = iw, wrap = true })
@@ -1413,7 +1392,7 @@ local function drawHistory(c, st, bw, bh)
   local list = api("feed", "lootHistory") or {}
   local rightText = officer and "Last 4 weeks · officers can edit who an item went to" or "Last 4 weeks"
   if oy > 0 or officer then
-    oy = c:sec("hSiteSec", 0, oy, bw, "Site loot history", rightText) - 4
+    oy = c:sec("hSiteSec", 0, oy, bw - HIST_RIGHT_INSET, "Site loot history", rightText) - 4
   end
   if #list == 0 then
     c:banner("histNone", 0, oy, bw, "info", "No loot history yet.", "The site's last four weeks of loot show up here after a sync.")
@@ -1421,7 +1400,7 @@ local function drawHistory(c, st, bw, bh)
   end
   local xs, ws
   if officer then
-    xs, ws = K.cols(bw, { 54, 118, "fr", 128, 86, 46 }, 10, 8)
+    xs, ws = K.cols(bw, { 50, 116, "fr", 124, 80, 56 }, 10, 8)
   else
     xs, ws = K.cols(bw, { 60, 150, "fr", 140, 90 })
   end
@@ -1491,7 +1470,7 @@ local function drawHistory(c, st, bw, bh)
     c:text("h" .. i .. "M", mText, mx, ry, { size = 12, color = "ink3", mid = 33, w = ws[5] - (mx - xs[5]) })
     if officer then
       local rowRef = r
-      c:button("h" .. i .. "E", xs[6], ry, "Edit", { variant = "gold", sm = true, w = 44, mid = 33, onClick = function() UI.editHistoryLoot(rowRef) end })
+      c:button("h" .. i .. "E", bw - HIST_RIGHT_INSET, ry, "Edit", { variant = "gold", sm = true, right = true, w = EDIT_BTN_W, h = EDIT_BTN_H, mid = 33, onClick = function() UI.editHistoryLoot(rowRef) end })
     end
     c:hline("h" .. i .. "L", 0, ry + 33, bw)
   end
@@ -1515,7 +1494,7 @@ local function drawHistory(c, st, bw, bh)
         tip:AddLine(whyText, 1, 1, 1, true)
       end
     end, true)
-    local _, dw = c:button("hRefDismiss", bw, fy, "Dismiss", {
+    local _, dw = c:button("hRefDismiss", bw - HIST_RIGHT_INSET, fy, "Dismiss", {
       variant = "ghost",
       sm = true,
       right = true,

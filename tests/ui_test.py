@@ -966,6 +966,20 @@ def t_review_send(label):
     mr = foot(ns, "markReady")
     check(shown(mr) and not mr.IsEnabled(mr), label, "Mark ready disabled while a row needs a winner")
     check(text(body(ns, "st3N")) == "1" and text(body(ns, "st4N")) == "0", label, "counts", text(body(ns, "st3N")), text(body(ns, "st4N")))
+    check(text(body(ns, "st4L")) == "changed, with a reason", label, "review 4th tile says changed, with a reason", text(body(ns, "st4L")))
+    check(text(body(ns, "ovSec")) == "CHANGES" and text(body(ns, "ov0")) == "No changes.",
+          label, "review Changes section and empty state", text(body(ns, "ovSec")), text(body(ns, "ov0")))
+    rev_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.win.bodyC.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("overrid" not in t.lower() for t in rev_texts), label, "review empty state has no override wording", rev_texts)
     check(text(body(ns, "nd1ItN")) == "[Crown of Destruction]" and text(body(ns, "nd1Why")).startswith("No wishlist data."), label, "the row that needs a decision first",
           text(body(ns, "nd1Why")))
     check(text(body(ns, "nd1A1").label) == "MS / OS roll" and text(body(ns, "nd1A2").label) == "Disenchant", label, "its fixes (no Bank: binding unknown)")
@@ -1527,7 +1541,7 @@ def t_ml_tracker(label):
     hd = [text(body(ns, "hd%d" % i)) for i in range(1, 7)]
     check(hd == ["TIME", "BOSS", "ITEM", "DESTINATION", "DECISION", "STATUS"], label, "d2 columns", hd)
     cells = {text(body(ns, "r%dItN" % i)): (text(body(ns, "r%dWN" % i)), text(body(ns, "r%dM" % i))) for i in range(1, 9) if body(ns, "r%dItN" % i) is not None}
-    check(cells["[Dragon's Blood Cape]"] == ("Testwin", "Override · was Testaxe"), label, "d2 override row", cells["[Dragon's Blood Cape]"])
+    check(cells["[Dragon's Blood Cape]"] == ("Testwin", "Changed · was Testaxe"), label, "d2 changed row", cells["[Dragon's Blood Cape]"])
     check(cells["[Staff of Dominance]"][1] == "Rank 1 · only one" and cells["[Arcanist Leggings]"][1] == "Rank 2 roll · 61", label, "d2 rank rows")
     check(cells["[Felheart Belt]"] == ("Guild bank", "Bank") and cells["[Cauterizing Band]"] == ("Disenchant", "Disenchant"), label, "d2 bank and disenchant rows")
     check(cells["[Striker's Mark]"] == ("Testtotem", "MS roll · 77") and cells["[Arcanist Bindings]"][0] == "None yet", label, "d2 MS row, undecided row")
@@ -1567,7 +1581,7 @@ def t_ml_tracker(label):
     check(tuple(r) == ("override", "Testcurse", "Testfrost", "Testfrost left the raid before the item was given.", "Testfrost left the raid before the item was given."),
           label, "d2-override saved with note as reason", tuple(r))
     cells = {text(body(ns, "r%dItN" % i)): text(body(ns, "r%dM" % i)) for i in range(1, 9) if body(ns, "r%dItN" % i) is not None}
-    check(cells["[Arcanist Leggings]"] == "Override · was Testfrost", label, "d2-override shows on This raid", cells["[Arcanist Leggings]"])
+    check(cells["[Arcanist Leggings]"] == "Changed · was Testfrost", label, "d2-override shows Changed · was Testfrost on This raid", cells["[Arcanist Leggings]"])
     check(not shown(ns.ui.lootPanel), label, "d2-override closed")
     # a destination without wishlist priority: recorded as MS / OS with reason when saved via edit panel
     ev(lua, """function(ns, k)
@@ -1595,8 +1609,10 @@ def t_ml_skip_reason(label):
     check(shown(ns.ui.lootPanel) and shown(panel(ns, "edReasonL")), label, "R17 popup Disenchant opens the panel with the reason field")
     check(text(panel(ns, "edReasonL")) == "Reason · required" and text(panel(ns, "edReasonR")) == "Shown in the public loot record on the website",
           label, "R17 reason labels as in the override dialog")
-    check(text(panel(ns, "edReasonH")).startswith("Listed raiders come first: Testaxe, Testblade, Testwin, ") and "Saving now is an override." in text(panel(ns, "edReasonH")),
-          label, "R17 who comes first", text(panel(ns, "edReasonH")))
+    check(text(panel(ns, "edReasonH")).startswith("Listed raiders come first: Testaxe, Testblade, Testwin, ")
+          and "Saving now requires a reason." in text(panel(ns, "edReasonH"))
+          and "overrid" not in text(panel(ns, "edReasonH")).lower(),
+          label, "R17 who comes first (no override wording)", text(panel(ns, "edReasonH")))
     check(text(panel(ns, "edWinner").label) == "Testfrost", label, "R17 Disenchant shows the enchanter", text(panel(ns, "edWinner").label))
     sv = panel(ns, "edSave")
     check(not sv.IsEnabled(sv), label, "R17 Save off without a reason")
@@ -1622,7 +1638,7 @@ def t_ml_review(label):
     """R-UI5 (d3): only the items that still need a decision, each with its fixes; every override with its reason."""
     lua, ns = F.build(label, "ml-d3")
     tiles = [(text(body(ns, "st%dN" % i)), text(body(ns, "st%dL" % i))) for i in range(1, 5)]
-    check(tiles == [("8", "items recorded"), ("6", "decided"), ("2", "need a decision"), ("1", "overridden, with a reason")], label, "d3 tiles", tiles)
+    check(tiles == [("8", "items recorded"), ("6", "decided"), ("2", "need a decision"), ("1", "changed, with a reason")], label, "d3 tiles", tiles)
     check(text(body(ns, "needSec")) == "NEEDS A DECISION" and text(body(ns, "needSecR")) == "Sending unlocks when this list is empty", label, "d3 section")
     rows_ = [(text(body(ns, "nd%dItN" % i)), text(body(ns, "nd%dWhy" % i))) for i in (1, 2)]
     check(rows_ == [("[Sulfuras, Hand of Ragnaros]", "Council item. Pick the destination the officers chose."),
@@ -1630,7 +1646,18 @@ def t_ml_review(label):
     check(body(ns, "nd3ItN") is None or not shown(body(ns, "nd3ItN")), label, "d3 nothing decided listed")
     check(text(body(ns, "nd1A1").label) == "Pick destination", label, "d3 council fix")
     check([text(body(ns, "nd2A%d" % j).label) for j in (1, 2, 3)] == ["MS / OS roll", "Bank", "Disenchant"], label, "d3 BoE fixes")
-    check(text(body(ns, "ovSec")) == "OVERRIDES", label, "d3 overrides section")
+    check(text(body(ns, "ovSec")) == "CHANGES", label, "d3 changes section")
+    d3_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.win.bodyC.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("overrid" not in t.lower() for t in d3_texts), label, "d3 Review & send has no override wording", d3_texts)
     check(text(body(ns, "ov1ItN")) == "[Dragon's Blood Cape]" and text(body(ns, "ov1R")).startswith("Reason: Testaxe left the raid before the item was given."),
           label, "d3 override reason", text(body(ns, "ov1R")))
     check(text(body(ns, "ov1From")) == "Testaxe" and text(body(ns, "ov1To")) == "Testwin", label, "d3 override from and to")
@@ -3209,7 +3236,7 @@ def t_review_stat_padding(label):
         lx, ly, lw, lh = rect(lua, lab)
         check(lx >= bx + 12 - EPS, label, "stat %d label left padding" % i, lx, bx)
         check(lx + lw <= bx + bw_ - 12 + EPS, label, "stat %d label right padding" % i, lx, lw, bx, bw_)
-    check(text(body(ns, "st4L")) == "overridden, with a reason", label, "fourth label copy", text(body(ns, "st4L")))
+    check(text(body(ns, "st4L")) == "changed, with a reason", label, "fourth label copy", text(body(ns, "st4L")))
 
 
 def t_home_next_raid_count_line(label):
@@ -6569,6 +6596,27 @@ def t_this_raid_edit_button(label):
     check(text(btn.label) == "Edit", label, "This raid edit button says 'Edit'", text(btn.label))
     check(btn.variant == "gold", label, "This raid edit button uses gold variant", btn.variant)
     check(btn.pen is None or not shown(btn.pen), label, "This raid edit button has no pen icon")
+    # Button sizing, vertical centering inside 33 px row, and right inset away from table edge.
+    br = rect(lua, ns.ui.win.bodyChild)
+    er = rect(lua, btn)
+    row_line = rect(lua, body(ns, "r1L"))
+    row_top = row_line[1] - 33
+    check(abs(er[2] - 48) < 0.5 and abs(er[3] - 19) < 0.5, label, "This raid Edit button is 48x19", er)
+    check(abs((er[1] - row_top) - 7) < 0.5 and abs((row_line[1] - (er[1] + er[3])) - 7) < 0.5,
+          label, "This raid Edit button has 7px top/bottom padding in 33px row", er, row_top, row_line)
+    check(abs((br[0] + br[2]) - (er[0] + er[2]) - 8) < 0.5,
+          label, "This raid Edit button has 8px right inset", br, er)
+    raid_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.win.bodyC.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("overrid" not in t.lower() for t in raid_texts), label, "This raid rows have no override wording", raid_texts)
     # Clicking Edit on a decided row opens the This raid edit panel with Save only and Remove, and no Override... button.
     decided_btn = None
     for idx in range(1, 10):
@@ -6689,8 +6737,8 @@ def t_this_raid_edit_no_override(label):
           label, "no-ov: changed destination saved via override path with note as reason", tuple(saved))
     cells = {text(body(ns, "r%dItN" % i)): (text(body(ns, "r%dWN" % i)), text(body(ns, "r%dM" % i)))
              for i in range(1, 10) if body(ns, "r%dItN" % i) is not None}
-    check(cells["[Arcanist Leggings]"] == ("Testcurse", "Override · was Testfrost"),
-          label, "no-ov: This raid row shows new destination and Override · was Testfrost", cells["[Arcanist Leggings]"])
+    check(cells["[Arcanist Leggings]"] == ("Testcurse", "Changed · was Testfrost"),
+          label, "no-ov: This raid row shows new destination and Changed · was Testfrost", cells["[Arcanist Leggings]"])
     # Verify payload and encoded loot v2 outbox upload carry decision + reason + note.
     # Decide remaining undecided rows so markReady succeeds.
     import golden
@@ -6780,6 +6828,10 @@ def t_history_edit_officer(label):
     ns_m.ui.show("loot", lua_m.table_from({"tab": "history"}))
     check(body(ns_m, "h1E") is None or not shown(body(ns_m, "h1E")), label, "member: no Edit button on History")
     check(text(body(ns_m, "hSiteSecR")) == "Last 4 weeks", label, "member: no officer header text", text(body(ns_m, "hSiteSecR")))
+    mbr = rect(lua_m, ns_m.ui.win.bodyChild)
+    msr = rect(lua_m, body(ns_m, "hSiteSecR"))
+    check(abs((mbr[0] + mbr[2]) - (msr[0] + msr[2]) - 16) < 0.5,
+          label, "member: History header subtitle has 16px right inset", mbr, msr)
     check(text(body(ns_m, "h2W")) == "Guild bank", label, "History Bank row renders 'Guild bank'", text(body(ns_m, "h2W")))
     # Direct API calls by non-officer are blocked.
     ev(lua_m, "function(ns) ns.ui.editHistoryLoot(ns.feed.lootHistory()[1]) end", ns_m)
@@ -6796,6 +6848,19 @@ def t_history_edit_officer(label):
     check(shown(e1) and text(e1.label) == "Edit" and e1.variant == "gold",
           label, "officer: History row has gold 'Edit' button", e1 and text(e1.label), e1 and e1.variant)
     check(not rects_overlap(rect(lua, body(ns, "h1M")), rect(lua, e1)), label, "officer: Method and Edit do not overlap")
+    # History Edit button dimensions, vertical centering, right inset, and matching header subtitle right inset.
+    hbr = rect(lua, ns.ui.win.bodyChild)
+    her = rect(lua, e1)
+    h1l = rect(lua, body(ns, "h1L"))
+    h1_top = h1l[1] - 33
+    hsr = rect(lua, body(ns, "hSiteSecR"))
+    check(abs(her[2] - 48) < 0.5 and abs(her[3] - 19) < 0.5, label, "officer: History Edit button is 48x19", her)
+    check(abs((her[1] - h1_top) - 7) < 0.5 and abs((h1l[1] - (her[1] + her[3])) - 7) < 0.5,
+          label, "officer: History Edit button has 7px top/bottom padding in 33px row", her, h1_top, h1l)
+    check(abs((hbr[0] + hbr[2]) - (her[0] + her[2]) - 16) < 0.5,
+          label, "officer: History Edit button has 16px right inset", hbr, her)
+    check(abs((hbr[0] + hbr[2]) - (hsr[0] + hsr[2]) - 16) < 0.5,
+          label, "officer: History header subtitle has matching 16px right inset", hbr, hsr)
 
     # --- 3. Open side panel: positioned right of window, raid-only holders, no 'In that raid' heading ---
     click(e1)
@@ -6810,13 +6875,20 @@ def t_history_edit_officer(label):
           label, "Recorded for right metadata", text(panel(ns, "heRecR")))
     check(text(panel(ns, "heReasonL")) == "Reason · required" and text(panel(ns, "heReasonR")) == "3 to 200 characters",
           label, "Reason header labels")
-    check(text(panel(ns, "heReasonH")) == "Guild members see the reason on the site's loot record.",
-          label, "Reason helper text")
+    check(panel(ns, "heReasonH") is None or not shown(panel(ns, "heReasonH")),
+          label, "removed 'Guild members see...' helper line is absent")
+    check(panel(ns, "heInfo") is None or not shown(panel(ns, "heInfo")),
+          label, "removed 'Choose a different holder...' callout box is absent")
+    # Save and Cancel sit cleanly right below Reason input and panel height shrinks to fit.
+    rr_box = rect(lua, panel(ns, "heReason"))
+    sv_box = rect(lua, panel(ns, "heSave"))
+    cn_box = rect(lua, panel(ns, "heCancel"))
+    check(abs((sv_box[1] - (rr_box[1] + rr_box[3])) - 12) < 1.5 and abs(sv_box[1] - cn_box[1]) < 1.0,
+          label, "Save and Cancel sit 12px below Reason input", rr_box, sv_box, cn_box)
+    check(abs((pr[1] + pr[3]) - (sv_box[1] + sv_box[3]) - 14) < 1.5 and abs(pr[3] - 458) < 1.5,
+          label, "History panel height shrunk cleanly with 14px bottom padding", pr, sv_box)
 
     # Collect all visible text nodes inside the side panel.
-    panel_texts = []
-    for k, w in panel(ns, "heBox") and p.c.w.items() or ():
-        pass
     panel_texts = list(ev(lua, """function(ns)
       local out = {}
       for k, w in pairs(ns.ui.lootPanel.c.w) do
@@ -6828,6 +6900,8 @@ def t_history_edit_officer(label):
       return out
     end""", ns).values())
     check(all("in that raid" not in t.lower() for t in panel_texts), label, "no 'In that raid' heading in panel", panel_texts)
+    check(all("guild members see" not in t.lower() and "choose a different holder" not in t.lower() and "struck through" not in t.lower() and "overrid" not in t.lower() for t in panel_texts),
+          label, "removed helper texts and override wording absent from History panel", panel_texts)
     check("Testwin" in panel_texts and "Testgrove" in panel_texts and "Testfrost" in panel_texts,
           label, "raid members listed in panel", panel_texts)
     check("Testblade" not in panel_texts, label, "non-raid guild character excluded from panel", panel_texts)
@@ -6858,8 +6932,20 @@ def t_history_edit_officer(label):
     check(pick_key is not None, label, "found Testgrove choice")
     click(panel(ns, pick_key))
     check(text(panel(ns, "heSel").label) == "Testgrove", label, "dropdown reflects selected holder Testgrove")
-    check("no longer struck through" in text(panel(ns, "heInfo").label) and "highest open copy" in text(panel(ns, "heInfo").label),
-          label, "wishlist effect note mentions un-strike and new strike", text(panel(ns, "heInfo").label))
+    check(panel(ns, "heInfo") is None or not shown(panel(ns, "heInfo")),
+          label, "callout box stays absent after picking a new holder")
+    diff_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.lootPanel.c.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("struck through" not in t.lower() and "choose a different holder" not in t.lower() and "guild members see" not in t.lower() for t in diff_texts),
+          label, "alternate wishlist-effect callout also absent when new holder picked", diff_texts)
     check(not save_btn.IsEnabled(save_btn), label, "Save still disabled with empty reason")
     ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'no') end", ns)
     check(not save_btn.IsEnabled(save_btn), label, "Save disabled with <3 char reason")
