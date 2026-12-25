@@ -2283,6 +2283,8 @@ def t_bright_buttons(label):
                 check(st["text"] == kcol(lua, ns, "gold"), label, tag, "selected segment gold", key, st)
             elif v == "danger":
                 check(st["edge"] in bright_edges, label, tag, "danger edge", key, st)
+            elif v == "gold":
+                check(st["text"] == kcol(lua, ns, "gold") and st["edge_shown"] and st["edge"] == edge and st["enabled"], label, tag, "gold button bright", key, st)
             else:
                 check(st["text"] == white and st["edge"] in bright_edges and st["enabled"], label, tag, "enabled button bright", key, v, st)
         return n
