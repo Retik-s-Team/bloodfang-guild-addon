@@ -770,12 +770,13 @@ def _f_ml_d2_override(label):
     lua, ns = _ml_track(label)
     _show(lua, ns, "loot", tab="raid")
     k = row_k(lua, ns, 16796)                          # Arcanist Leggings: rank 2 roll, Testfrost
-    lua.eval("function(ns, k) ns.ui.overrideLoot(k) end")(ns, k)
+    lua.eval("function(ns, k) ns.ui.editLoot(k) end")(ns, k)
     lua.eval("""function(ns, t)
       local st = ns.ui.state("loot")
-      st.override.wname, st.override.wclass = "Testcurse", "WARLOCK"
+      st.edit.wname, st.edit.wclass = "Testcurse", "WARLOCK"
+      st.edit.winner = ns.loot.member("Testcurse")
       ns.ui.redraw()
-      local eb = ns.ui.lootPanel.c.w.ovReason eb:SetFocus() E2E_TYPE(eb, t)
+      local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() E2E_TYPE(eb, t)
     end""")(ns, "Testfrost left the raid before the item was given. Testcurse was next in the roll (rank 2, rolled 40).")
     return lua, ns
 

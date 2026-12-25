@@ -1118,23 +1118,98 @@ function K.newEdit(parent)
   eb:SetScript("OnEditFocusLost", function(self) self.focused = false K.editBorder(self) end)
   eb:SetScript("OnTextChanged", function(self, user)
     self.ph:SetShown((self:GetText() or "") == "")
+    if self.box and self.box.scroll then
+      local sf = self.box.scroll
+      if sf.UpdateScrollChildRect then sf:UpdateScrollChildRect() end
+      local range = sf:GetVerticalScrollRange() or 0
+      if (sf:GetVerticalScroll() or 0) > range then sf:SetVerticalScroll(range) end
+    end
     if self.onChange then self.onChange(self:GetText() or "", user) end
   end)
   return eb
 end
 function K.editBorder(eb)
-  if eb.err then colorEdges(eb.edges, "bad") elseif eb.focused or eb.keepFocusLook then colorEdges(eb.edges, "gold2")
-  else colorEdges(eb.edges, "inputEdge") end
+  local e = eb.boxEdges or eb.edges
+  if eb.noBorder then
+    for i = 1, 4 do e[i]:Hide() end
+    return
+  end
+  for i = 1, 4 do e[i]:Show() end
+  if eb.err then colorEdges(e, "bad") elseif eb.focused or eb.keepFocusLook then colorEdges(e, "gold2")
+  else colorEdges(e, "inputEdge") end
 end
--- o: size, narrow, maxLetters, placeholder, onChange(text, user), onEnter, err, multi, focusLook.
+-- o: size, narrow, maxLetters, placeholder, onChange(text, user), onEnter, err, multi, focusLook, noBorder.
 function Canvas:edit(key, x, y, w, h, o)
   o = o or {}
-  local eb, fresh = self:get(key, K.newEdit)
-  at(eb, self.frame, x, y, w, h)
+  local eb, fresh
+  if o.multi then
+    -- Real WoW multi-line EditBoxes ignore SetHeight and shrink/grow to their text lines; wrap in a fixed-height
+    -- bordered container + ScrollFrame so all four borders stay crisp and long text scrolls without overflowing.
+    local wrap = self:get(key .. "Box", function(f)
+      local b = CreateFrame("Frame", nil, f)
+      b:EnableMouse(true)
+      b.bg = K.tex(b, "BACKGROUND") b.bg:SetAllPoints(b) K.color(b.bg, "input")
+      b.edges = frameEdges(b, "BORDER")
+      colorEdges(b.edges, "inputEdge")
+      local sf = CreateFrame("ScrollFrame", nil, b)
+      sf:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
+      sf:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1)
+      sf:EnableMouse(true)
+      sf:EnableMouseWheel(true)
+      b.scroll = sf
+      return b
+    end)
+    at(wrap, self.frame, x, y, w, h)
+    eb, fresh = self:get(key, function() return K.newEdit(wrap.scroll) end)
+    if eb:GetParent() ~= wrap.scroll then eb:SetParent(wrap.scroll) end
+    wrap.scroll:SetScrollChild(eb)
+    eb.bg:Hide()
+    for i = 1, 4 do eb.edges[i]:Hide() end
+    eb.box = wrap
+    eb.boxEdges = wrap.edges
+    eb:SetWidth(math.max(1, w - 2))
+    eb:SetHeight(math.max(1, h - 2))
+    if eb.SetMultiLine then eb:SetMultiLine(true) end
+    eb:SetTextInsets(10, 10, 8, 8)
+    eb.ph:ClearAllPoints()
+    eb.ph:SetPoint("TOPLEFT", eb, "TOPLEFT", 10, -8)
+    eb.ph:SetWidth(math.max(1, w - 22))
+    eb.ph:SetJustifyV("TOP")
+    local focusEdit = function() if eb.SetFocus then eb:SetFocus() end end
+    wrap:SetScript("OnMouseDown", focusEdit)
+    wrap.scroll:SetScript("OnMouseDown", focusEdit)
+    wrap.scroll:SetScript("OnMouseWheel", function(sf, d)
+      local range = sf:GetVerticalScrollRange() or 0
+      if range <= 0 then return end
+      local cur = sf:GetVerticalScroll() or 0
+      local nxt = math.max(0, math.min(range, cur - d * 18))
+      if nxt ~= cur then sf:SetVerticalScroll(nxt) end
+    end)
+    eb:SetScript("OnCursorChanged", function(_, _, cy, _, ch)
+      local sf = wrap.scroll
+      if not sf or not cy or not ch then return end
+      if sf.UpdateScrollChildRect then sf:UpdateScrollChildRect() end
+      local viewH = sf:GetHeight() or 0
+      if viewH <= 0 then return end
+      local range = sf:GetVerticalScrollRange() or 0
+      local cur = sf:GetVerticalScroll() or 0
+      local top = math.max(0, -cy)
+      local bot = top + ch
+      if top < cur then
+        sf:SetVerticalScroll(math.max(0, math.min(range, top)))
+      elseif bot > cur + viewH then
+        sf:SetVerticalScroll(math.max(0, math.min(range, bot - viewH)))
+      end
+    end)
+  else
+    eb, fresh = self:get(key, K.newEdit)
+    at(eb, self.frame, x, y, w, h)
+    eb.box, eb.boxEdges = nil, nil
+    eb.bg:Show()
+  end
   eb:SetFontObject(K.font(o.size or 13, o.narrow))
   eb:SetTextColor(col(o.color or "ink"))
   if o.maxLetters then eb:SetMaxLetters(o.maxLetters) end
-  if o.multi and eb.SetMultiLine then eb:SetMultiLine(true) eb:SetTextInsets(10, 10, 8, 8) end
   K.styleText(eb.ph, o.size or 13, o.narrow, "ink3")
   eb.ph:SetText(o.placeholder or "")
   eb.ph:SetShown((eb:GetText() or "") == "")
@@ -1142,6 +1217,7 @@ function Canvas:edit(key, x, y, w, h, o)
   eb:SetScript("OnEnterPressed", o.onEnter or function(self) self:ClearFocus() end)
   eb.err = o.err
   eb.keepFocusLook = o.focusLook
+  eb.noBorder = o.noBorder and true or false
   K.editBorder(eb)
   return eb, fresh
 end

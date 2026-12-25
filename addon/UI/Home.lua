@@ -36,7 +36,7 @@ local function tileText(c, key, x, y, w, icon, title, text)
 end
 
 local function sessionInfo()
-  local s = api("loot", "current")
+  local s = api("loot", "displaySession")
   if not s then return nil end
   local n, waiting = 0, 0
   for _, r in ipairs(s.rows or {}) do

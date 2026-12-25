@@ -45,7 +45,7 @@ def foot(ns, key):
 
 
 def panel(ns, key):
-    """The loot decision panel and override dialog (right of the window, mockups d2 and d2-override)."""
+    """The loot decision/edit side panel (right of the window, mockup d2)."""
     p = ns.ui.lootPanel
     return p.c.w[key] if p is not None else None
 
@@ -966,6 +966,20 @@ def t_review_send(label):
     mr = foot(ns, "markReady")
     check(shown(mr) and not mr.IsEnabled(mr), label, "Mark ready disabled while a row needs a winner")
     check(text(body(ns, "st3N")) == "1" and text(body(ns, "st4N")) == "0", label, "counts", text(body(ns, "st3N")), text(body(ns, "st4N")))
+    check(text(body(ns, "st4L")) == "changed, with a reason", label, "review 4th tile says changed, with a reason", text(body(ns, "st4L")))
+    check(text(body(ns, "ovSec")) == "CHANGES" and text(body(ns, "ov0")) == "No changes.",
+          label, "review Changes section and empty state", text(body(ns, "ovSec")), text(body(ns, "ov0")))
+    rev_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.win.bodyC.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("overrid" not in t.lower() for t in rev_texts), label, "review empty state has no override wording", rev_texts)
     check(text(body(ns, "nd1ItN")) == "[Crown of Destruction]" and text(body(ns, "nd1Why")).startswith("No wishlist data."), label, "the row that needs a decision first",
           text(body(ns, "nd1Why")))
     check(text(body(ns, "nd1A1").label) == "MS / OS roll" and text(body(ns, "nd1A2").label) == "Disenchant", label, "its fixes (no Bank: binding unknown)")
@@ -1519,7 +1533,7 @@ def t_ml_prompt(label):
 
 
 def t_ml_tracker(label):
-    """R-UI4 (d2, d2-override): decisions on This raid, the decision panel with the live MS / OS roll, and the override."""
+    """R-UI4 (d2): decisions on This raid, the edit panel with live MS / OS roll, and destination-change note-as-reason."""
     lua, ns = F.build(label, "ml-d2")
     win = rect(lua, ns.ui.win)
     pnl = rect(lua, ns.ui.lootPanel)
@@ -1527,7 +1541,7 @@ def t_ml_tracker(label):
     hd = [text(body(ns, "hd%d" % i)) for i in range(1, 7)]
     check(hd == ["TIME", "BOSS", "ITEM", "DESTINATION", "DECISION", "STATUS"], label, "d2 columns", hd)
     cells = {text(body(ns, "r%dItN" % i)): (text(body(ns, "r%dWN" % i)), text(body(ns, "r%dM" % i))) for i in range(1, 9) if body(ns, "r%dItN" % i) is not None}
-    check(cells["[Dragon's Blood Cape]"] == ("Testwin", "Override · was Testaxe"), label, "d2 override row", cells["[Dragon's Blood Cape]"])
+    check(cells["[Dragon's Blood Cape]"] == ("Testwin", "Changed · was Testaxe"), label, "d2 changed row", cells["[Dragon's Blood Cape]"])
     check(cells["[Staff of Dominance]"][1] == "Rank 1 · only one" and cells["[Arcanist Leggings]"][1] == "Rank 2 roll · 61", label, "d2 rank rows")
     check(cells["[Felheart Belt]"] == ("Guild bank", "Bank") and cells["[Cauterizing Band]"] == ("Disenchant", "Disenchant"), label, "d2 bank and disenchant rows")
     check(cells["[Striker's Mark]"] == ("Testtotem", "MS roll · 77") and cells["[Arcanist Bindings]"][0] == "None yet", label, "d2 MS row, undecided row")
@@ -1543,30 +1557,46 @@ def t_ml_tracker(label):
     check(text(panel(ns, "edO1D")) == "Off: no list here has it." and text(panel(ns, "edO5D")) == "Bind-on-equip only. To the banker, Testtide.", label, "d2 rules")
     check(text(panel(ns, "edWinner").label) == "Testtotem" and text(panel(ns, "edGive").label) == "Give to Testtotem", label, "d2 destination, Give")
     check(text(panel(ns, "edSave").label) == "Save only" and shown(panel(ns, "edRemove")), label, "d2 Save only, Remove")
-    # Bank isn't offered for bind on pickup: the cape's panel
+    # Decided row: no Override… button; Save only and Remove remain.
     k = F.row_k(lua, ns, F.CAPE)
     ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k)
-    check(shown(panel(ns, "edOverride")), label, "d2 Override… on a decided row")
+    check(panel(ns, "edOverride") is None or not shown(panel(ns, "edOverride")), label, "d2 no Override… button on a decided row")
+    check(shown(panel(ns, "edSave")) and shown(panel(ns, "edRemove")), label, "d2 decided row keeps Save only and Remove")
     lua, ns = F.build(label, "ml-d2-override")
-    check(text(panel(ns, "ovTitle")) == "Override the outcome" and text(panel(ns, "ovItem")) == "[Arcanist Leggings]", label, "d2-override head")
-    check("The roll gave" in text(panel(ns, "ovInfo").label) and "Testfrost" in text(panel(ns, "ovInfo").label) and "(rank 2 roll · 61)" in text(panel(ns, "ovInfo").label),
-          label, "d2-override what it changes", text(panel(ns, "ovInfo").label))
-    check(text(panel(ns, "ovDest").label) == "Testcurse" and text(panel(ns, "ovReasonR")) == "Shown in the public loot record on the website", label, "d2-override destination, public reason")
-    sv = panel(ns, "ovSave")
-    check(sv.IsEnabled(sv) and text(panel(ns, "ovSub")) == "Save is off until a reason is typed", label, "d2-override Save on with a reason")
-    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.ovReason eb:SetFocus() eb:SetText('') E2E_TYPE(eb, 'no') end", ns)
-    check(not sv.IsEnabled(sv), label, "d2-override Save off with 2 characters")
-    ev(lua, "function(ns, t) local eb = ns.ui.lootPanel.c.w.ovReason eb:SetText('') E2E_TYPE(eb, t) end", ns, "Testfrost left the raid before the item was given.")
+    check(text(panel(ns, "edItem")) == "[Arcanist Leggings]", label, "d2-override edit item head")
+    check(text(panel(ns, "edWinner").label) == "Testcurse"
+          and "required: why it changes" in text(panel(ns, "edNoteL"))
+          and text(panel(ns, "edNoteR")) == "Visible to members once wishlists lock",
+          label, "d2-override destination changed, required note labels", text(panel(ns, "edNoteL")), text(panel(ns, "edNoteR")))
+    sv = panel(ns, "edSave")
+    check(sv.IsEnabled(sv) and (panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp"))),
+          label, "d2-override Save only enabled with filled note and no helper line")
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() eb:SetText('') E2E_TYPE(eb, 'no') end", ns)
+    check(not sv.IsEnabled(sv) and shown(panel(ns, "edNoteHelp")), label, "d2-override Save only off with 2 characters")
+    ev(lua, "function(ns, t) local eb = ns.ui.lootPanel.c.w.edNote eb:SetText('') E2E_TYPE(eb, t) end", ns, "Testfrost left the raid before the item was given.")
+    check(sv.IsEnabled(sv), label, "d2-override Save only re-enabled with 3+ characters")
     click(sv)
     k = F.row_k(lua, ns, 16796)
-    r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason end", ns, k)
-    check(tuple(r) == ("override", "Testcurse", "Testfrost", "Testfrost left the raid before the item was given."), label, "d2-override saved", tuple(r))
+    r = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason, r.note end", ns, k)
+    check(tuple(r) == ("override", "Testcurse", "Testfrost", "Testfrost left the raid before the item was given.", "Testfrost left the raid before the item was given."),
+          label, "d2-override saved with note as reason", tuple(r))
     cells = {text(body(ns, "r%dItN" % i)): text(body(ns, "r%dM" % i)) for i in range(1, 9) if body(ns, "r%dItN" % i) is not None}
-    check(cells["[Arcanist Leggings]"] == "Override · was Testfrost", label, "d2-override shows on This raid", cells["[Arcanist Leggings]"])
+    check(cells["[Arcanist Leggings]"] == "Changed · was Testfrost", label, "d2-override shows Changed · was Testfrost on This raid", cells["[Arcanist Leggings]"])
     check(not shown(ns.ui.lootPanel), label, "d2-override closed")
-    # a destination without wishlist priority: recorded as MS / OS
-    ev(lua, "function(ns, k) ns.ui.overrideLoot(k) local st = ns.ui.state('loot') st.override.wname, st.override.wclass = 'Teststorm', 'SHAMAN' ns.ui.redraw() end", ns, k)
-    check(shown(panel(ns, "ovKindL")) and text(panel(ns, "ovKindL")).startswith("Teststorm has no wishlist priority"), label, "d2-override no priority: MS / OS only")
+    # a destination without wishlist priority: recorded as MS / OS with reason when saved via edit panel
+    ev(lua, """function(ns, k)
+      ns.ui.editLoot(k)
+      local st = ns.ui.state('loot')
+      st.edit.decision = 'os-roll'
+      st.edit.wname, st.edit.wclass = 'Teststorm', 'SHAMAN'
+      st.edit.winner = ns.loot.member('Teststorm')
+      st.edit.note = 'Testcurse traded it to Teststorm for off-spec.'
+      ns.ui.redraw()
+    end""", ns, k)
+    click(panel(ns, "edSave"))
+    r2 = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.method, r.wname, r.overFrom, r.reason end", ns, k)
+    check(tuple(r2) == ("os-roll", "OS", "Teststorm", "Testcurse", "Testcurse traded it to Teststorm for off-spec."),
+          label, "d2-override no priority: recorded as OS roll with reason", tuple(r2))
 
 
 def t_ml_skip_reason(label):
@@ -1579,8 +1609,10 @@ def t_ml_skip_reason(label):
     check(shown(ns.ui.lootPanel) and shown(panel(ns, "edReasonL")), label, "R17 popup Disenchant opens the panel with the reason field")
     check(text(panel(ns, "edReasonL")) == "Reason · required" and text(panel(ns, "edReasonR")) == "Shown in the public loot record on the website",
           label, "R17 reason labels as in the override dialog")
-    check(text(panel(ns, "edReasonH")).startswith("Listed raiders come first: Testaxe, Testblade, Testwin, ") and "Saving now is an override." in text(panel(ns, "edReasonH")),
-          label, "R17 who comes first", text(panel(ns, "edReasonH")))
+    check(text(panel(ns, "edReasonH")).startswith("Listed raiders come first: Testaxe, Testblade, Testwin, ")
+          and "Saving now requires a reason." in text(panel(ns, "edReasonH"))
+          and "overrid" not in text(panel(ns, "edReasonH")).lower(),
+          label, "R17 who comes first (no override wording)", text(panel(ns, "edReasonH")))
     check(text(panel(ns, "edWinner").label) == "Testfrost", label, "R17 Disenchant shows the enchanter", text(panel(ns, "edWinner").label))
     sv = panel(ns, "edSave")
     check(not sv.IsEnabled(sv), label, "R17 Save off without a reason")
@@ -1606,7 +1638,7 @@ def t_ml_review(label):
     """R-UI5 (d3): only the items that still need a decision, each with its fixes; every override with its reason."""
     lua, ns = F.build(label, "ml-d3")
     tiles = [(text(body(ns, "st%dN" % i)), text(body(ns, "st%dL" % i))) for i in range(1, 5)]
-    check(tiles == [("8", "items recorded"), ("6", "decided"), ("2", "need a decision"), ("1", "overridden, with a reason")], label, "d3 tiles", tiles)
+    check(tiles == [("8", "items recorded"), ("6", "decided"), ("2", "need a decision"), ("1", "changed, with a reason")], label, "d3 tiles", tiles)
     check(text(body(ns, "needSec")) == "NEEDS A DECISION" and text(body(ns, "needSecR")) == "Sending unlocks when this list is empty", label, "d3 section")
     rows_ = [(text(body(ns, "nd%dItN" % i)), text(body(ns, "nd%dWhy" % i))) for i in (1, 2)]
     check(rows_ == [("[Sulfuras, Hand of Ragnaros]", "Council item. Pick the destination the officers chose."),
@@ -1614,7 +1646,18 @@ def t_ml_review(label):
     check(body(ns, "nd3ItN") is None or not shown(body(ns, "nd3ItN")), label, "d3 nothing decided listed")
     check(text(body(ns, "nd1A1").label) == "Pick destination", label, "d3 council fix")
     check([text(body(ns, "nd2A%d" % j).label) for j in (1, 2, 3)] == ["MS / OS roll", "Bank", "Disenchant"], label, "d3 BoE fixes")
-    check(text(body(ns, "ovSec")) == "OVERRIDES", label, "d3 overrides section")
+    check(text(body(ns, "ovSec")) == "CHANGES", label, "d3 changes section")
+    d3_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.win.bodyC.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("overrid" not in t.lower() for t in d3_texts), label, "d3 Review & send has no override wording", d3_texts)
     check(text(body(ns, "ov1ItN")) == "[Dragon's Blood Cape]" and text(body(ns, "ov1R")).startswith("Reason: Testaxe left the raid before the item was given."),
           label, "d3 override reason", text(body(ns, "ov1R")))
     check(text(body(ns, "ov1From")) == "Testaxe" and text(body(ns, "ov1To")) == "Testwin", label, "d3 override from and to")
@@ -2240,6 +2283,8 @@ def t_bright_buttons(label):
                 check(st["text"] == kcol(lua, ns, "gold"), label, tag, "selected segment gold", key, st)
             elif v == "danger":
                 check(st["edge"] in bright_edges, label, tag, "danger edge", key, st)
+            elif v == "gold":
+                check(st["text"] == kcol(lua, ns, "gold") and st["edge_shown"] and st["edge"] == edge and st["enabled"], label, tag, "gold button bright", key, st)
             else:
                 check(st["text"] == white and st["edge"] in bright_edges and st["enabled"], label, tag, "enabled button bright", key, v, st)
         return n
@@ -3193,7 +3238,7 @@ def t_review_stat_padding(label):
         lx, ly, lw, lh = rect(lua, lab)
         check(lx >= bx + 12 - EPS, label, "stat %d label left padding" % i, lx, bx)
         check(lx + lw <= bx + bw_ - 12 + EPS, label, "stat %d label right padding" % i, lx, lw, bx, bw_)
-    check(text(body(ns, "st4L")) == "overridden, with a reason", label, "fourth label copy", text(body(ns, "st4L")))
+    check(text(body(ns, "st4L")) == "changed, with a reason", label, "fourth label copy", text(body(ns, "st4L")))
 
 
 def t_home_next_raid_count_line(label):
@@ -4626,7 +4671,7 @@ def t_ml_edit_and_rolls(label):
     check(got == [("Otherchar Surname", "MS", 65), ("Testchar Surname", "MS", 42)], label,
           "rollsFor deduplicates surnames keeping meaningful roll over Pass", got)
 
-    # 8: Edit dialog footer buttons (Give to <Long Name>, Save only, Override…, Remove) never overlap
+    # 8: Edit dialog footer buttons (Give to <Long Name>, Save only, Remove) never overlap and have no Override…
     long_name = "Testlongcharactername Surname"
     ev(lua, """function(ns, k, lname)
       local r = ns.loot.row(k)
@@ -4636,8 +4681,9 @@ def t_ml_edit_and_rolls(label):
       ns.ml.inRaid = function(n) if n == lname then return true end return origInRaid(n) end
       ns.ui.editLoot(k)
     end""", ns, k_bind, long_name)
-    btns = [panel(ns, key) for key in ("edGive", "edSave", "edOverride", "edRemove")]
-    check(all(shown(b) for b in btns), label, "edit footer all 4 buttons shown")
+    check(panel(ns, "edOverride") is None or not shown(panel(ns, "edOverride")), label, "edit footer has no Override button")
+    btns = [panel(ns, key) for key in ("edGive", "edSave", "edRemove")]
+    check(all(shown(b) for b in btns), label, "edit footer all 3 buttons shown")
     rs = [rect(lua, b) for b in btns]
     for i in range(len(rs)):
         for j in range(i + 1, len(rs)):
@@ -6432,7 +6478,7 @@ def t_item_tooltips_popups(label):
 def t_item_tooltips_loot_window(label):
     """Every item surface in the main Loot window shows a hover GameTooltip:
     This raid rows (with Recording & Reason text tooltips preserved, row recycle hides stale tip),
-    Edit side panel & Override side panel (keyboard focus preserved, anchor flips left when near right edge),
+    Edit side panel (keyboard focus preserved, anchor flips left when near right edge),
     Review & send (Needs a decision + Overrides), and History (with Note text tooltip preserved)."""
     lua, ns = F.build(label, "ml-d2")
     g = lua.globals()
@@ -6495,23 +6541,7 @@ def t_item_tooltips_loot_window(label):
           label, "Add an item panel has no edItemTip")
     click(panel(ns, "edClose"))
 
-    # --- 3. Loot Override side panel ---
-    ev(lua, "function(ns) ns.ui.overrideLoot(ns.loot.current().rows[1].k) end", ns)
-    ov_tip = panel(ns, "ovItemTip")
-    check(shown(ov_tip) and rect_covers(rect(lua, ov_tip), rect(lua, panel(ns, "ovIcon").frame))
-          and rect_covers(rect(lua, ov_tip), rect(lua, panel(ns, "ovItem")))
-          and not rects_overlap(rect(lua, ov_tip), rect(lua, panel(ns, "ovClose"))),
-          label, "Override panel ovItemTip covers icon+name and avoids Close button")
-    ov_eb = panel(ns, "ovReason")
-    ov_eb.SetFocus(ov_eb)
-    g.E2E_ENTER(ov_tip)
-    check(tip.IsVisible(tip) and tip_source(lua) == "itemID" and "18815" in text(tip.GetLine(tip, 1)),
-          label, "Override panel item tooltip filled", tip_source(lua), text(tip.GetLine(tip, 1)))
-    check(ov_eb.HasFocus(ov_eb), label, "hovering ovItemTip does not break keyboard focus on ovReason")
-    click(panel(ns, "ovClose"))
-    check(not tip.IsVisible(tip), label, "closing Override panel hides tooltip")
-
-    # --- 4. Loot > Review & send (Needs a decision + Overrides) ---
+    # --- 3. Loot > Review & send (Needs a decision + Overrides) ---
     ev(lua, "function(ns) ns.ui.show('loot', { tab = 'review' }) end", ns)
     nd_tip = body(ns, "nd1ItTip")
     check(shown(nd_tip) and rect_covers(rect(lua, nd_tip), rect(lua, body(ns, "nd1ItI").frame))
@@ -6559,9 +6589,887 @@ def t_item_tooltips_loot_window(label):
     check(not errors(ns), label, "loot window tooltips zero errors", errors(ns))
 
 
+def t_this_raid_edit_button(label):
+    """Loot > This raid replaces the per-row pen icon with a gold 'Edit' button and keeps Save only and Remove (no Override...)."""
+    lua, ns = F.build(label, "ml-d2")
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    btn = body(ns, "r1E")
+    check(shown(btn), label, "This raid r1E shown for ML/officer")
+    check(text(btn.label) == "Edit", label, "This raid edit button says 'Edit'", text(btn.label))
+    check(btn.variant == "gold", label, "This raid edit button uses gold variant", btn.variant)
+    check(btn.pen is None or not shown(btn.pen), label, "This raid edit button has no pen icon")
+    # Button sizing, vertical centering inside 33 px row, and right inset away from table edge.
+    br = rect(lua, ns.ui.win.bodyChild)
+    er = rect(lua, btn)
+    row_line = rect(lua, body(ns, "r1L"))
+    row_top = row_line[1] - 33
+    check(abs(er[2] - 48) < 0.5 and abs(er[3] - 19) < 0.5, label, "This raid Edit button is 48x19", er)
+    check(abs((er[1] - row_top) - 7) < 0.5 and abs((row_line[1] - (er[1] + er[3])) - 7) < 0.5,
+          label, "This raid Edit button has 7px top/bottom padding in 33px row", er, row_top, row_line)
+    check(abs((br[0] + br[2]) - (er[0] + er[2]) - 8) < 0.5,
+          label, "This raid Edit button has 8px right inset", br, er)
+    raid_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.win.bodyC.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("overrid" not in t.lower() for t in raid_texts), label, "This raid rows have no override wording", raid_texts)
+    # Clicking Edit on a decided row opens the This raid edit panel with Save only and Remove, and no Override... button.
+    decided_btn = None
+    for idx in range(1, 10):
+        s_chip = body(ns, "r%dS" % idx)
+        e_btn = body(ns, "r%dE" % idx)
+        if s_chip is not None and shown(s_chip) and text(s_chip.label) != "Needs a decision" and shown(e_btn):
+            decided_btn = e_btn
+            break
+    check(decided_btn is not None, label, "found decided row with Edit button")
+    click(decided_btn)
+    check(shown(panel(ns, "edBox")), label, "This raid edit panel opens on Edit click")
+    check(shown(panel(ns, "edSave")) and text(panel(ns, "edSave").label) == "Save only",
+          label, "This raid edit panel keeps Save only", panel(ns, "edSave") and text(panel(ns, "edSave").label))
+    check(panel(ns, "edOverride") is None or not shown(panel(ns, "edOverride")),
+          label, "This raid edit panel has no Override button")
+    check(ns.ui.overrideLoot is None, label, "UI.overrideLoot removed")
+    check(shown(panel(ns, "edRemove")) and text(panel(ns, "edRemove").label) == "Remove",
+          label, "This raid edit panel keeps Remove", panel(ns, "edRemove") and text(panel(ns, "edRemove").label))
+    check(not errors(ns), label, "This raid edit button zero errors", errors(ns))
+
+
+def t_this_raid_edit_no_override(label):
+    """Loot > This raid edit panel: no Override button; changing destination requires note as reason, existing note counts,
+    changing back restores optional state, unchanged saves without note, changed saves as override + uploads reason."""
+    lua, ns = F.build(label, "ml-d2")
+    k_legs = F.row_k(lua, ns, 16796)  # Arcanist Leggings: rank-roll, Testfrost, note empty
+    ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k_legs)
+
+    # 1. No Override button; Save only (bottom left) and Remove (bottom right) shown; unchanged state has optional note.
+    check(panel(ns, "edOverride") is None or not shown(panel(ns, "edOverride")), label, "no-ov: no Override button")
+    check(ns.ui.overrideLoot is None, label, "no-ov: UI.overrideLoot removed")
+    sv = panel(ns, "edSave")
+    rm = panel(ns, "edRemove")
+    check(shown(sv) and text(sv.label) == "Save only" and sv.IsEnabled(sv), label, "no-ov: Save only enabled when unchanged")
+    check(shown(rm) and text(rm.label) == "Remove", label, "no-ov: Remove shown")
+    check("optional, visible to members once wishlists lock" in text(panel(ns, "edNoteL")),
+          label, "no-ov: unchanged note label optional", text(panel(ns, "edNoteL")))
+    check(panel(ns, "edNoteR") is None or not shown(panel(ns, "edNoteR")), label, "no-ov: edNoteR hidden when unchanged")
+    check(panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp")), label, "no-ov: helper hidden when unchanged")
+    check(not text_problems(lua, ns), label, "no-ov: unchanged zero text_problems", text_problems(lua, ns))
+
+    # 2. Unchanged destination saves without a note (no override/reason added).
+    click(sv)
+    check(not shown(ns.ui.lootPanel), label, "no-ov: unchanged Save only closes panel")
+    r_same = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason, r.note end", ns, k_legs)
+    check(tuple(r_same) == ("rank-roll", "Testfrost", None, None, None), label, "no-ov: unchanged save keeps decision without override", tuple(r_same))
+
+    # 2b. Unchanged destination with a note saves note as a note (still no override).
+    ev(lua, "function(ns, k) ns.ui.editLoot(k) end", ns, k_legs)
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() E2E_TYPE(eb, 'Traded right after kill') end", ns)
+    click(panel(ns, "edSave"))
+    r_note = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason, r.note end", ns, k_legs)
+    check(tuple(r_note) == ("rank-roll", "Testfrost", None, None, "Traded right after kill"),
+          label, "no-ov: unchanged save stores note only", tuple(r_note))
+
+    # 3. Clear note, open Edit, change destination directly via Destination dropdown to Testcurse -> note required!
+    ev(lua, "function(ns, k) ns.loot.row(k).note = nil ns.ui.editLoot(k) end", ns, k_legs)
+    click(panel(ns, "edWinner"))
+    mi_curse = ev(lua, "function(ns) return ns.ui.K.menuItem('Testcurse') end", ns)
+    check(mi_curse is not None, label, "no-ov: Destination dropdown includes Testcurse")
+    click(mi_curse)
+    check(text(panel(ns, "edWinner").label) == "Testcurse", label, "no-ov: destination updated to Testcurse")
+    check("required: why it changes" in text(panel(ns, "edNoteL")),
+          label, "no-ov: changed note label says required: why it changes", text(panel(ns, "edNoteL")))
+    nr = panel(ns, "edNoteR")
+    nl = panel(ns, "edNoteL")
+    check(shown(nr) and text(nr) == "Visible to members once wishlists lock",
+          label, "no-ov: changed note right label", nr and text(nr))
+    rl, rr = rect(lua, nl), rect(lua, nr)
+    check(abs(rl[1] - rr[1]) <= 2 and not rects_overlap(rl, rr),
+          label, "no-ov: edNoteL and edNoteR sit on same line without overlap", rl, rr)
+    check(text(panel(ns, "edNote").ph) == "Why Testcurse gets it instead of Testfrost",
+          label, "no-ov: changed placeholder matches mockup", text(panel(ns, "edNote").ph))
+    check(shown(panel(ns, "edNoteHelp")) and text(panel(ns, "edNoteHelp")) == "Save only stays off until the note says why.",
+          label, "no-ov: helper line matches mockup", panel(ns, "edNoteHelp") and text(panel(ns, "edNoteHelp")))
+    sv = panel(ns, "edSave")
+    check(not sv.IsEnabled(sv), label, "no-ov: Save only disabled when destination changed and note empty")
+    check(not text_problems(lua, ns), label, "no-ov: changed-empty zero text_problems", text_problems(lua, ns))
+
+    # 3b. Typing < 3 chars keeps Save only disabled; 3+ chars enables Save only and hides helper line.
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() E2E_TYPE(eb, 'ab') end", ns)
+    check(not sv.IsEnabled(sv) and shown(panel(ns, "edNoteHelp")), label, "no-ov: 2 chars keeps Save only disabled")
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote E2E_TYPE(eb, 'abc') end", ns)
+    check(sv.IsEnabled(sv) and (panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp"))),
+          label, "no-ov: 3 chars enables Save only and hides helper")
+
+    # 4. Changing destination back to recorded (Testfrost) returns panel to unchanged state.
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetText('') E2E_TYPE(eb, '') end", ns)
+    click(panel(ns, "edWinner"))
+    mi_frost = ev(lua, "function(ns) return ns.ui.K.menuItem('Testfrost') end", ns)
+    check(mi_frost is not None, label, "no-ov: Destination dropdown includes recorded winner Testfrost to switch back")
+    click(mi_frost)
+    check("optional, visible to members once wishlists lock" in text(panel(ns, "edNoteL")),
+          label, "no-ov: switching back restores optional note label", text(panel(ns, "edNoteL")))
+    check(panel(ns, "edNoteR") is None or not shown(panel(ns, "edNoteR")), label, "no-ov: switching back hides edNoteR")
+    check(panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp")), label, "no-ov: switching back hides helper")
+    check(panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "no-ov: switching back re-enables Save only with empty note")
+
+    # 5. Existing note counts as the reason: Save only enabled immediately, no helper line.
+    existing_note = "Testfrost thought he was DEing it and did /roll"
+    ev(lua, "function(ns, k, n) ns.loot.row(k).note = n ns.ui.editLoot(k) end", ns, k_legs, existing_note)
+    ev(lua, """function(ns)
+      local st = ns.ui.state("loot")
+      st.edit.wname, st.edit.wclass = "Testcurse", "WARLOCK"
+      st.edit.winner = ns.loot.member("Testcurse")
+      ns.ui.redraw()
+    end""", ns)
+    check("required: why it changes" in text(panel(ns, "edNoteL")), label, "no-ov: existing note shows required label")
+    check(panel(ns, "edNoteHelp") is None or not shown(panel(ns, "edNoteHelp")), label, "no-ov: existing note hides helper line")
+    check(panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "no-ov: existing note enables Save only immediately")
+    check(not text_problems(lua, ns), label, "no-ov: changed-filled zero text_problems", text_problems(lua, ns))
+
+    # 6. Saving changed destination with note records override (overFrom + reason) and uploads reason in loot v2.
+    click(panel(ns, "edSave"))
+    check(not shown(ns.ui.lootPanel), label, "no-ov: save closes panel")
+    saved = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.wname, r.overFrom, r.reason, r.note, r.method end", ns, k_legs)
+    check(tuple(saved) == ("override", "Testcurse", "Testfrost", existing_note, existing_note, "MS"),
+          label, "no-ov: changed destination saved via override path with note as reason", tuple(saved))
+    cells = {text(body(ns, "r%dItN" % i)): (text(body(ns, "r%dWN" % i)), text(body(ns, "r%dM" % i)))
+             for i in range(1, 10) if body(ns, "r%dItN" % i) is not None}
+    check(cells["[Arcanist Leggings]"] == ("Testcurse", "Changed · was Testfrost"),
+          label, "no-ov: This raid row shows new destination and Changed · was Testfrost", cells["[Arcanist Leggings]"])
+    # Verify payload and encoded loot v2 outbox upload carry decision + reason + note.
+    # Decide remaining undecided rows so markReady succeeds.
+    import golden
+    payload_item, outbox_str = ev(lua, """function(ns, k)
+      local s = ns.loot.current()
+      for _, r in ipairs(s.rows) do
+        if not r.decision and not r.winner then
+          if r.item == 17182 then ns.ml.council(r.k, "Testwin")
+          else ns.ml.record(r.k, { decision = "ms-roll", name = "Testtotem" }) end
+        end
+      end
+      local p = ns.loot.payload(s)
+      local pItem
+      for _, it in ipairs(p.items) do if it.k == k then pItem = it break end end
+      local ok, err = ns.loot.markReady(s)
+      assert(ok, "markReady failed: " .. tostring(err))
+      local e = ns.outbox.get("loot:" .. s.id)
+      return pItem, e.s
+    end""", ns, k_legs)
+    p_d = F._py(payload_item)
+    check(outbox_str.startswith("!BF:loot:v2:"), label, "no-ov: outbox string is loot v2", outbox_str[:16])
+    _, _, _, env = golden.decode(outbox_str)
+    o_d = [it for it in env["p"]["items"] if it["k"] == k_legs][0]
+    check(p_d.get("decision") == "override" and p_d.get("reason") == existing_note and p_d.get("note") == existing_note and p_d.get("wname") == "Testcurse",
+          label, "no-ov: loot.payload carries override decision and reason", p_d)
+    check(o_d.get("decision") == "override" and o_d.get("reason") == existing_note and o_d.get("note") == existing_note and o_d.get("wname") == "Testcurse",
+          label, "no-ov: encoded loot v2 upload carries override decision and reason", o_d)
+
+    # 7. Switching a decided player row to Disenchant also requires a note with proper placeholder and records override.
+    ev(lua, "function(ns, k) ns.loot.row(k).note = nil ns.ui.editLoot(k) end", ns, k_legs)
+    click(panel(ns, "edO6H"))  # Disenchant
+    check(text(panel(ns, "edNote").ph) == "Why Disenchant gets it instead of Testcurse",
+          label, "no-ov: Disenchant placeholder uses Disenchant and old winner", text(panel(ns, "edNote").ph))
+    check(not panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "no-ov: Disenchant requires note")
+    ev(lua, "function(ns) local eb = ns.ui.lootPanel.c.w.edNote eb:SetFocus() E2E_TYPE(eb, 'Nobody needed it after trade') end", ns)
+    check(panel(ns, "edSave").IsEnabled(panel(ns, "edSave")), label, "no-ov: Disenchant enabled with note")
+    click(panel(ns, "edSave"))
+    r_de = ev(lua, "function(ns, k) local r = ns.loot.row(k) return r.decision, r.method, r.overFrom, r.reason end", ns, k_legs)
+    check(tuple(r_de) == ("disenchant", "DE", "Testcurse", "Nobody needed it after trade"),
+          label, "no-ov: Disenchant override recorded with reason", tuple(r_de))
+    check(not errors(ns), label, "no-ov: zero errors", errors(ns))
+
+
+def t_history_edit_officer(label):
+    """Loot > History: officer Edit button, side panel with raid-only holders (no 'In that raid' heading), reason required, pending upload + clear on sync, member read-only."""
+    g_orvik = F.PEOPLE["Testwin"][0]
+    g_moon = F.PEOPLE["Testgrove"][0]
+    g_frost = F.PEOPLE["Testfrost"][0]
+    g_outsider = F.PEOPLE["Testblade"][0]  # in guild chars, NOT in this raid!
+
+    loot_body = {"loot": [
+        {"id": "loot_1", "event": "ev_mc_1", "group": 1, "boss": "Ragnaros", "item": 17107,
+         "name": "Dragon's Blood Cape", "winner": g_orvik, "wname": "Testwin", "method": "MS",
+         "at": F.at(1, 20, 41), "ed": None},
+        {"id": "loot_2", "event": "ev_mc_1", "group": 1, "boss": "Sulfuron", "item": 16806,
+         "name": "Felheart Belt", "winner": None, "wname": None, "method": "BANK",
+         "at": F.at(1, 20, 10), "ed": None},
+    ]}
+    officer_body = {
+        "notes": [],
+        "lootNotes": [],
+        "raidRosters": [{
+            "event": "ev_mc_1",
+            "members": [
+                {"guid": g_orvik, "name": "Testwin", "class": "WARRIOR"},
+                {"guid": g_moon, "name": "Testgrove", "class": "DRUID"},
+                {"guid": g_frost, "name": "Testfrost", "class": "MAGE"},
+            ],
+        }],
+    }
+
+    def make_rt(officer):
+        secs = [
+            F.section("raids", "guild", F.T0 - 540, {"raids": F.RAIDS}),
+            F.section("rosters", "guild", F.T0 - 540, F.rosters()),
+            F.section("chars", "guild", F.T0 - 540, F.guild_chars()),
+            F.section("receipts", "guild", F.T0 - 540, {"receipts": []}),
+            F.section("loot", "guild", F.T0 - 540, loot_body),
+            F.section("me", "chars:" + F.ME, F.T0 - 540, F.me_section()),
+        ]
+        if officer:
+            secs.append(F.section("officer", "chars:" + F.ME, F.T0 - 540, officer_body))
+        return F._runtime(label, feed_secs=secs, loot={"sessions": {"s1": F.loot_session()}, "current": "s1"})
+
+    # --- 1. Non-officer (member): read-only, no Edit button, no officer header text ---
+    lua_m, ns_m = make_rt(officer=False)
+    ns_m.ui.show("loot", lua_m.table_from({"tab": "history"}))
+    check(body(ns_m, "h1E") is None or not shown(body(ns_m, "h1E")), label, "member: no Edit button on History")
+    check(text(body(ns_m, "hSiteSecR")) == "Last 4 weeks", label, "member: no officer header text", text(body(ns_m, "hSiteSecR")))
+    mbr = rect(lua_m, ns_m.ui.win.bodyChild)
+    msr = rect(lua_m, body(ns_m, "hSiteSecR"))
+    check(abs((mbr[0] + mbr[2]) - (msr[0] + msr[2]) - 16) < 0.5,
+          label, "member: History header subtitle has 16px right inset", mbr, msr)
+    check(text(body(ns_m, "h2W")) == "Guild bank", label, "History Bank row renders 'Guild bank'", text(body(ns_m, "h2W")))
+    # Direct API calls by non-officer are blocked.
+    ev(lua_m, "function(ns) ns.ui.editHistoryLoot(ns.feed.lootHistory()[1]) end", ns_m)
+    check(ns_m.ui.lootPanel is None or not shown(ns_m.ui.lootPanel), label, "member: History edit panel refuses to open")
+    ok_m, err_m = ev(lua_m, "function(ns) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'bank' }, 'Valid reason') end", ns_m)
+    check(ok_m is None and err_m == "perm", label, "member: correctHistory refused with perm", ok_m, err_m)
+
+    # --- 2. Officer: Edit button shown, header text matches mockup ---
+    lua, ns = make_rt(officer=True)
+    ns.ui.show("loot", lua.table_from({"tab": "history"}))
+    check(text(body(ns, "hSiteSecR")) == "Last 4 weeks · officers can edit who an item went to",
+          label, "officer: header right text", text(body(ns, "hSiteSecR")))
+    e1 = body(ns, "h1E")
+    check(shown(e1) and text(e1.label) == "Edit" and e1.variant == "gold",
+          label, "officer: History row has gold 'Edit' button", e1 and text(e1.label), e1 and e1.variant)
+    check(not rects_overlap(rect(lua, body(ns, "h1M")), rect(lua, e1)), label, "officer: Method and Edit do not overlap")
+    # History Edit button dimensions, vertical centering, right inset, and matching header subtitle right inset.
+    hbr = rect(lua, ns.ui.win.bodyChild)
+    her = rect(lua, e1)
+    h1l = rect(lua, body(ns, "h1L"))
+    h1_top = h1l[1] - 33
+    hsr = rect(lua, body(ns, "hSiteSecR"))
+    check(abs(her[2] - 48) < 0.5 and abs(her[3] - 19) < 0.5, label, "officer: History Edit button is 48x19", her)
+    check(abs((her[1] - h1_top) - 7) < 0.5 and abs((h1l[1] - (her[1] + her[3])) - 7) < 0.5,
+          label, "officer: History Edit button has 7px top/bottom padding in 33px row", her, h1_top, h1l)
+    check(abs((hbr[0] + hbr[2]) - (her[0] + her[2]) - 16) < 0.5,
+          label, "officer: History Edit button has 16px right inset", hbr, her)
+    check(abs((hbr[0] + hbr[2]) - (hsr[0] + hsr[2]) - 16) < 0.5,
+          label, "officer: History header subtitle has matching 16px right inset", hbr, hsr)
+
+    # --- 3. Open side panel: positioned right of window, raid-only holders, no 'In that raid' heading ---
+    click(e1)
+    p = ns.ui.lootPanel
+    check(shown(p), label, "History edit side panel opens")
+    wr, pr = rect(lua, ns.ui.win), rect(lua, p)
+    check(abs(pr[0] - (wr[0] + wr[2] + 16)) < 1.5 and abs(pr[1] - wr[1]) < 1.5,
+          label, "History side panel positioned 16px right of window", wr, pr)
+    check(text(panel(ns, "heRole")) == "History · officers", label, "panel header right label", text(panel(ns, "heRole")))
+    check(text(panel(ns, "heRecL")) == "Recorded for", label, "Recorded for label")
+    check("Ragnaros" in text(panel(ns, "heRecR")) and "MS" in text(panel(ns, "heRecR")),
+          label, "Recorded for right metadata", text(panel(ns, "heRecR")))
+    check(text(panel(ns, "heReasonL")) == "Reason · required" and text(panel(ns, "heReasonR")) == "3 to 200 characters",
+          label, "Reason header labels")
+    check(panel(ns, "heReasonH") is None or not shown(panel(ns, "heReasonH")),
+          label, "removed 'Guild members see...' helper line is absent")
+    check(panel(ns, "heInfo") is None or not shown(panel(ns, "heInfo")),
+          label, "removed 'Choose a different holder...' callout box is absent")
+    # Save and Cancel sit cleanly 12px below the visible bordered Reason box (heReasonBox) and panel height fits with 14px bottom padding.
+    rb_wrap = panel(ns, "heReasonBox")
+    check(rb_wrap is not None and shown(rb_wrap)
+          and ev(lua, "function(ns) return ns.ui.lootPanel.c.w.heReason.box == ns.ui.lootPanel.c.w.heReasonBox end", ns),
+          label, "Reason input wrapped in fixed-height container box heReasonBox")
+    rr_box = rect(lua, rb_wrap)
+    rr_bot_edge = rect(lua, rb_wrap.edges[2])
+    sv_box = rect(lua, panel(ns, "heSave"))
+    cn_box = rect(lua, panel(ns, "heCancel"))
+    check(all(shown(rb_wrap.edges[i]) for i in (1, 2, 3, 4)) and abs(rr_box[3] - 52) < 1.0,
+          label, "Reason box shows all 4 borders at crisp 52px height", rr_box)
+    check(abs((sv_box[1] - (rr_bot_edge[1] + rr_bot_edge[3])) - 12) < 1.5 and abs(sv_box[1] - cn_box[1]) < 1.0,
+          label, "Save and Cancel sit 12px below Reason box bottom border", rr_box, rr_bot_edge, sv_box, cn_box)
+    check(abs((pr[1] + pr[3]) - (sv_box[1] + sv_box[3]) - 14) < 1.5 and abs(pr[3] - 455) < 1.5,
+          label, "History panel height shrunk cleanly with 14px bottom padding", pr, sv_box)
+
+    # Collect all visible text nodes inside the side panel.
+    panel_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for k, w in pairs(ns.ui.lootPanel.c.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("in that raid" not in t.lower() for t in panel_texts), label, "no 'In that raid' heading in panel", panel_texts)
+    check(all("guild members see" not in t.lower() and "choose a different holder" not in t.lower() and "struck through" not in t.lower() and "overrid" not in t.lower() for t in panel_texts),
+          label, "removed helper texts and override wording absent from History panel", panel_texts)
+    check("Testwin" in panel_texts and "Testgrove" in panel_texts and "Testfrost" in panel_texts,
+          label, "raid members listed in panel", panel_texts)
+    check("Testblade" not in panel_texts, label, "non-raid guild character excluded from panel", panel_texts)
+    check("Guild bank" in panel_texts and "Disenchant" in panel_texts, label, "Guild bank and Disenchant listed")
+    check(text(panel(ns, "heC1N")) == "Testwin" and text(panel(ns, "heC1Cur")) == "current",
+          label, "current holder marked 'current'", text(panel(ns, "heC1N")), text(panel(ns, "heC1Cur")))
+
+    # Non-raid guild character is also rejected by the model even if passed directly.
+    ok_nr, err_nr = ev(lua, "function(ns, g) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'char', guid = g, name = 'Testblade', class = 'ROGUE' }, 'Valid reason') end", ns, g_outsider)
+    check(ok_nr is None and err_nr == "not-in-raid", label, "model rejects non-raid guild character", ok_nr, err_nr)
+
+    # Search filter narrows inline list.
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heSearch, 'grove') end", ns)
+    check(text(panel(ns, "heC1N")) == "Testgrove" and (panel(ns, "heC2N") is None or not shown(panel(ns, "heC2N"))),
+          label, "search filters holder list to Testgrove", text(panel(ns, "heC1N")))
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heSearch, '') end", ns)
+
+    # --- 4. Reason required & Save disabled until different holder + 3..200 chars ---
+    save_btn = panel(ns, "heSave")
+    check(not save_btn.IsEnabled(save_btn), label, "Save disabled while same holder and empty reason")
+    # Pick a different holder (Testgrove, index 2 after current Testwin -> Testfrost sorted before Testgrove).
+    pick_key = None
+    for idx in range(1, 5):
+        n = panel(ns, "heC%dN" % idx)
+        if n is not None and shown(n) and text(n) == "Testgrove":
+            pick_key = "heC%dH" % idx
+            break
+    check(pick_key is not None, label, "found Testgrove choice")
+    click(panel(ns, pick_key))
+    check(text(panel(ns, "heSel").label) == "Testgrove", label, "dropdown reflects selected holder Testgrove")
+    check(panel(ns, "heInfo") is None or not shown(panel(ns, "heInfo")),
+          label, "callout box stays absent after picking a new holder")
+    diff_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.lootPanel.c.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    check(all("struck through" not in t.lower() and "choose a different holder" not in t.lower() and "guild members see" not in t.lower() for t in diff_texts),
+          label, "alternate wishlist-effect callout also absent when new holder picked", diff_texts)
+    check(not save_btn.IsEnabled(save_btn), label, "Save still disabled with empty reason")
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'no') end", ns)
+    check(not save_btn.IsEnabled(save_btn), label, "Save disabled with <3 char reason")
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'Testwin traded it to Testgrove after the raid.') end", ns)
+    check(save_btn.IsEnabled(save_btn), label, "Save enabled with different holder and valid reason")
+
+    # --- 5. Save marks pending, updates row, note tooltip shows reason, queues loot v2 corrections ---
+    click(save_btn)
+    check(not shown(p), label, "panel closes on Save")
+    check(text(body(ns, "h1W")) == "Testgrove", label, "History row updated to new holder Testgrove", text(body(ns, "h1W")))
+    check(shown(body(ns, "h1NI").img) and shown(body(ns, "h1NTip")), label, "note icon shown next to method")
+    check(shown(body(ns, "hPendChip")) and text(body(ns, "hPendChip").label) == "1 edit pending upload",
+          label, "pending chip says '1 edit pending upload'", body(ns, "hPendChip") and text(body(ns, "hPendChip").label))
+    check(text(body(ns, "hPendHelp")) == "The note icon shows the reason for the edit.",
+          label, "pending helper text matches mockup", text(body(ns, "hPendHelp")))
+    g = lua.globals()
+    g.E2E_ENTER(body(ns, "h1NTip"))
+    tip = g.GameTooltip
+    check(tip.IsVisible(tip) and "Testwin traded it to Testgrove after the raid." in text(tip.GetLine(tip, 2)),
+          label, "note icon tooltip shows edit reason", text(tip.GetLine(tip, 1)), text(tip.GetLine(tip, 2)))
+    g.E2E_LEAVE(body(ns, "h1NTip"))
+
+    # Outbox carries a signed loot v2 corrections payload.
+    ob_info = ev(lua, """function(ns)
+      local e = ns.db().outbox["loot-edit:loot_1"]
+      if not e then return nil end
+      local ty, v, j = ns.decodeString(e.s)
+      local c = j and j.p and j.p.corrections and j.p.corrections[1]
+      return { state = e.state, ty = ty, v = v, lootId = c and c.lootId, to = c and c.to, reason = c and c.reason, envId = e.id }
+    end""", ns)
+    check(ob_info is not None and ob_info.ty == "loot" and ob_info.v == 2 and ob_info.lootId == "loot_1"
+          and ob_info.to == g_moon and ob_info.reason == "Testwin traded it to Testgrove after the raid.",
+          label, "outbox holds signed loot v2 correction", ob_info and dict(ob_info.items()))
+
+    # --- 6. Pending clears once the site accepts the edit (receipt + updated feed) ---
+    env_id = ob_info.envId
+    updated_loot = {"loot": [
+        {"id": "loot_1", "event": "ev_mc_1", "group": 1, "boss": "Ragnaros", "item": 17107,
+         "name": "Dragon's Blood Cape", "winner": g_moon, "wname": "Testgrove", "method": "MS",
+         "at": F.at(1, 20, 41), "ed": F.T0, "reason": "Testwin traded it to Testgrove after the raid."},
+        loot_body["loot"][1],
+    ]}
+    updated_receipts = {"receipts": [{"id": env_id, "type": "loot", "ok": True, "applied": 1, "entries": [], "at": F.T0}]}
+    sec_loot = F.section("loot", "guild", F.T0 + 10, updated_loot)
+    sec_rcpt = F.section("receipts", "guild", F.T0 + 10, updated_receipts)
+    ev(lua, """function(ns, s1, s2)
+      ns.feed.offer(s1, "file")
+      ns.feed.offer(s2, "file")
+      ns.feed.verifyNow()
+      ns.ui.redraw()
+    end""", ns, lua.table_from(sec_loot), lua.table_from(sec_rcpt))
+    check(ev(lua, "function(ns) return ns.loot.pendingHistoryEdits() end", ns) == 0,
+          label, "pending count clears after Accepted receipt")
+    check(body(ns, "hPendChip") is None or not shown(body(ns, "hPendChip")),
+          label, "pending chip hidden once site accepts edit")
+    check(text(body(ns, "h1W")) == "Testgrove" and shown(body(ns, "h1NI").img),
+          label, "accepted row keeps new holder and note icon for reason")
+    check(not text_problems(lua, ns), label, "History edit zero text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "History edit zero errors", errors(ns))
+
+
+def t_history_edit_fallback_and_refusal(label):
+    """Loot > History: fallback holder list excludes current group roster & guild chars; refused edits show visible indicator + tooltip until dismissed or re-edited."""
+    g_win = F.PEOPLE["Testwin"][0]
+    g_grove = F.PEOPLE["Testgrove"][0]
+    g_frost = F.PEOPLE["Testfrost"][0]
+    g_tide = F.PEOPLE["Testtide"][0]
+    g_blade = F.PEOPLE["Testblade"][0]   # on group 1 current roster + different event; NOT in ev_past_1
+    g_wall = F.PEOPLE["Testwall"][0]     # on group 1 current roster only; NOT in ev_past_1
+
+    loot_body = {"loot": [
+        {"id": "loot_fb_1", "event": "ev_past_1", "group": 1, "boss": "Ragnaros", "item": 17107,
+         "name": "Dragon's Blood Cape", "winner": g_win, "wname": "Testwin", "method": "MS",
+         "at": F.at(1, 20, 41), "ed": None},
+        {"id": "loot_fb_2", "event": "ev_past_1", "group": 1, "boss": "Sulfuron", "item": 16806,
+         "name": "Felheart Belt", "winner": g_grove, "wname": "Testgrove", "method": "MS",
+         "at": F.at(1, 20, 10), "ed": None},
+        {"id": "loot_fb_other", "event": "ev_other_2", "group": 1, "boss": "Lucifron", "item": 16800,
+         "name": "Arcanist Boots", "winner": g_blade, "wname": "Testblade", "method": "MS",
+         "at": F.at(2, 20, 10), "ed": None},
+    ]}
+    # Officer feed WITHOUT raidRosters (matches live site before site deploy).
+    officer_body = {"notes": [], "lootNotes": []}
+    local_sess = {
+        "id": "s_past",
+        "event": "ev_past_1",
+        "group": 1,
+        "instance": "Molten Core",
+        "startedAt": F.at(1, 19, 0),
+        "rows": [{
+            "k": "r_local_1",
+            "item": 18821,
+            "name": "Quick Strike Ring",
+            "boss": "Majordomo",
+            "winner": g_frost,
+            "wname": "Testfrost",
+            "method": "MS",
+            "at": F.at(1, 20, 20),
+            "ed": F.at(1, 20, 20),
+            "rolls": [{"name": "Testtide", "guid": g_tide, "roll": 84, "kind": "MS"}],
+        }],
+    }
+
+    secs = [
+        F.section("raids", "guild", F.T0 - 540, {"raids": F.RAIDS}),
+        F.section("rosters", "guild", F.T0 - 540, F.rosters()),
+        F.section("chars", "guild", F.T0 - 540, F.guild_chars()),
+        F.section("receipts", "guild", F.T0 - 540, {"receipts": []}),
+        F.section("loot", "guild", F.T0 - 540, loot_body),
+        F.section("me", "chars:" + F.ME, F.T0 - 540, F.me_section()),
+        F.section("officer", "chars:" + F.ME, F.T0 - 540, officer_body),
+    ]
+    lua, ns = F._runtime(label, feed_secs=secs, loot={"sessions": {"s_past": local_sess}, "current": None})
+    ns.ui.show("loot", lua.table_from({"tab": "history"}))
+
+    # --- 1. Fallback holder list: ONLY current holder + same-event winners + matching local session winners/rollers ---
+    names = list(ev(lua, """function(ns)
+      local r = ns.feed.lootHistory()[1]
+      local out = {}
+      for _, h in ipairs(ns.loot.historyHolders(r)) do out[#out + 1] = h.name end
+      return out
+    end""", ns).values())
+    check(names == ["Testwin", "Testfrost", "Testgrove", "Testtide"],
+          label, "fallback historyHolders keeps only current holder, same-event winners, and local session winners/rollers", names)
+    check("Testblade" not in names and "Testwall" not in names and "Testwar" not in names,
+          label, "fallback excludes current group roster, other events, and guild-wide chars", names)
+
+    # Panel displays the same fallback list + Guild bank & Disenchant, excluding current-group-roster-only Testwall.
+    click(body(ns, "h1E"))
+    panel_texts = list(ev(lua, """function(ns)
+      local out = {}
+      for _, w in pairs(ns.ui.lootPanel.c.w) do
+        if w and w.IsVisible and w:IsVisible() and w.GetText then
+          local t = w:GetText()
+          if t and t ~= "" then out[#out + 1] = t end
+        end
+      end
+      return out
+    end""", ns).values())
+    for want in ("Testwin", "Testfrost", "Testgrove", "Testtide", "Guild bank", "Disenchant"):
+        check(want in panel_texts, label, "fallback panel lists " + want, panel_texts)
+    check("Testwall" not in panel_texts and "Testblade" not in panel_texts,
+          label, "fallback panel excludes current group roster members not in that raid", panel_texts)
+    check(text(panel(ns, "heC1N")) == "Testwin" and text(panel(ns, "heC1Cur")) == "current",
+          label, "fallback panel marks current holder 'current'")
+
+    # Model rejects a character who is on the current group roster (ns.feed.roster(1)) but not in the fallback list.
+    ok_r, err_r = ev(lua, "function(ns, g) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'char', guid = g, name = 'Testwall', class = 'WARRIOR' }, 'Valid reason') end", ns, g_wall)
+    check(ok_r is None and err_r == "not-in-raid", label, "correctHistory rejects current-group-roster-only character", ok_r, err_r)
+    ok_b, err_b = ev(lua, "function(ns, g) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'char', guid = g, name = 'Testblade', class = 'ROGUE' }, 'Valid reason') end", ns, g_blade)
+    check(ok_b is None and err_b == "not-in-raid", label, "correctHistory rejects winner from a different event", ok_b, err_b)
+
+    # --- 2. Refused edit (envelope error e.g. bad_envelope): row reverts to site holder, visible red chip + tooltip + Dismiss ---
+    # Save an edit via the panel: Testwin -> Testgrove.
+    pick_key = None
+    for idx in range(1, 6):
+        n = panel(ns, "heC%dN" % idx)
+        if n is not None and shown(n) and text(n) == "Testgrove":
+            pick_key = "heC%dH" % idx
+            break
+    check(pick_key is not None, label, "found Testgrove in fallback panel")
+    click(panel(ns, pick_key))
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'Traded after raid') end", ns)
+    click(panel(ns, "heSave"))
+    check(text(body(ns, "h1W")) == "Testgrove", label, "pending edit shows new holder before receipt")
+    env_id = ev(lua, "function(ns) return ns.db().outbox['loot-edit:loot_fb_1'].id end", ns)
+
+    # Site refuses the envelope with bad_envelope.
+    sec_ref = F.section("receipts", "guild", F.T0 + 10, {
+        "receipts": [{"id": env_id, "type": "loot", "ok": False, "error": "bad_envelope", "at": F.T0 + 10}]
+    })
+    ev(lua, """function(ns, s)
+      ns.feed.offer(s, "file")
+      ns.feed.verifyNow()
+      ns.ui.redraw()
+    end""", ns, lua.table_from(sec_ref))
+
+    check(text(body(ns, "h1W")) == "Testwin", label, "refused edit keeps row showing site holder Testwin", text(body(ns, "h1W")))
+    check(ev(lua, "function(ns) return ns.loot.pendingHistoryEdits() end", ns) == 0, label, "refused edit removed from pending count")
+    check(ev(lua, "function(ns) return (ns.loot.refusedHistoryEdits()) end", ns) == 1, label, "refusedHistoryEdits reports 1")
+    check(body(ns, "hPendChip") is None or not shown(body(ns, "hPendChip")), label, "pending chip hidden when refused")
+    ref_chip = body(ns, "hRefChip")
+    check(shown(ref_chip) and text(ref_chip.label) == "Edit refused",
+          label, "red 'Edit refused' chip shown under table", ref_chip and text(ref_chip.label))
+    check(shown(body(ns, "h1RefBar")), label, "refused row shows red left accent bar")
+    check("bad_envelope" in text(body(ns, "hRefHelp")), label, "refused help text explains reason", text(body(ns, "hRefHelp")))
+    g = lua.globals()
+    g.E2E_ENTER(body(ns, "hRefTip"))
+    tip = g.GameTooltip
+    tip_lines = [text(tip.GetLine(tip, i)) for i in range(1, 5) if tip.GetLine(tip, i) is not None]
+    check(tip.IsVisible(tip) and any("Dragon's Blood Cape" in ln for ln in tip_lines) and any("bad_envelope" in ln for ln in tip_lines),
+          label, "refused chip tooltip shows item and reason", tip_lines)
+    g.E2E_LEAVE(body(ns, "hRefTip"))
+    check(not text_problems(lua, ns), label, "refused state zero text_problems", text_problems(lua, ns))
+
+    # Dismiss clears the refusal indicator.
+    click(body(ns, "hRefDismiss"))
+    check(ev(lua, "function(ns) return (ns.loot.refusedHistoryEdits()) end", ns) == 0, label, "Dismiss clears refusedHistoryEdits")
+    check(body(ns, "hRefChip") is None or not shown(body(ns, "hRefChip")), label, "Dismiss hides 'Edit refused' chip")
+    check(body(ns, "h1RefBar") is None or not shown(body(ns, "h1RefBar")), label, "Dismiss hides row red accent bar")
+
+    # --- 3. Refused edit via entry error (ok=true, entries=[{k, error='not_in_raid'}]) cleared when officer edits row again ---
+    ok2, pe2 = ev(lua, "function(ns, g) return ns.loot.correctHistory(ns.feed.lootHistory()[1], { kind = 'char', guid = g, name = 'Testgrove', class = 'DRUID' }, 'Second attempt') end", ns, g_grove)
+    check(ok2 is True, label, "second history edit queued")
+    sec_ent_ref = F.section("receipts", "guild", F.T0 + 20, {
+        "receipts": [{"id": pe2.envelopeId, "type": "loot", "ok": True, "applied": 0,
+                      "entries": [{"k": pe2.k, "error": "not_in_raid"}], "at": F.T0 + 20}]
+    })
+    ev(lua, """function(ns, s)
+      ns.feed.offer(s, "file")
+      ns.feed.verifyNow()
+      ns.ui.redraw()
+    end""", ns, lua.table_from(sec_ent_ref))
+    check(text(body(ns, "h1W")) == "Testwin", label, "entry-refused edit keeps site holder Testwin")
+    check(shown(body(ns, "hRefChip")) and "wasn't in that raid" in text(body(ns, "hRefHelp")),
+          label, "entry error refusal shown with human-readable reason", text(body(ns, "hRefHelp")))
+
+    # Officer edits the row again (to Guild bank) -> clears refusal and shows pending chip.
+    click(body(ns, "h1E"))
+    click(panel(ns, "heSp1H"))  # Guild bank
+    ev(lua, "function(ns) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, 'Sent to guild bank instead') end", ns)
+    click(panel(ns, "heSave"))
+    check(ev(lua, "function(ns) return (ns.loot.refusedHistoryEdits()) end", ns) == 0, label, "re-editing row clears refusal")
+    check(body(ns, "hRefChip") is None or not shown(body(ns, "hRefChip")), label, "re-editing row hides 'Edit refused' chip")
+    check(shown(body(ns, "hPendChip")) and text(body(ns, "hPendChip").label) == "1 edit pending upload",
+          label, "re-editing row shows pending upload chip")
+    check(not text_problems(lua, ns), label, "fallback & refusal zero text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "fallback & refusal zero errors", errors(ns))
+
+
+def t_history_edit_panel_layout(label):
+    """History edit panel Reason box borders, exact Reason-to-Save gap, bottom padding (short/long list, 200-char reason, error), and Loot UI polish alignments."""
+    g_win = F.PEOPLE["Testwin"][0]
+    loot_body = {"loot": [
+        {"id": "loot_lay_1", "event": "ev_lay_1", "group": 1, "boss": "Ancient of Decay", "item": 17107,
+         "name": "Dragon's Blood Cape", "winner": g_win, "wname": "Testwin", "method": "MS",
+         "at": F.at(1, 20, 41), "ed": None},
+    ]}
+
+    def open_panel(n_members):
+        mems = [{"guid": F.PEOPLE[nm][0], "name": nm, "class": F.PEOPLE[nm][1]} for nm, _, _, _ in F.ROSTER[:n_members]]
+        secs = [
+            F.section("raids", "guild", F.T0 - 540, {"raids": F.RAIDS}),
+            F.section("rosters", "guild", F.T0 - 540, F.rosters()),
+            F.section("chars", "guild", F.T0 - 540, F.guild_chars()),
+            F.section("receipts", "guild", F.T0 - 540, {"receipts": []}),
+            F.section("loot", "guild", F.T0 - 540, loot_body),
+            F.section("me", "chars:" + F.ME, F.T0 - 540, F.me_section()),
+            F.section("officer", "chars:" + F.ME, F.T0 - 540, {"notes": [], "lootNotes": [], "raidRosters": [{"event": "ev_lay_1", "members": mems}]}),
+        ]
+        lua, ns = F._runtime(label, feed_secs=secs, loot={"sessions": {"s1": F.loot_session()}, "current": "s1"})
+        ns.ui.show("loot", lua.table_from({"tab": "history"}))
+        # Saved-on-this-PC Delete button aligns with Site loot history Edit button & subtitle at 16px right inset.
+        hbr = rect(lua, ns.ui.win.bodyChild)
+        del_r = rect(lua, body(ns, "hS1X"))
+        ed_r = rect(lua, body(ns, "h1E"))
+        check(abs((hbr[0] + hbr[2]) - (del_r[0] + del_r[2]) - 16) < 0.5 and abs((del_r[0] + del_r[2]) - (ed_r[0] + ed_r[2])) < 0.5,
+              label, "History Saved Delete button aligns with Edit button at 16px right inset", del_r, ed_r, hbr)
+        click(body(ns, "h1E"))
+        return lua, ns
+
+    def check_reason_and_bottom(lua, ns, tag, expect_err=False):
+        pr = rect(lua, ns.ui.lootPanel)
+        wrap = panel(ns, "heReasonBox")
+        eb = panel(ns, "heReason")
+        sv = rect(lua, panel(ns, "heSave"))
+        cn = rect(lua, panel(ns, "heCancel"))
+        wb = rect(lua, wrap)
+        # All 4 visible border edges are shown on the fixed-height container box and none on the inner EditBox.
+        check(all(shown(wrap.edges[i]) for i in (1, 2, 3, 4)), label, tag + ": Reason box shows all 4 borders")
+        check(all(not shown(eb.edges[i]) for i in (1, 2, 3, 4)), label, tag + ": inner multi-line EditBox hides duplicate borders")
+        top_e = rect(lua, wrap.edges[1])
+        bot_e = rect(lua, wrap.edges[2])
+        left_e = rect(lua, wrap.edges[3])
+        right_e = rect(lua, wrap.edges[4])
+        check(abs(wb[3] - 52) < 0.5 and abs(top_e[1] - wb[1]) < 0.5 and abs((bot_e[1] + bot_e[3]) - (wb[1] + wb[3])) < 0.5,
+              label, tag + ": Reason box borders span full 52px height", wb, top_e, bot_e)
+        check(abs(left_e[0] - wb[0]) < 0.5 and abs((right_e[0] + right_e[2]) - (wb[0] + wb[2])) < 0.5,
+              label, tag + ": Reason box left/right borders span full width", wb, left_e, right_e)
+        if expect_err:
+            err_r = rect(lua, panel(ns, "heErr"))
+            check(abs((err_r[1] - (bot_e[1] + bot_e[3])) - 6) < 1.5,
+                  label, tag + ": error text sits 6px below Reason box bottom border", bot_e, err_r)
+            check(abs((sv[1] - (err_r[1] + err_r[3])) - 10) < 1.5 and abs(sv[1] - cn[1]) < 0.5,
+                  label, tag + ": Save/Cancel sit 10px below error text", err_r, sv, cn)
+        else:
+            gap = sv[1] - (bot_e[1] + bot_e[3])
+            check(12 <= gap <= 14 and abs(gap - 12) < 1.0 and abs(sv[1] - cn[1]) < 0.5,
+                  label, tag + ": Save/Cancel sit 12px below Reason box bottom border", bot_e, sv, cn)
+        bot_pad = (pr[1] + pr[3]) - (sv[1] + sv[3])
+        check(abs(bot_pad - 14) < 1.0, label, tag + ": panel bottom padding is 14px below Save/Cancel", pr, sv)
+        # Header title box leaves >=10px clearance before History · officers; search box has no double border inside picker box.
+        hi_r = rect(lua, panel(ns, "heItem"))
+        hr_r = rect(lua, panel(ns, "heRole"))
+        check(not rects_overlap(hi_r, hr_r) and hi_r[0] + hi_r[2] <= hr_r[0] - 9.5,
+              label, tag + ": header item box leaves >=10px clearance before History · officers", hi_r, hr_r)
+        sb = panel(ns, "heSearch")
+        check(all(not shown(sb.edges[i]) for i in (1, 2, 3, 4)), label, tag + ": heSearch has no double border inside picker")
+        check(not text_problems(lua, ns), label, tag + ": zero text_problems", text_problems(lua, ns))
+        check(not errors(ns), label, tag + ": zero errors", errors(ns))
+
+    # 1. Short list (3 members)
+    lua_s, ns_s = open_panel(3)
+    check_reason_and_bottom(lua_s, ns_s, "short-3")
+
+    # 2. Long list (10 members, scrollable) + 200-char reason wrapping inside fixed-height ScrollFrame + error shown
+    lua_l, ns_l = open_panel(10)
+    check_reason_and_bottom(lua_l, ns_l, "long-10-empty")
+    check(shown(panel(ns_l, "heSbThumb")), label, "long-10: scrollbar shown for >5 raid members")
+    # Type a 200-character reason: container stays 52px tall (never pushes into Save/Cancel) and ScrollFrame scrolls.
+    long_reason = ("Traded after raid because original winner already had a better upgrade in bags. " * 3)[:200]
+    ev(lua_l, "function(ns, t) E2E_TYPE(ns.ui.lootPanel.c.w.heReason, t) end", ns_l, long_reason)
+    check(text(panel(ns_l, "heReason")) == long_reason, label, "long-10: 200-char reason accepted")
+    check_reason_and_bottom(lua_l, ns_l, "long-10-200chars")
+    scroll_range = ev(lua_l, "function(ns) return ns.ui.lootPanel.c.w.heReasonBox.scroll:GetVerticalScrollRange() end", ns_l)
+    check(scroll_range > 0, label, "long-10: 200-char reason scrolls inside fixed 52px box", scroll_range)
+    # Clicking container or scroll viewport focuses the multi-line EditBox, and OnCursorChanged keeps caret visible.
+    focus_and_caret = ev(lua_l, """function(ns)
+      local eb = ns.ui.lootPanel.c.w.heReason
+      local wrap = ns.ui.lootPanel.c.w.heReasonBox
+      local sf = wrap.scroll
+      eb:ClearFocus()
+      wrap:GetScript("OnMouseDown")(wrap)
+      local f1 = eb:HasFocus()
+      eb:ClearFocus()
+      sf:GetScript("OnMouseDown")(sf)
+      local f2 = eb:HasFocus()
+      sf:SetVerticalScroll(0)
+      local fn = eb:GetScript("OnCursorChanged")
+      fn(eb, 0, -64, 1, 14)
+      local sDown = sf:GetVerticalScroll()
+      fn(eb, 0, -4, 1, 14)
+      local sUp = sf:GetVerticalScroll()
+      return f1, f2, sDown, sUp
+    end""", ns_l)
+    check(focus_and_caret[0] and focus_and_caret[1], label, "long-10: clicking container or scroll focuses heReason", focus_and_caret)
+    check(focus_and_caret[2] > 0 and focus_and_caret[3] <= 4, label, "long-10: OnCursorChanged scrolls down and back up for caret", focus_and_caret)
+    # Error shown: layout shifts cleanly and panel height grows to keep 14px bottom padding.
+    ev(lua_l, "function(ns) ns.ui.state('loot').histEdit.err = 'Give a reason: 3 to 200 characters.' ns.ui.redraw() end", ns_l)
+    check_reason_and_bottom(lua_l, ns_l, "long-10-error", expect_err=True)
+
+    # 2b. Characters linkString multi-line container: shows text, 4 borders on container, accepts selection/focus.
+    lua_b3, ns_b3 = F.build(label, "b3")
+    ls_eb = body(ns_b3, "linkString")
+    ls_box = body(ns_b3, "linkStringBox")
+    check(ls_box is not None and shown(ls_box) and all(shown(ls_box.edges[i]) for i in (1, 2, 3, 4)),
+          label, "b3: linkStringBox shows all 4 borders")
+    check(all(not shown(ls_eb.edges[i]) for i in (1, 2, 3, 4)),
+          label, "b3: linkString inner EditBox hides duplicate borders")
+    ls_txt = text(ls_eb)
+    check(ls_txt.startswith("!BF:link:v2:") and ls_eb.HasFocus(ls_eb), label, "b3: linkString shows text and has focus")
+    ls_refocus = ev(lua_b3, """function(eb, wrap)
+      eb:ClearFocus()
+      wrap:GetScript("OnMouseDown")(wrap)
+      return eb:HasFocus()
+    end""", ls_eb, ls_box)
+    check(ls_refocus, label, "b3: clicking linkStringBox focuses linkString")
+
+    # 2c. This raid footer: older summary fits uncut on d1 and stays clear of ml.
+    lua_d1, ns_d1 = F.build(label, "d1")
+    ml_fs = body(ns_d1, "ml")
+    old_fs = body(ns_d1, "older")
+    ml_r = rect(lua_d1, ml_fs)
+    old_r = rect(lua_d1, old_fs)
+    check(not old_fs.IsTruncated(old_fs) and not ml_fs.IsTruncated(ml_fs), label, "d1: ml and older both fit uncut")
+    check(ml_r[0] + ml_r[2] + 12 <= old_r[0] + 0.5, label, "d1: older stays clear of ml", ml_r, old_r)
+
+    # 3. Review & send polish: stat cards span full body width and Needs-a-decision headers align with columns.
+    lua_r, ns_r = F.build(label, "ml-d3")
+    rbr = rect(lua_r, ns_r.ui.win.bodyChild)
+    st4r = rect(lua_r, body(ns_r, "st4").bg)
+    check(abs((rbr[0] + rbr[2]) - (st4r[0] + st4r[2])) < 0.5, label, "Review st4 right edge flush with body width", rbr, st4r)
+    for idx, cell_key in ((1, "nd1ItI"), (2, "nd1B"), (3, "nd1Why")):
+        hr = rect(lua_r, body(ns_r, "nhd%d" % idx))
+        cw = body(ns_r, cell_key)
+        cr = rect(lua_r, cw.frame if hasattr(cw, "frame") and cw.frame is not None else cw)
+        check(abs(hr[0] - cr[0]) < 0.5, label, "Review Needs header %d aligned with column" % idx, hr, cr)
+    check(not text_problems(lua_r, ns_r), label, "Review ml-d3 zero text_problems", text_problems(lua_r, ns_r))
+
+
+def t_this_raid_clear_uploaded(label):
+    """When out of a raid, This raid and Review & send only fall back to the last saved session if it still
+    has un-uploaded work. Once fully uploaded (or 0 items and ended), This raid shows its clean empty state
+    while the saved session stays in SavedVariables and History > Saved on this PC."""
+    # Helper: make a clean raid runtime with one decided item in Molten Core.
+    def make_raid():
+        lua, ns = F._ml_rt(label)
+        ev(lua, """function(ns)
+          ns.loot.addRow({ item = 17063, name = 'Band of Accuria', quality = 5, boss = 'Ragnaros', wname = 'Testblade', method = 'MS' })
+        end""", ns)
+        return lua, ns
+
+    # 1. Actively in a raid (loot.current() set & recording): This raid & Review & send show the current raid
+    #    even after every item is marked ready and Accepted ("Uploaded").
+    lua, ns = make_raid()
+    ok = ev(lua, """function(ns)
+      local s = ns.loot.current()
+      local r = ns.loot.markReady(s)
+      if not r then return false end
+      local e = ns.outbox.get('loot:' .. s.id)
+      e.state, e.entries = 'Accepted', {}
+      return ns.loot.readyState(s) == 'uploaded' and ns.loot.status(s.rows[1], s) == 'uploaded'
+    end""", ns)
+    check(ok is True, label, "active raid: all items uploaded")
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "rec").label) == "Recording", label, "active raid: Recording chip shown even when uploaded")
+    check(text(body(ns, "r1ItN")) == "[Band of Accuria]" and text(body(ns, "r1S").label) == "Uploaded",
+          label, "active raid: uploaded row still shown while in raid")
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    check(text(body(ns, "st1N")) == "1" and shown(body(ns, "marked")), label, "active raid: Review & send still shows uploaded raid")
+
+    # 2. Leave the raid (out of instance, not recording) with everything already uploaded:
+    #    both when loot.current() still points at s and when loot.current() is nil, This raid and Review & send clear.
+    harness.leave_instance(lua, "Eastern Kingdoms", 0)
+    harness.zone_change(lua)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    ban = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Not recording yet." in ban and (body(ns, "r1ItN") is None or not shown(body(ns, "r1ItN"))),
+          label, "left raid + fully uploaded (current still set): This raid shows empty state", ban[:200])
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    check(text(body(ns, "st1N")) == "0" and (body(ns, "marked") is None or not shown(body(ns, "marked"))),
+          label, "left raid + fully uploaded: Review & send shows empty state", text(body(ns, "st1N")))
+    check(ns.ui.lootSendBlocked() is True, label, "left raid + fully uploaded: send blocked")
+    F._show(lua, ns, "home")
+    h_txt = text(body(ns, "tile2Text"))
+    check(h_txt.startswith("Not recording\nStarts in a raid") and "in the last list" not in h_txt,
+          label, "Home Loot tracker clears old uploaded raid", h_txt)
+
+    # Same when loot.current() is explicitly nil (stopped / cleared current) and sessions()[1] is fully uploaded.
+    ev(lua, "function(ns) ns.loot.stop() end", ns)
+    check(ev(lua, "function(ns) return ns.loot.current() == nil and ns.loot.displaySession() == nil end", ns) is True,
+          label, "loot.current() nil + uploaded sessions()[1] -> displaySession() is nil")
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    ban2 = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("Not recording yet." in ban2 and (body(ns, "r1ItN") is None or not shown(body(ns, "r1ItN"))),
+          label, "current nil + uploaded sessions()[1]: This raid shows empty state", ban2[:200])
+
+    # 3. Saved session is NOT deleted from SavedVariables and still appears in History > Saved on this PC.
+    kept = ev(lua, "function(ns) local L = ns.db().loot return L.sessions['m1'] ~= nil and #ns.loot.sessions() == 1 end", ns)
+    check(kept is True, label, "fully uploaded session preserved in SavedVariables")
+    ns.ui.show("loot", lua.table_from({"tab": "history"}))
+    hist_txt = " ".join(ev(lua, SHOWN_TEXTS, ns.ui.canvas.body).values())
+    check("saved on this pc" in hist_txt.lower() and "Molten Core" in hist_txt,
+          label, "History > Saved on this PC still lists the uploaded session", hist_txt[:260])
+
+    # 4. Officer edits a row AFTER upload (note edit in same second, with loot.current() nil):
+    #    unsent change causes This raid and Review & send to show the session again until re-uploaded.
+    ev(lua, """function(ns)
+      local s = ns.loot.sessions()[1]
+      ns.loot.edit(s.rows[1].k, { note = 'corrected after upload' })
+    end""", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "r1ItN")) == "[Band of Accuria]",
+          label, "post-upload note edit while out of raid: This raid shows session again")
+    ns.ui.show("loot", lua.table_from({"tab": "review"}))
+    mr = foot(ns, "markReady")
+    check(text(body(ns, "st1N")) == "1" and mr is not None and shown(mr) and mr.IsEnabled(mr),
+          label, "post-upload edit while out of raid: Review & send allows re-uploading")
+
+    # Re-upload -> Pending in outbox (not yet Accepted): still shown until Accepted.
+    ev(lua, "function(ns) assert(ns.loot.markReady(ns.loot.sessions()[1])) end", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "r1ItN")) == "[Band of Accuria]",
+          label, "outbox Pending (not yet Accepted): This raid still shows session")
+    # Accepted with an entry-level refusal -> still shown.
+    ev(lua, """function(ns)
+      local s = ns.loot.sessions()[1]
+      local e = ns.outbox.get('loot:' .. s.id)
+      e.state = 'Accepted'
+      e.entries = { { k = s.rows[1].k, error = 'unknown_winner' } }
+    end""", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "r1ItN")) == "[Band of Accuria]" and text(body(ns, "r1S").label) == "Refused",
+          label, "entry-level Refused on Accepted receipt: This raid still shows session")
+    # Cleanly Accepted -> clears again.
+    ev(lua, """function(ns)
+      local s = ns.loot.sessions()[1]
+      local e = ns.outbox.get('loot:' .. s.id)
+      e.entries = {}
+    end""", ns)
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(body(ns, "r1ItN") is None or not shown(body(ns, "r1ItN")),
+          label, "re-uploaded and cleanly Accepted: This raid clears again")
+
+    # 5. Removing an uploaded row creates an unsent deletion -> session shows until re-uploaded.
+    ev(lua, "function(ns) local s = ns.loot.sessions()[1] ns.loot.remove(s.rows[1].k) end", ns)
+    check(ev(lua, "function(ns) return ns.loot.displaySession() ~= nil and ns.loot.readyState(ns.loot.sessions()[1]) == 'needs' end", ns) is True,
+          label, "removing an uploaded row counts as unsent work")
+    ev(lua, """function(ns)
+      local s = ns.loot.sessions()[1]
+      assert(ns.loot.markReady(s))
+      local e = ns.outbox.get('loot:' .. s.id)
+      e.state, e.entries = 'Accepted', {}
+    end""", ns)
+    check(ev(lua, "function(ns) return ns.loot.displaySession() == nil end", ns) is True,
+          label, "0 visible items after uploaded deletion -> displaySession() is nil")
+
+    # 6. Raid disbanded BEFORE uploading (both with current nil and with current set + not recording):
+    #    session MUST still show in This raid and Review & send so it can be reviewed and uploaded.
+    lua2, ns2 = make_raid()
+    harness.leave_instance(lua2, "Eastern Kingdoms", 0)
+    harness.zone_change(lua2)
+    ev(lua2, "function(ns) ns.loot.stop() end", ns2)
+    ns2.ui.show("loot", lua2.table_from({"tab": "raid"}))
+    check(text(body(ns2, "rec").label) == "Not recording" and text(body(ns2, "r1ItN")) == "[Band of Accuria]",
+          label, "disbanded before upload (current nil): This raid still shows session")
+    ns2.ui.show("loot", lua2.table_from({"tab": "review"}))
+    mr2 = foot(ns2, "markReady")
+    check(text(body(ns2, "st1N")) == "1" and mr2 is not None and shown(mr2) and mr2.IsEnabled(mr2),
+          label, "disbanded before upload: Review & send still shows session ready to send")
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_this_raid_clear_uploaded, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_history_edit_panel_layout, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,

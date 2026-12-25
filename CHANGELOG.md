@@ -4,6 +4,14 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
+## 0.3.10 (Dec 24, 2026)
+
+- New: officers can edit who an item went to in Loot > History. Each Site loot history row gets a gold "Edit" button that opens a side panel listing only people from that raid, plus Guild bank and Disenchant, with a required reason (3 to 200 characters). Saved edits show on the row with a note icon for the reason and stay "pending upload" until the site accepts them; an edit the site refuses shows "Edit refused" instead of silently reverting. Members still see History read-only (not verified in game).
+- Change: the This raid edit panel no longer has the "Override…" button. The officer changes Destination directly, and the note is the reason: when the destination changes, the note label reads "Note · required: why it changes" and Save only stays off until the note says why (a note already there counts). Saving records the change with the note as the reason, the same way an override was recorded and uploaded (not verified in game).
+- Change: This raid rows use a gold "Edit" button instead of the pen icon, and the word "override" is gone from the Loot tabs: Review & send shows "changed, with a reason", "CHANGES" and "No changes.", and This raid rows show "Changed · was X" (not verified in game).
+- Change: when you are out of a raid and the last saved raid is fully uploaded, This raid, Review & send and the Home "Loot tracker" card no longer show that old raid. A raid that is not uploaded yet, or that has edits or removals made after upload, still shows until it is sent. Saved raids stay in History > Saved on this PC (not verified in game).
+- Fix: UI polish in the Loot window. The History edit Reason box keeps a fixed height with all four borders, so Save and Cancel sit right below it instead of after a large blank gap; the two helper texts under the Reason box are removed. The gold Edit buttons on History and This raid have more padding and room from the right edge, the History header text no longer touches the edge, the Review & send stat cards and "Needs a decision" headers line up, and the This raid "older rows" footer line is no longer cut off (not verified in game).
+
 ## 0.3.9 (Dec 23, 2026)
 
 - Fix: loot recording, the master looter popup, and the raid icon now work in The Barrow Deeps whether the site lists the instance as "The Barrow Deeps" or "Barrow Deeps" (not verified in game).

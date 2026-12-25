@@ -309,6 +309,24 @@ function feed.receipt(id)
   for _, r in ipairs(list("receipts", "receipts")) do if r.id == id then return r end end
 end
 function feed.lootHistory() return list("loot", "loot") end
+-- Public reason on a site loot history row (correction reason or master-loot override reason).
+function feed.lootReason(r)
+  if type(r) ~= "table" then return nil end
+  if type(r.reason) == "string" and r.reason ~= "" then return r.reason end
+end
+-- Per-event raid roster from the officer feed section (Attendance ∪ loot winners, or Signup ∪ RaidGroupMember ∪ loot
+-- winners when Attendance is absent). Returns { { guid, name, class }, ... } or nil.
+function feed.raidRosterForEvent(eventId)
+  if type(eventId) ~= "string" or eventId == "" then return nil end
+  local o = feed.get("officer")
+  if type(o) ~= "table" or type(o.raidRosters) ~= "table" then return nil end
+  for _, entry in ipairs(o.raidRosters) do
+    if type(entry) == "table" and entry.event == eventId and type(entry.members) == "table" then
+      return entry.members
+    end
+  end
+  return nil
+end
 -- Loot row note: visible to everyone when the guild `loot` feed carries `note` (locked phase, S3/C1),
 -- otherwise officers see it from the `officer` section's `lootNotes`.
 function feed.lootNote(r)

@@ -51,9 +51,10 @@ local function call(fn, ...) if type(fn) ~= "function" then return nil end retur
 local function usable(v) return ns.usableStr(v) end
 local function store()
   local d = db()
-  d.loot = d.loot or { sessions = {}, bagQueue = {} }
+  d.loot = d.loot or { sessions = {}, bagQueue = {}, historyEdits = {} }
   d.loot.sessions = d.loot.sessions or {}
   d.loot.bagQueue = d.loot.bagQueue or {}
+  d.loot.historyEdits = d.loot.historyEdits or {}
   return d.loot
 end
 
@@ -143,7 +144,7 @@ function loot.canSend(s)
   if loot.isML() then return true, "ml" end
   if loot.isLeader() then return true, "leader" end
   if ns.feed.isOfficer() then return true, "officer" end
-  s = s or loot.current() or loot.sessions()[1]
+  s = s or loot.displaySession()
   local g = usable(call(UnitGUID, "player"))
   if s and g then
     if s.ml == g then return true, "ml" end
@@ -681,7 +682,7 @@ end
 
 -- ---------- review and send (d3) ----------
 function loot.review(s)
-  s = s or loot.current() or loot.sessions()[1]
+  s = s or loot.displaySession()
   local rv = { total = 0, withWinner = 0, needsWinner = 0, notLinked = 0, edited = 0, checks = {}, byBoss = {}, needs = {}, overrides = {} }
   if not s then return rv end
   local haveChars = ns.feed.get("chars") ~= nil
@@ -777,7 +778,7 @@ end
 -- "Mark ready to send": one signed list per raid night into the outbox. Returns true, or nil and a reason:
 -- "perm", "no-raid", "needs-winner", "empty", "not-linked".
 function loot.markReady(s)
-  s = s or loot.current() or loot.sessions()[1]
+  s = s or loot.displaySession()
   if not s then return nil, "empty" end
   if not loot.canSend(s) then return nil, "perm" end
   loot.matchRaid(s)
@@ -804,7 +805,7 @@ end
 -- Whether a loot session has unsent changes ("needs"), is waiting in the outbox ("ready"),
 -- was accepted by the site with no newer changes ("uploaded"), or has nothing recorded ("empty").
 function loot.readyState(s)
-  s = s or loot.current() or loot.sessions()[1]
+  s = s or loot.displaySession()
   if not s then return "empty" end
   local anyRow, unsent = false, false
   for _, r in ipairs(s.rows or {}) do
@@ -830,6 +831,37 @@ function loot.readyState(s)
   if e and e.state == "Accepted" then return "uploaded" end
   if e and (e.state == "Refused" or e.state == "Conflict" or e.state == "Expired") then return "needs" end
   return "ready"
+end
+
+-- Whether a saved loot session still has un-uploaded work: not yet uploaded, waiting in the outbox,
+-- refused/expired/conflict, has any item whose status is not "uploaded" (needs/pending/edited/refused),
+-- or has unsent edits/removals after upload.
+function loot.hasUnuploadedWork(s)
+  if not s then return false end
+  local rs = loot.readyState(s)
+  if rs == "needs" or rs == "ready" then return true end
+  for _, r in ipairs(s.rows or {}) do
+    if not r.gone and not loot.rowBelowThreshold(r) then
+      if loot.status(r, s) ~= "uploaded" then return true end
+    end
+  end
+  return false
+end
+
+-- The session shown on Loot > This raid, Review & send, and the Home "Loot tracker" card:
+-- while actively recording in a raid, always show the current raid; when not recording (or when
+-- loot.current() is nil), only show the current/most-recent saved session if it still has un-uploaded
+-- work. Saved sessions are never deleted here (History and "Saved on this PC" keep listing them).
+function loot.displaySession()
+  local cur = loot.current()
+  if cur then
+    if loot.isRecording(cur) or (cur.recording and loot.inRaidInstance()) then return cur end
+    if loot.hasUnuploadedWork(cur) then return cur end
+    return nil
+  end
+  local last = loot.sessions()[1]
+  if last and loot.hasUnuploadedWork(last) then return last end
+  return nil
 end
 
 -- ---------- client events ----------
@@ -2554,4 +2586,381 @@ do
     markSeenInBags()
     reconcileBagQueue()
   end)
+end
+
+-- ---------- Officer History edits (Loot > History, approved mockups b1-b4, 2026-12-24) ----------
+do
+  local function cleanHistoryReason(s)
+    if ns.ml and ns.ml.reason then return ns.ml.reason(s) end
+    if type(s) ~= "string" then return nil, "reason" end
+    local t = s:gsub("%c", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    local n = 0
+    for _ in t:gmatch("[%z\1-\127\194-\244][\128-\191]*") do n = n + 1 end
+    if n < 3 or n > 200 then return nil, "reason" end
+    return t
+  end
+  loot.cleanHistoryReason = cleanHistoryReason
+
+  -- Stable key for a site loot history row (prefers the site's LootReceived.id when present).
+  function loot.historyKey(r)
+    if type(r) ~= "table" then return nil end
+    if type(r.id) == "string" and r.id ~= "" then return r.id end
+    return table.concat({
+      tostring(r.event or ""),
+      tostring(r.boss or ""),
+      tostring(r.item or ""),
+      tostring(r.at or ""),
+      tostring(r.winner or r.wname or r.method or ""),
+    }, ":")
+  end
+
+  local function classForHolder(guid, name, roster)
+    if guid and ns.feed and ns.feed.linkedChar then
+      local c = ns.feed.linkedChar(guid)
+      if c and c.class then return c.class end
+    end
+    if type(roster) == "table" then
+      local fk = name and fullNameKey(name)
+      for _, m in ipairs(roster) do
+        if (guid and m.guid == guid) or (fk and m.name and fullNameKey(m.name) == fk) then
+          if m.class then return m.class end
+        end
+      end
+    end
+    if name then
+      local _, cl = loot.member(name)
+      if cl then return cl end
+    end
+    return nil
+  end
+
+  -- The recorded holder of a site loot history row: { kind = "char"|"bank"|"disenchant", guid, name, class }.
+  function loot.historyHolderOf(r, roster)
+    if type(r) ~= "table" then return { kind = "char", name = "?" } end
+    local linked = r.winner and ns.feed and ns.feed.linkedChar and ns.feed.linkedChar(r.winner)
+    local name = (type(r.wname) == "string" and r.wname ~= "" and r.wname) or (linked and linked.name) or nil
+    if r.winner or name then
+      local cl = classForHolder(r.winner, name, roster)
+      return { kind = "char", guid = r.winner, name = name or "?", class = cl }
+    end
+    if r.method == "DE" then return { kind = "disenchant", name = "Disenchant" } end
+    if r.method == "BANK" then return { kind = "bank", name = "Guild bank" } end
+    return { kind = "char", name = "?" }
+  end
+
+  local function sameHolder(a, b)
+    if not a or not b then return false end
+    if a.kind ~= b.kind then return false end
+    if a.kind ~= "char" then return true end
+    if a.guid and b.guid then return a.guid == b.guid end
+    local fa, fb = fullNameKey(a.name), fullNameKey(b.name)
+    return fa ~= nil and fa == fb
+  end
+  loot.sameHistoryHolder = sameHolder
+
+  -- People who were in that raid ONLY (never falls back to current group roster or all guild characters).
+  -- Source order:
+  --   1. Officer feed `raidRosters` for r.event (site Attendance ∪ loot winners, or Signup ∪ RaidGroupMember ∪ loot winners).
+  --   2. Fallback when `raidRosters` has no entry for r.event: only the current recorded holder, other winners from that
+  --      same event/night in `feed.lootHistory()`, and winners/rollers recorded in matching local saved sessions on this PC.
+  -- Always ensures the item's recorded player holder is included first (marked "current" in the panel).
+  function loot.historyHolders(r)
+    if type(r) ~= "table" then return {} end
+    local out, seen = {}, {}
+    local function add(guid, name, cls)
+      if not name or name == "" then
+        local lc = guid and ns.feed and ns.feed.linkedChar and ns.feed.linkedChar(guid)
+        name = lc and lc.name or nil
+      end
+      if not name or name == "" then return end
+      local key = guid or ("n:" .. (fullNameKey(name) or name:lower()))
+      local nameKey = "n:" .. (fullNameKey(name) or name:lower())
+      if seen[key] or seen[nameKey] then return end
+      seen[key] = true
+      seen[nameKey] = true
+      out[#out + 1] = {
+        kind = "char",
+        guid = guid,
+        name = name,
+        class = cls or classForHolder(guid, name),
+      }
+    end
+
+    local eventRoster = r.event and ns.feed and ns.feed.raidRosterForEvent and ns.feed.raidRosterForEvent(r.event) or nil
+    local cur = loot.historyHolderOf(r, eventRoster)
+    if cur.kind == "char" and cur.name and cur.name ~= "?" then
+      add(cur.guid, cur.name, cur.class)
+    end
+
+    local others = {}
+    local function collect(guid, name, cls)
+      if not name or name == "" then
+        local lc = guid and ns.feed and ns.feed.linkedChar and ns.feed.linkedChar(guid)
+        name = lc and lc.name or nil
+      end
+      if not name or name == "" then return end
+      local key = guid or ("n:" .. (fullNameKey(name) or name:lower()))
+      local nameKey = "n:" .. (fullNameKey(name) or name:lower())
+      if seen[key] or seen[nameKey] then return end
+      seen[key] = true
+      seen[nameKey] = true
+      others[#others + 1] = {
+        kind = "char",
+        guid = guid,
+        name = name,
+        class = cls or classForHolder(guid, name, eventRoster),
+      }
+    end
+
+    if eventRoster then
+      for _, m in ipairs(eventRoster) do
+        collect(m.guid, m.name, m.class)
+      end
+    else
+      local rDay = r.at and date("%Y%j", r.at) or nil
+      if ns.feed and ns.feed.lootHistory then
+        for _, x in ipairs(ns.feed.lootHistory()) do
+          local sameRaid = (r.event and x.event == r.event)
+            or (not r.event and r.group and x.group == r.group and rDay and x.at and date("%Y%j", x.at) == rDay)
+          if sameRaid and (x.winner or (type(x.wname) == "string" and x.wname ~= "")) then
+            collect(x.winner, x.wname, nil)
+          end
+        end
+      end
+      for _, s in ipairs(loot.sessions()) do
+        local sameSess = (r.event and s.event and s.event == r.event)
+          or ((not r.event or not s.event) and r.group and s.group == r.group and rDay and s.startedAt and date("%Y%j", s.startedAt) == rDay)
+        if sameSess then
+          for _, row in ipairs(s.rows or {}) do
+            if row.winner or row.wname then collect(row.winner, row.wname, nil) end
+            for _, rl in ipairs(row.rolls or {}) do
+              if rl.name then collect(rl.guid, rl.name, nil) end
+            end
+          end
+        end
+      end
+    end
+
+    table.sort(others, function(a, b) return (a.name or ""):lower() < (b.name or ""):lower() end)
+    for _, m in ipairs(others) do out[#out + 1] = m end
+    return out
+  end
+
+  local REFUSE_REASON = {
+    bad_envelope = "The site couldn't read this edit (bad_envelope).",
+    forbidden = "Only officers can edit past loot history.",
+    not_in_raid = "That character wasn't in that raid.",
+    not_found = "The site couldn't find that loot record.",
+    same_holder = "That item is already recorded for them.",
+    superseded = "The site has a newer change for this.",
+    unknown_winner = "The site doesn't know that character.",
+    refused = "The site refused this edit.",
+    Expired = "No answer from the site in 7 days.",
+    Conflict = "The site has a newer change for this.",
+  }
+
+  function loot.historyRefusalText(code)
+    if not code or code == "" then return "The site refused this edit." end
+    return REFUSE_REASON[code] or ("The site refused this edit (" .. tostring(code) .. ").")
+  end
+
+  local function findFeedRowForEdit(pe)
+    local hist = ns.feed and ns.feed.lootHistory and ns.feed.lootHistory() or {}
+    for _, r in ipairs(hist) do
+      if pe.lootId and r.id and r.id == pe.lootId then return r end
+      if loot.historyKey(r) == pe.key then return r end
+      if not pe.lootId and r.event == pe.event and r.boss == pe.boss and r.item == pe.item and r.at == pe.at then return r end
+    end
+    return nil
+  end
+
+  -- Clears pending History edits once the site accepts them (outbox receipt Accepted with no entry error, or feed reflects
+  -- the updated holder/reason) and marks refused/expired ones so the officer sees the refusal instead of silent revert.
+  function loot.reconcileHistoryEdits()
+    local edits = store().historyEdits
+    if type(edits) ~= "table" then return 0 end
+    local dirty = 0
+    for key, pe in pairs(edits) do
+      if type(pe) ~= "table" then
+        edits[key] = nil
+        dirty = dirty + 1
+      else
+        local e = pe.outboxKey and ns.outbox and ns.outbox.get and ns.outbox.get(pe.outboxKey)
+        if e and pe.envelopeId and e.id and e.id ~= pe.envelopeId then e = nil end
+        local cleared = false
+        if e and e.state == "Accepted" then
+          local entryErr
+          for _, x in ipairs(e.entries or {}) do
+            if not pe.k or x.k == pe.k then entryErr = x.error break end
+          end
+          if not entryErr then
+            edits[key] = nil
+            cleared = true
+            dirty = dirty + 1
+          elseif pe.refused ~= entryErr then
+            pe.refused = entryErr
+            dirty = dirty + 1
+          end
+        elseif e and (e.state == "Refused" or e.state == "Conflict" or e.state == "Expired") then
+          local code = e.error or e.state
+          if pe.refused ~= code then
+            pe.refused = code
+            dirty = dirty + 1
+          end
+        end
+        if not cleared and not pe.refused then
+          local fr = findFeedRowForEdit(pe)
+          if fr then
+            local target = { kind = pe.toKind, guid = pe.toGuid, name = pe.toName }
+            local cur = loot.historyHolderOf(fr)
+            if sameHolder(cur, target) and ((fr.ed and pe.savedAt and fr.ed >= pe.savedAt - 60) or fr.reason == pe.reason) then
+              edits[key] = nil
+              dirty = dirty + 1
+            end
+          end
+        end
+      end
+    end
+    return dirty
+  end
+
+  function loot.historyEditFor(r)
+    loot.reconcileHistoryEdits()
+    local key = loot.historyKey(r)
+    if not key then return nil end
+    local pe = store().historyEdits[key]
+    if pe and not pe.refused then return pe end
+    return nil
+  end
+
+  function loot.refusedHistoryEditFor(r)
+    loot.reconcileHistoryEdits()
+    local key = loot.historyKey(r)
+    if not key then return nil end
+    local pe = store().historyEdits[key]
+    if pe and pe.refused then return pe end
+    return nil
+  end
+
+  function loot.pendingHistoryEdits()
+    loot.reconcileHistoryEdits()
+    local count = 0
+    for _, pe in pairs(store().historyEdits) do
+      if type(pe) == "table" and not pe.refused then count = count + 1 end
+    end
+    return count
+  end
+
+  function loot.refusedHistoryEdits()
+    loot.reconcileHistoryEdits()
+    local list = {}
+    for _, pe in pairs(store().historyEdits) do
+      if type(pe) == "table" and pe.refused then list[#list + 1] = pe end
+    end
+    table.sort(list, function(a, b) return (a.savedAt or 0) > (b.savedAt or 0) end)
+    return #list, list
+  end
+
+  function loot.dismissHistoryRefusal(rOrKey)
+    local edits = store().historyEdits
+    if type(edits) ~= "table" then return 0 end
+    local removed = 0
+    if rOrKey == nil then
+      for key, pe in pairs(edits) do
+        if type(pe) == "table" and pe.refused then
+          edits[key] = nil
+          removed = removed + 1
+        end
+      end
+    else
+      local key = type(rOrKey) == "table" and loot.historyKey(rOrKey) or rOrKey
+      if key and type(edits[key]) == "table" and edits[key].refused then
+        edits[key] = nil
+        removed = 1
+      end
+    end
+    if removed > 0 then changed() end
+    return removed
+  end
+
+  -- Officer-only correction of a past site loot history row: signs a `loot` v2 corrections payload, puts it in the
+  -- outbox so the uploader or a guild relay sends it, and records the pending edit for the History table.
+  function loot.correctHistory(r, target, reason)
+    if not (ns.feed and ns.feed.isOfficer and ns.feed.isOfficer()) then return nil, "perm" end
+    if type(r) ~= "table" then return nil, "row" end
+    local why = cleanHistoryReason(reason)
+    if not why then return nil, "reason" end
+    if type(target) ~= "table" or not (target.kind == "char" or target.kind == "bank" or target.kind == "disenchant") then
+      return nil, "target"
+    end
+    local key = loot.historyKey(r)
+    if not key then return nil, "row" end
+    local cur = loot.historyHolderOf(r)
+    if sameHolder(cur, target) then return nil, "same" end
+    if target.kind == "char" then
+      local allowed = false
+      for _, h in ipairs(loot.historyHolders(r)) do
+        if sameHolder(h, target) then allowed = true break end
+      end
+      if not allowed then return nil, "not-in-raid" end
+    end
+
+    local k = ns.randomHex(8)
+    local entry = { k = k, lootId = (type(r.id) == "string" and r.id ~= "" and r.id) or key, reason = why }
+    if target.kind == "bank" then
+      entry.to = "BANK"
+    elseif target.kind == "disenchant" then
+      entry.to = "DISENCHANT"
+    else
+      if target.guid then entry.to = target.guid end
+      local wn = cleanWinnerName(target.name)
+      if wn then entry.toName = wn end
+      if not entry.to and not entry.toName then return nil, "target" end
+    end
+
+    local str, id = ns.exportAs(UnitGUID("player"), "loot", LOOT_VERSION, { corrections = ns.array({ entry }) })
+    if not str then return nil, id end
+
+    local t = now()
+    local outboxKey = "loot-edit:" .. key
+    local toLabel = target.kind == "bank" and "Guild bank" or (target.kind == "disenchant" and "Disenchant" or target.name)
+    ns.outbox.put(outboxKey, "loot", str, {
+      label = "Loot edit · " .. (r.name or ("Item " .. tostring(r.item))),
+      sub = toLabel,
+      id = id,
+    })
+
+    local pe = {
+      key = key,
+      k = k,
+      lootId = type(r.id) == "string" and r.id ~= "" and r.id or nil,
+      event = r.event,
+      boss = r.boss,
+      item = r.item,
+      itemName = r.name,
+      at = r.at,
+      toKind = target.kind,
+      toGuid = target.guid,
+      toName = target.name,
+      toClass = target.class,
+      reason = why,
+      outboxKey = outboxKey,
+      envelopeId = id,
+      savedAt = t,
+    }
+    store().historyEdits[key] = pe
+    changed()
+    return true, pe
+  end
+
+  if ns.feed and ns.feed.onChange then
+    ns.feed.onChange[#ns.feed.onChange + 1] = function()
+      if loot.reconcileHistoryEdits() > 0 then changed() end
+    end
+  end
+  if ns.outbox and ns.outbox.onChange then
+    ns.outbox.onChange[#ns.outbox.onChange + 1] = function()
+      if loot.reconcileHistoryEdits() > 0 then changed() end
+    end
+  end
 end
