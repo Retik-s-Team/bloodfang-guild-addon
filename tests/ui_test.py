@@ -929,6 +929,119 @@ def t_raids(label):
     check(ns.ui.pst.raids.view is None, label, "Back to raids")
 
 
+def t_all_raids_long_names(label):
+    """ALL RAIDS table: widened RAID column, one-line fitting rows, two-line fallback for long names, ellipsis + hover
+    tooltip when line 2 still overflows, no column overlap, and clean row recycling."""
+    long_fit = "Evening Sunday 10man"
+    long_two = "Weekend Deeps Finisher (Second Half)"
+    long_trunc = "Weekend Deeps Finisher Progression Run Extended Roster Signups"
+    raids = [
+        F.raid(1, long_trunc, "The Barrow Deeps", 10, "open", F.at(3, 19), 3, (2, 2, 3, 3), 0, nights=False),
+        F.raid(2, long_two, "The Barrow Deeps", 10, "open", F.at(4, 19), 3, (2, 2, 3, 2), 0, nights=False),
+        F.raid(3, long_fit, "The Barrow Deeps", 10, "open", F.at(5, 19), 3, (2, 2, 3, 3), 2),
+        F.raid(4, "Main Group", "Onyxia's Lair", 40, "static", F.at(6, 19), 2, (4, 8, 8, 8), 2),
+        F.raid(5, "Alt Run", "Hyjal Summit", 20, "open", F.at(7, 19), 3, (2, 4, 7, 7), 4),
+        F.raid(6, "Raid 1", "Molten Core", 40, "open", F.at(8, 19), 3, (4, 8, 9, 10), 4),
+        F.raid(7, "Raid 2", "Blackwing Lair", 40, "open", F.at(9, 19), 3, (3, 6, 7, 6), 6),
+        F.raid(8, "Evening Run", "Zul'Gurub", 20, "open", F.at(10, 19), 3, (2, 4, 6, 6), 5),
+    ]
+    raids[0]["oneOff"] = True
+    raids[1]["oneOff"] = True
+    t = F.T0 - 540
+    secs = []
+    for sec in F.feed(t, F.T0 - 600):
+        if sec["name"] == "raids":
+            sec = F.section("raids", "guild", t, {"raids": raids})
+        secs.append(sec)
+    lua, ns = F._runtime(label, feed_secs=secs)
+    F._show(lua, ns, "raids", tab="raids")
+    check(not errors(ns), label, "long raids: no UI errors", errors(ns))
+    check(not text_problems(lua, ns), label, "long raids: no text problems", text_problems(lua, ns))
+
+    # Headers align with their columns and RAID has more space than the old 214 px layout.
+    hd1, hd2, hd3, hd4, hd5 = [rect(lua, body(ns, "tHd%d" % i)) for i in range(1, 6)]
+    r1_name, r1_sub = rect(lua, body(ns, "t1Name")), rect(lua, body(ns, "t1Sub"))
+    r1_nights, r1_mode, r1_signed = rect(lua, body(ns, "t1Nights")), rect(lua, body(ns, "t1Mode")), rect(lua, body(ns, "t1Signed"))
+    check(abs(hd1[0] - r1_name[0]) < 1 and abs(hd2[0] - r1_nights[0]) < 1 and abs(hd3[0] - r1_mode[0]) < 1
+          and abs(hd4[0] - r1_signed[0]) < 1, label, "table headers align with columns", hd1, hd2, hd3, hd4)
+    raid_col_w = r1_nights[0] - r1_name[0] - 12
+    check(raid_col_w >= 270, label, "RAID column gained horizontal space", raid_col_w)
+
+    # Row 1 (very long): two-line, second line truncated with ellipsis, full name in hover tooltip, stays inside RAID col.
+    t1_line = rect(lua, body(ns, "t1Line"))
+    hd_line = rect(lua, body(ns, "tHdLine"))
+    row1_h = t1_line[1] - (hd_line[1] + 1)
+    check(row1_h >= 46, label, "row 1 grows for two-line label", row1_h)
+    check(text(body(ns, "t1Name")) == "The Barrow Deeps", label, "row 1 line 1 is instance", text(body(ns, "t1Name")))
+    sub1_txt = text(body(ns, "t1Sub"))
+    check(sub1_txt.endswith("...") and not sub1_txt.startswith("·"), label, "row 1 line 2 truncated without dot", sub1_txt)
+    check(r1_sub[1] >= r1_name[1] + r1_name[3] and abs(r1_sub[0] - r1_name[0]) < 1, label, "row 1 line 2 sits below line 1", r1_name, r1_sub)
+    check(r1_name[0] + r1_name[2] <= r1_nights[0] - 12 + EPS and r1_sub[0] + r1_sub[2] <= r1_nights[0] - 12 + EPS,
+          label, "row 1 stays inside RAID column", r1_name, r1_sub, r1_nights)
+    tip1 = body(ns, "t1Tip")
+    check(tip1 is not None and shown(tip1), label, "row 1 truncated label has hover hit")
+    lua.globals().E2E_ENTER(tip1)
+    gt = lua.globals().GameTooltip
+    check(gt.IsVisible(gt) and text(gt.GetLine(gt, 1)) == "The Barrow Deeps" and text(gt.GetLine(gt, 2)) == long_trunc,
+          label, "row 1 hover tooltip shows full name", text(gt.GetLine(gt, 1)), text(gt.GetLine(gt, 2)))
+    lua.globals().E2E_LEAVE(tip1)
+
+    # Row 1 other cells vertically centered inside the taller row.
+    row1_mid = (hd_line[1] + 1) + row1_h / 2.0
+    for nm_k in ("t1Nights", "t1Mode", "t1Signed", "t1Roster"):
+        rr = rect(lua, body(ns, nm_k))
+        check(abs((rr[1] + rr[3] / 2.0) - row1_mid) <= 2.5, label, "row 1 cell vertically centered: " + nm_k, rr, row1_mid)
+
+    # Row 2 (two-line, fits on line 2 without truncation): starts below row 1, no overlap, no tooltip.
+    r2_name, r2_sub = rect(lua, body(ns, "t2Name")), rect(lua, body(ns, "t2Sub"))
+    r2_nights, r2_mode, r2_signed = rect(lua, body(ns, "t2Nights")), rect(lua, body(ns, "t2Mode")), rect(lua, body(ns, "t2Signed"))
+    r2_btn = rect(lua, body(ns, "t2YouBtn"))
+    r2_roster = rect(lua, body(ns, "t2Roster"))
+    t2_line = rect(lua, body(ns, "t2Line"))
+    row2_h = t2_line[1] - (t1_line[1] + 1)
+    check(r2_name[1] > t1_line[1], label, "row 2 starts below row 1 divider", r2_name, t1_line)
+    check(row2_h >= 46, label, "row 2 grows for two-line label", row2_h)
+    check(text(body(ns, "t2Sub")) == long_two, label, "row 2 line 2 fits without truncation", text(body(ns, "t2Sub")))
+    check(r2_sub[1] >= r2_name[1] + r2_name[3] and r2_sub[0] + r2_sub[2] <= r2_nights[0] - 12 + EPS,
+          label, "row 2 stays inside RAID column", r2_name, r2_sub, r2_nights)
+    check(not shown(body(ns, "t2Tip")), label, "row 2 untruncated has no hover tip")
+    row2_mid = (t1_line[1] + 1) + row2_h / 2.0
+    check(abs((r2_btn[1] + r2_btn[3] / 2.0) - row2_mid) <= 2.5, label, "row 2 Sign up button vertically centered", r2_btn, row2_mid)
+    check(r2_nights[0] + r2_nights[2] <= r2_mode[0] and r2_mode[0] + r2_mode[2] <= r2_signed[0]
+          and r2_signed[0] + r2_signed[2] <= r2_btn[0] and r2_btn[0] + r2_btn[2] <= r2_roster[0],
+          label, "row 2 columns do not overlap", r2_nights, r2_mode, r2_signed, r2_btn, r2_roster)
+
+    # Row 3 (fits in widened RAID column): stays on one line (32 px high), dot separator, no tooltip.
+    r3_name, r3_sub = rect(lua, body(ns, "t3Name")), rect(lua, body(ns, "t3Sub"))
+    r3_nights = rect(lua, body(ns, "t3Nights"))
+    t3_line = rect(lua, body(ns, "t3Line"))
+    row3_h = t3_line[1] - (t2_line[1] + 1)
+    check(r3_name[1] > t2_line[1], label, "row 3 starts below row 2 divider", r3_name, t2_line)
+    check(abs(row3_h - 32) <= 1, label, "fitting row stays 32 px high", row3_h)
+    check(text(body(ns, "t3Sub")) == "· " + long_fit, label, "fitting row keeps inline dot separator", text(body(ns, "t3Sub")))
+    check(r3_sub[0] > r3_name[0] + r3_name[2] and abs((r3_sub[1] + r3_sub[3] / 2.0) - (r3_name[1] + r3_name[3] / 2.0)) <= 2.5,
+          label, "fitting row stays on one line", r3_name, r3_sub)
+    check(r3_sub[0] + r3_sub[2] <= r3_nights[0] - 12 + EPS, label, "fitting row stays inside RAID column", r3_sub, r3_nights)
+    check(not shown(body(ns, "t3Tip")), label, "fitting row has no hover tip")
+
+    # Recycling: scroll down 2 rows so slot t1 switches from 2-line truncated to 1-line fitting, then scroll back.
+    ev(lua, "function(ns) ns.ui.state('raids').scroll = 2 ns.ui.redraw() end", ns)
+    check(not errors(ns), label, "scrolled table: no UI errors", errors(ns))
+    s1_name, s1_sub = rect(lua, body(ns, "t1Name")), rect(lua, body(ns, "t1Sub"))
+    s1_line = rect(lua, body(ns, "t1Line"))
+    s2_name = rect(lua, body(ns, "t2Name"))
+    check(text(body(ns, "t1Sub")) == "· " + long_fit, label, "recycled t1 now shows fitting 1-line raid", text(body(ns, "t1Sub")))
+    check(abs((s1_line[1] - (hd_line[1] + 1)) - 32) <= 1, label, "recycled t1 shrunk back to 32 px")
+    check(s1_sub[0] > s1_name[0] + s1_name[2], label, "recycled t1 sub back on line 1", s1_name, s1_sub)
+    check(not shown(body(ns, "t1Tip")), label, "recycled t1 hides old truncation tooltip")
+    check(s2_name[1] > s1_line[1], label, "recycled t2 sits cleanly below t1", s2_name, s1_line)
+
+    ev(lua, "function(ns) ns.ui.state('raids').scroll = 0 ns.ui.redraw() end", ns)
+    b1_line, b2_name = rect(lua, body(ns, "t1Line")), rect(lua, body(ns, "t2Name"))
+    check(b1_line[1] - (hd_line[1] + 1) >= 46 and shown(body(ns, "t1Tip")) and b2_name[1] > b1_line[1],
+          label, "recycled t1 grows back to 2-line with tooltip and no overlap")
+
+
 def t_loot(label):
     lua, ns = F.build(label, "d1")
     check(text(body(ns, "rec").label) == "Recording", label, "recording chip")
@@ -7469,7 +7582,7 @@ def t_this_raid_clear_uploaded(label):
 
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
-         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_this_raid_clear_uploaded, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_history_edit_panel_layout, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
+         t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_all_raids_long_names, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_this_raid_clear_uploaded, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_history_edit_panel_layout, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
          t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,
