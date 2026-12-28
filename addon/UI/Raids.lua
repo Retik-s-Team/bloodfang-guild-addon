@@ -760,45 +760,174 @@ local function nights(r)
   return table.concat(out, ", ")
 end
 
+local TABLE_ROW_H = 32
+local TABLE_ROW_H2 = 46
+local TABLE_LINE_GAP = 3
+local tableProbe1, tableProbe2
+
+local function tableProbes()
+  if not tableProbe1 then
+    tableProbe1 = UIParent:CreateFontString(nil, "OVERLAY")
+    tableProbe1:Hide()
+    tableProbe2 = UIParent:CreateFontString(nil, "OVERLAY")
+    tableProbe2:Hide()
+  end
+  tableProbe1:SetFontObject(K.font(13, false))
+  tableProbe1:SetWidth(0)
+  if tableProbe1.SetWordWrap then tableProbe1:SetWordWrap(false) end
+  tableProbe2:SetFontObject(K.font(12, false))
+  tableProbe2:SetWidth(0)
+  if tableProbe2.SetWordWrap then tableProbe2:SetWordWrap(false) end
+  return tableProbe1, tableProbe2
+end
+
+local function utf8SafeCut(str, cut)
+  while cut > 0 do
+    local b = str:byte(cut + 1)
+    if b and b >= 128 and b < 192 then cut = cut - 1 else break end
+  end
+  return cut
+end
+
+local function fitText(fs, str, maxW)
+  str = str or ""
+  fs:SetText(str)
+  if maxW <= 0 or math.ceil(fs:GetStringWidth()) <= maxW then
+    return str, false
+  end
+  local ell = "..."
+  fs:SetText(ell)
+  if math.ceil(fs:GetStringWidth()) > maxW then
+    fs:SetText("")
+    return "", true
+  end
+  local lo, hi = 0, #str
+  while lo < hi do
+    local mid = math.floor((lo + hi + 1) / 2)
+    local cut = utf8SafeCut(str, mid)
+    local cand = str:sub(1, cut):gsub("%s+$", "") .. ell
+    fs:SetText(cand)
+    if math.ceil(fs:GetStringWidth()) <= maxW then
+      lo = mid
+    else
+      hi = mid - 1
+    end
+  end
+  local out = str:sub(1, utf8SafeCut(str, lo)):gsub("%s+$", "") .. ell
+  fs:SetText(out)
+  return out, true
+end
+
+local function measureRaidRow(r, raidW, p1, p2)
+  local inst = r.instance or r.name or "?"
+  local rname = r.name or ""
+  p1:SetText(inst)
+  local instW = math.ceil(p1:GetStringWidth())
+  local h1 = math.max(13, math.ceil(p1:GetStringHeight()))
+  local inlineSub = "· " .. rname
+  p2:SetText(inlineSub)
+  local subOneW = math.ceil(p2:GetStringWidth())
+  local h2 = math.max(12, math.ceil(p2:GetStringHeight()))
+  if instW + 5 + subOneW <= raidW then
+    return {
+      twoLine = false, rowH = TABLE_ROW_H,
+      instText = inst, instW = instW, subText = inlineSub,
+      truncated = false, fullInst = inst, fullName = rname,
+    }
+  end
+  local instText, t1 = fitText(p1, inst, raidW)
+  if rname == "" then
+    return {
+      twoLine = false, rowH = TABLE_ROW_H,
+      instText = instText, instW = math.ceil(p1:GetStringWidth()), subText = nil,
+      truncated = t1, fullInst = inst, fullName = rname,
+    }
+  end
+  local subText, t2 = fitText(p2, rname, raidW)
+  local rowH = math.max(TABLE_ROW_H2, h1 + TABLE_LINE_GAP + h2 + 12)
+  return {
+    twoLine = true, rowH = rowH, h1 = h1, h2 = h2,
+    instText = instText, subText = subText,
+    truncated = t1 or t2, fullInst = inst, fullName = rname,
+  }
+end
+
 local function drawTable(c, st, y, bw, bh, list)
-  local xs, ws = K.cols(bw, { "fr", 70, 70, 64, 150, 64 })
+  local xs, ws = K.cols(bw, { "fr", 62, 50, 50, 126, 58 })
   c:hline("tTop", 0, y, bw)
   local hd = { "Raid", "Nights", "Mode", "Signed", "You" }
   for i, t in ipairs(hd) do c:text("tHd" .. i, t:upper(), xs[i], y + 1, { size = 10.5, color = "ink3", mid = 26 }) end
   c:hline("tHdLine", 0, y + 27, bw)
   y = y + 28
-  local fit = math.max(1, math.floor((bh - y) / 33))
-  local first = math.min(st.scroll or 0, math.max(0, #list - fit))
+  if #list == 0 then st.scroll = 0 return end
+  local p1, p2 = tableProbes()
+  local rows = {}
+  for idx = 1, #list do rows[idx] = measureRaidRow(list[idx], ws[1], p1, p2) end
+  local avail = bh - y
+  local tailH, tailFit = 0, 0
+  for idx = #list, 1, -1 do
+    local stride = rows[idx].rowH + 1
+    if tailFit == 0 or tailH + stride <= avail then
+      tailH = tailH + stride
+      tailFit = tailFit + 1
+    else
+      break
+    end
+  end
+  local first = math.max(0, math.min(st.scroll or 0, math.max(0, #list - tailFit)))
   st.scroll = first
-  for i = 1, math.min(fit, #list - first) do
-    local r = list[first + i]
+  local ry = y
+  for i = 1, #list - first do
+    local idx = first + i
+    local r = list[idx]
+    local row = rows[idx]
+    local rowH = row.rowH
+    if i > 1 and (ry - y) + rowH + 1 > avail then break end
     local key = "t" .. i
-    local ry = y + (i - 1) * 33
-    local nm = c:text(key .. "Name", r.instance or r.name or "?", xs[1], ry, { size = 13, mid = 32 })
-    c:text(key .. "Sub", "· " .. (r.name or ""), xs[1] + math.ceil(nm:GetStringWidth()) + 5, ry + 1, { size = 12, color = "ink3", mid = 32 })
-    c:text(key .. "Nights", nights(r), xs[2], ry, { size = 12, color = "ink3", mid = 32, w = ws[2] })
-    c:text(key .. "Mode", r.mode == "static" and "Static" or "Open", xs[3], ry, { size = 12, color = "ink3", mid = 32 })
-    c:text(key .. "Signed", ("%d/%s"):format(r.counts and r.counts.total or 0, tostring(r.size or "?")), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = 32 })
+    if row.twoLine then
+      local top = math.floor((rowH - (row.h1 + TABLE_LINE_GAP + row.h2)) / 2)
+      c:text(key .. "Name", row.instText, xs[1], ry + top, { size = 13 })
+      c:text(key .. "Sub", row.subText, xs[1], ry + top + row.h1 + TABLE_LINE_GAP, { size = 12, color = "ink3" })
+    else
+      c:text(key .. "Name", row.instText, xs[1], ry, { size = 13, mid = rowH })
+      if row.subText then
+        c:text(key .. "Sub", row.subText, xs[1] + row.instW + 5, ry + 1, { size = 12, color = "ink3", mid = rowH })
+      end
+    end
+    if row.truncated then
+      local tipInst, tipName = row.fullInst, row.fullName
+      c:hit(key .. "Tip", xs[1], ry, ws[1], rowH, nil, function(tt)
+        tt:SetText(tipInst, 1, 1, 1)
+        if tipName ~= "" and tipName ~= tipInst then K.tipLine(tt, tipName, "ink2", true) end
+      end, true)
+    end
+    local nightsStr = nights(r)
+    local nightsText, truncNights = fitText(p2, nightsStr, ws[2])
+    c:text(key .. "Nights", nightsText, xs[2], ry, { size = 12, color = "ink3", mid = rowH, w = ws[2] })
+    if truncNights then
+      c:hit(key .. "NightsTip", xs[2], ry, ws[2], rowH, nil, function(tt) tt:SetText(nightsStr, 1, 1, 1) end, true)
+    end
+    c:text(key .. "Mode", r.mode == "static" and "Static" or "Open", xs[3], ry, { size = 12, color = "ink3", mid = rowH })
+    c:text(key .. "Signed", ("%d/%s"):format(r.counts and r.counts.total or 0, tostring(r.size or "?")), xs[4], ry, { size = 12, narrow = true, color = "ink3", mid = rowH })
     local status, d = K.signupStatus(r.group)
     if K.isStatic(r) and (status == "none" or status == "signed") then
-      K.staticLabel(c, key .. "You", xs[5], ry, status, { mid = 32, name = K.charName(d.guid), maxW = ws[5] })
+      K.staticLabel(c, key .. "You", xs[5], ry, status, { mid = rowH, name = K.charName(d.guid), maxW = ws[5] })
     elseif status == "none" then
-      K.raidStatusCell(c, key .. "You", xs[5], ry, r, { mid = 32, primary = true })
+      K.raidStatusCell(c, key .. "You", xs[5], ry, r, { mid = rowH, primary = true })
       local b = c.w[key .. "YouBtn"]
-      if b then b:ClearAllPoints() b:SetPoint("TOPLEFT", c.frame, "TOPLEFT", xs[5], -(ry + 5)) end
+      if b then b:ClearAllPoints() b:SetPoint("TOPLEFT", c.frame, "TOPLEFT", xs[5], -(ry + (rowH - b:GetHeight()) / 2)) end
     else
-      local ch = K.raidStatusCell(c, key .. "You", xs[5] + ws[5], ry, r, { mid = 32, short = true })
+      local ch = K.raidStatusCell(c, key .. "You", xs[5] + ws[5], ry, r, { mid = rowH, short = true })
       -- left-align the chip in its column
       if ch and ch.x then
-        local dx = xs[5] - ch.x
-        local w = ch.w
         c:chip(key .. "You", xs[5], ry, status == "signed" and "ok" or status == "pending" and "warn" or "mute",
-          ch.label:GetText(), { check = status == "signed", mid = 32 })
+          ch.label:GetText(), { check = status == "signed", mid = rowH, maxW = ws[5] })
       end
     end
     local g = r.group
-    c:button(key .. "Roster", xs[6] + ws[6], ry, "Roster", { variant = "ghost", sm = true, right = true, mid = 32, onClick = function() UI.openRoster(g) end })
-    c:hline(key .. "Line", 0, ry + 32, bw)
+    c:button(key .. "Roster", xs[6] + ws[6], ry, "Roster", { variant = "ghost", sm = true, right = true, mid = rowH, onClick = function() UI.openRoster(g) end })
+    c:hline(key .. "Line", 0, ry + rowH, bw)
+    ry = ry + rowH + 1
   end
 end
 
