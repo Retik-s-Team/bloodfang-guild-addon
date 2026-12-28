@@ -29,7 +29,8 @@ Use neutral names ("Example Guild", "Testchar", `https://guild.example`) and onl
 Run the ones for the area you touched. Each prints failures and a summary line.
 ```sh
 python3 -m venv v && v/bin/pip install lupa==2.4 pillow==11.0.0   # once
-v/bin/python tests/run.py                                       # addon, Lua 5.1 + LuaJIT (< 1 s)
+v/bin/python tests/run.py                                       # full addon suite, Lua 5.1 + LuaJIT (~8–10 min)
+v/bin/python tests/<module>_test.py                             # fast targeted addon test (list below)
 PATH=$PWD/v/bin:$PATH sh tests/package-check.sh                 # addon packaging
 (cd uploader && cargo test -p guild-uploader-core --locked)     # core (~1 s after the first build)
 (cd uploader && cargo test -p guild-uploader-app --locked)      # app (needs Tauri system libs on Linux)
@@ -37,20 +38,27 @@ PATH=$PWD/v/bin:$PATH sh tests/package-check.sh                 # addon packagin
 scripts/check-no-branding.sh                                    # config names; CI adds BRANDING_WORDS (repo secret)
 python3 tests/workflows_check.py && python3 tests/ready_test.py # workflow rules, ready step (needs PyYAML)
 python3 tests/changelog_version_test.py                         # CHANGELOG version parser
-../ci/tools/pr-wait <repo> <pr>                                 # after every push, in the background (rule 3)
+# After pushing, exit — CI results arrive via the hookd webhook routine; do not poll CI (rule 3).
 ```
+Fast targeted addon tests (each runs standalone under Lua 5.1 + LuaJIT): `tests/ml_test.py`, `tests/ui_test.py`,
+`tests/sync_test.py`, `tests/loot_gates_test.py`, `tests/repair_warn_test.py`, `tests/test_raids_test.py`,
+`tests/secret_values_test.py`, `tests/version_audit_test.py`, `tests/crypto_test.py`. During active in-game iteration,
+run only the relevant fast targeted tests; run the full `tests/run.py` suite before the PR push once the owner confirms
+the build works in game.
 Planned (see `docs/workflow/06-plan.md`; use them once they exist): luacheck, `cargo fmt --check`, clippy (A1.2),
 `tests/run.py --write-golden` (A2), `tests/api-check.py` (A3), `tests/wowless/run.sh` (A4), uploader UI Playwright (A6).
 
 ## Rules
 1. **One task per PR.** Take it from `docs/workflow/06-plan.md` by ID (A1.1, A2, …). Follow `.github/pull_request_template.md`.
+   **Exception (owner, Dec 24, 2026):** all requested addon changes go into one PR together; never leave a previously
+   requested addon change out of that PR.
 2. **Spec-first.** The first commit holds the failing requirement tests, titled `R<n>: <requirement>`. Implement until green.
    Never loosen an approved assertion without the owner's OK written in the PR body.
 3. **CI is the only judge.** Never claim "tests pass" without the CI run link for the head SHA. Read the `ci-ok` job log and
    step summary, not raw logs. Never skip, disable or loosen a test, and never make a blocking job non-blocking, to get green.
-   **After every push run `../ci/tools/pr-wait <repo> <pr>` as a background command** (`<repo>` is this folder's name); it wakes
-   you when `ci-ok` concludes. Fix a red `ci-ok` yourself. Never sleep-poll or run `gh run watch`. One push per review round:
-   finish the code, the tests and any rebase first.
+   **After pushing, exit.** CI results arrive through the `hookd` webhook routine — do not poll CI, do not sleep-poll, and do
+   not run `gh run watch` or `../ci/tools/pr-wait`. Fix a red `ci-ok` yourself. One push per review round: finish the code,
+   the tests and any rebase first.
 4. **Wire format** (`contract/SPEC.md` §5.2): a changed encoding is a new version `v<n+1>` with new golden files.
    Never edit an existing golden file. Link the matching site PR when the site must change, and the site must accept
    a new version before an addon release produces it.
@@ -64,8 +72,9 @@ Planned (see `docs/workflow/06-plan.md`; use them once they exist): luacheck, `c
 9. **Pin tools:** action versions, Rust 1.90.0, `lupa==2.4`, and any new dev dependency.
 10. **Keep `scripts/check-no-branding.sh` green.**
 11. Commit messages say what changed and why, in plain words. No model names, in commits or in PR text.
-12. **Merging is the owner's.** Never merge, never push to `main`, never change repository settings. The shared `pr-automerge`
-    isn't used here: the PR's first line is `**Preview:** n/a: …`, never `none`, so it can't pick the PR up (Q8).
+12. **Merging is the owner's.** PRs in this repo are never auto-merged; the owner merges every PR. Never merge, never push to
+    `main`, and never change repository settings. The shared `pr-automerge` is not used here: keep the PR's first line as
+    `**Preview:** n/a: …` (never `none`) so it cannot pick the PR up (Q8).
 13. **Act as the CI bot** for pushes, PRs, comments and labels (`../ci/AGENTS.md`, "Pull requests") once it is installed on this
     repo. Today it isn't (Q8): use the clone's own `gh` login, and say so in the PR. The PR template is `.github/pull_request_template.md`.
     `ready-for-review` and `ci-failed` come from the `ready` job; never set them by hand. Report a PR ready only with its `ci-ok` run link.
@@ -74,6 +83,17 @@ Planned (see `docs/workflow/06-plan.md`; use them once they exist): luacheck, `c
     has `timeout-minutes` (at most 120; `changes`, `ci-ok` and `ready` at most 5). Native Windows and macOS builds run only when
     uploader paths change, with the `native-build` label, or on tags; a label read by a job is read when the job runs, so add it
     and re-run the failed jobs. Reasons and the way to move to the org's runners: `docs/workflow/05-verification.md` §3 (AD14, Q7).
+15. **Release verification.** After a PR is merged, the change is not released until the `addon publish` workflow run
+    (`.github/workflows/addon-publish.yml`) succeeds and the published version is the new one. Treat any publish failure,
+    timeout, or cancellation as not released.
+
+## Addon UI checklist
+Recurring in-game requirements to verify on every addon UI or popup change:
+- **Item tooltips:** show item tooltips on every item in popups and UI.
+- **Long names:** no overlapping text or buttons when character, item, or raid names are long.
+- **UI addon compatibility:** compatible with EllesmereUI (the owner's UI addon), not ElvUI.
+- **Character surnames:** handle character names with surnames (`"First Last"`).
+- **Exact instance names:** match instance names against the game's exact name (WoW Forever names, e.g. `"The Barrow Deeps"`).
 
 ## Escalate to the owner instead of guessing
 Anything in `docs/workflow/07-open-questions.md` that your task depends on and has no default; a test that seems wrong;
