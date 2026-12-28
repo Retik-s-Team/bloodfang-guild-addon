@@ -4,6 +4,10 @@ The release version is the top heading below, `## X.Y.Z (Mon D, YYYY)`; nothing 
 publishes that version once (GitHub release, tag `addon-vX.Y.Z` and CurseForge; see `.github/workflows/addon-publish.yml`),
 so a PR that changes the addon adds a new dated section at the top. CI fails it otherwise.
 
+## 0.3.11 (Dec 27, 2026)
+
+- Fix: the All raids table gives the RAID column more space so long raid names no longer overlap neighboring columns. Labels that still do not fit show the instance name on the first line and the raid name on a second line, with an ellipsis and a hover tooltip if needed (not verified in game).
+
 ## 0.3.10 (Dec 24, 2026)
 
 - New: officers can edit who an item went to in Loot > History. Each Site loot history row gets a gold "Edit" button that opens a side panel listing only people from that raid, plus Guild bank and Disenchant, with a required reason (3 to 200 characters). Saved edits show on the row with a note icon for the reason and stay "pending upload" until the site accepts them; an edit the site refuses shows "Edit refused" instead of silently reverting. Members still see History read-only (not verified in game).
