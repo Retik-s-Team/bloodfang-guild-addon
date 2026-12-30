@@ -1338,9 +1338,9 @@ local function drawPanel(o, st, ow, oh)
 end
 
 -- ---------------------------------------------------------------- addon version audit tab (mockup 01)
-local AUD_STATUS_LABEL = { none = "No response", old = "Out of date", ok = "Up to date", pending = "Checking..." }
-local AUD_VER_COLOR = { none = "bad", old = "warn", ok = "ink2", pending = "ink3" }
-local AUD_ST_COLOR = { none = "bad", old = "warn", ok = "ink3", pending = "ink3" }
+local AUD_STATUS_LABEL = { none = "No response", old = "Out of date", ok = "Up to date", pending = "Checking...", unavailable = "Not checked" }
+local AUD_VER_COLOR = { none = "bad", old = "warn", ok = "ink2", pending = "ink3", unavailable = "ink3" }
+local AUD_ST_COLOR = { none = "bad", old = "warn", ok = "ink3", pending = "ink3", unavailable = "ink3" }
 local EM_DASH = "\226\128\148"
 
 local function drawVersions(c, st, bw, bh)
@@ -1386,6 +1386,8 @@ local function drawVersions(c, st, bw, bh)
     drawCount("vaCntOld", cnt.old, "out of date", "warn", "warn")
     if snap.checking and cnt.pending > 0 then
       drawCount("vaCntNone", cnt.pending, "checking", "ink2", "ink3")
+    elseif snap.sendError then
+      drawCount("vaCntNone", cnt.unavailable or 0, "not checked", "ink2", "ink3")
     else
       drawCount("vaCntNone", cnt.none, "no response", "bad", "bad")
     end
@@ -1405,6 +1407,14 @@ local function drawVersions(c, st, bw, bh)
     local cf = c:text("vaCmd", cmdStr, bw, y, { size = 12, narrow = true, color = "ink2", right = true })
     c:text("vaChk", "Same list:", bw - math.ceil(cf:GetStringWidth()) - 4, y, { size = 12, narrow = true, color = "ink3", right = true })
     return
+  end
+
+  if snap.sendError then
+    local _, banH = c:banner("vaErr", 0, y, bw, "warn", "Could not check addon versions", snap.sendError.message)
+    y = y + banH + 10
+  elseif snap.sendNotice then
+    local _, banH = c:banner("vaNotice", 0, y, bw, "warn", "Using guild fallback", snap.sendNotice.message)
+    y = y + banH + 10
   end
 
   -- Two side-by-side columns, split with first half in left column.
@@ -1449,7 +1459,17 @@ local function drawVersions(c, st, bw, bh)
         c:chip(rk .. "You", nameX + nw + 7, ry, "gold", "YOU", { mid = ROW_H, h = 16, size = 10.5, narrow = true, pad = 5 })
       end
       c:text(rk .. "V", r.version or EM_DASH, cx + xs[2], ry, { size = 13, narrow = true, color = AUD_VER_COLOR[r.status] or "ink2", mid = ROW_H })
-      c:text(rk .. "S", AUD_STATUS_LABEL[r.status] or "", cx + xs[3], ry, { size = 12.5, narrow = true, color = AUD_ST_COLOR[r.status] or "ink3", mid = ROW_H })
+      local stLabel = AUD_STATUS_LABEL[r.status] or ""
+      if r.stale then stLabel = stLabel .. "*" end
+      c:text(rk .. "S", stLabel, cx + xs[3], ry, { size = 12.5, narrow = true, color = AUD_ST_COLOR[r.status] or "ink3", mid = ROW_H })
+      if r.stale then
+        local seenAt = r.seenAt
+        c:hit(rk .. "StTip", cx + xs[2], ry, ws[2] + ws[3] + 8, ROW_H, nil, function(tt)
+          tt:SetText(r.name or "?", 1, 1, 1)
+          local whenStr = seenAt and K.time(seenAt) or "earlier"
+          K.tipLine(tt, "Last known version from an earlier check (" .. whenStr .. ").", "ink2", true)
+        end, true)
+      end
       c:hline(rk .. "L", cx, ry + ROW_H, colW)
     end
   end
@@ -1467,13 +1487,14 @@ local function drawVersions(c, st, bw, bh)
   local leftEnd = fx + math.ceil(l2:GetStringWidth())
 
   local cmdStr = (ns.cmd or ("/" .. ADDON:lower())) .. " audit"
+  local stalePrefix = (snap.counts.stale and snap.counts.stale > 0) and "* Earlier check · " or ""
   local chkPrefix
   if snap.checkedAt then
-    chkPrefix = "Checked " .. K.time(snap.checkedAt) .. " · same list:"
+    chkPrefix = stalePrefix .. "Checked " .. K.time(snap.checkedAt) .. " · same list:"
   elseif snap.checking then
-    chkPrefix = "Checking... · same list:"
+    chkPrefix = stalePrefix .. "Checking... · same list:"
   else
-    chkPrefix = "Same list:"
+    chkPrefix = stalePrefix .. "Same list:"
   end
   local cf = c:text("vaCmd", cmdStr, bw, fy, { size = 12, narrow = true, color = "ink2", right = true })
   local cw = math.ceil(cf:GetStringWidth())

@@ -403,6 +403,234 @@ def test_window_ui(label):
     check(len(list(ns.ui.errors.values())) == 0, label, "no UI errors", list(ns.ui.errors.values()))
 
 
+def test_send_failure_and_throttled_notices(label):
+    lua, ns = new_rt(label, version="0.3.7")
+    va = ns.versionAudit
+    raid3 = [("Kaelthys", "MAGE", harness.GUID), ("Doru", "DRUID", "Player-1-0003"), ("Korvash", "WARLOCK", "Player-1-0017")]
+    set_raid(lua, raid3)
+    lua.globals().E2E_ADVANCE(20)
+
+    # Restricted send (Enum.SendAddonMessageResult.AddOnMessageLockdown = 11) on both RAID and GUILD:
+    # shows restricted notice instead of labeling everyone "No response".
+    lua.execute("""
+      Enum.SendAddonMessageResult = { Success = 0, AddonMessageThrottle = 3, AddOnMessageLockdown = 11 }
+      C_ChatInfo.SendAddonMessage = function() return 11 end
+      printed = {}
+    """)
+    waiting = va.startCheck(lua.table_from({"force": True}))
+    check(waiting is False, label, "blocked send completes immediately without waiting")
+    snap = va.snapshot()
+    check(snap.sendError is not None, label, "sendError populated")
+    check(snap.sendError.kind == "restricted" and snap.sendError.code == 11, label, "restricted kind & code", snap.sendError.kind, snap.sendError.code)
+    check("restricted" in snap.sendError.message.lower() and "11" in snap.sendError.message, label, "restricted message", snap.sendError.message)
+    check(snap.counts.none == 0 and snap.counts.unavailable == 2, label, "no players marked No response", dict(snap.counts))
+
+    # Slash command prints the restricted notice and never "No response".
+    lua.globals().E2E_ADVANCE(va.QUERY_COOLDOWN + 1)
+    lua.execute("printed = {}")
+    lua.eval("function() SlashCmdList[next(SlashCmdList)]('audit') end")()
+    plines = printed_lines(lua)
+    check(any("restricted" in l.lower() and "11" in l for l in plines), label, "slash prints restricted notice", plines)
+    check(not any("No response" in l for l in plines), label, "slash does not print No response on send failure", plines)
+
+    # UI shows warning banner and "Not checked" instead of red "No response".
+    ns.ui.show("raids")
+    ns.ui.canvas.head.w["tab3Hit"].Click(ns.ui.canvas.head.w["tab3Hit"])
+    body = ns.ui.canvas.body.w
+    check(body["vaErr"] is not None and body["vaErr"].IsVisible(body["vaErr"]), label, "UI shows send error banner")
+    check(body["vaCntNoneW"].GetText(body["vaCntNoneW"]) == "not checked", label, "UI summary says not checked")
+    check(body["vc1r1S"].GetText(body["vc1r1S"]) == "Not checked", label, "UI row says Not checked")
+    check(body["vc1r1Bg"] is None or not body["vc1r1Bg"].IsVisible(body["vc1r1Bg"]), label, "UI row has no red tint")
+    check(len(list(ns.ui.errors.values())) == 0, label, "no UI errors on sendError", list(ns.ui.errors.values()))
+
+    # Throttled send (code 3) shows throttled notice.
+    lua.globals().E2E_ADVANCE(va.QUERY_COOLDOWN + 1)
+    lua.execute("C_ChatInfo.SendAddonMessage = function() return 3 end")
+    va.startCheck(lua.table_from({"force": True}))
+    snap_th = va.snapshot()
+    check(snap_th.sendError is not None and snap_th.sendError.kind == "throttled", label, "throttled kind", snap_th.sendError)
+    check("throttled" in snap_th.sendError.message.lower() and "3" in snap_th.sendError.message, label, "throttled message", snap_th.sendError.message)
+
+    # Unknown non-zero result code (42) treated as failed send and includes the code.
+    lua.globals().E2E_ADVANCE(va.QUERY_COOLDOWN + 1)
+    lua.execute("C_ChatInfo.SendAddonMessage = function() return 42 end")
+    va.startCheck(lua.table_from({"force": True}))
+    snap_unk = va.snapshot()
+    check(snap_unk.sendError is not None and snap_unk.sendError.kind == "failed" and "42" in snap_unk.sendError.message, label, "unknown code failed", snap_unk.sendError)
+
+    # Numeric 0 (Success) is treated as success.
+    lua.globals().E2E_ADVANCE(va.QUERY_COOLDOWN + 1)
+    lua.execute("""
+      C_ChatInfo.SendAddonMessage = function(p, m, c, t)
+        E2E_SENT[#E2E_SENT + 1] = { prefix = p, msg = m, channel = c, target = t }
+        return 0
+      end
+    """)
+    waiting_ok = va.startCheck(lua.table_from({"force": True}))
+    check(waiting_ok is True and va.snapshot().sendError is None, label, "numeric 0 is success")
+
+
+def test_guild_fallback_and_non_group_filtering(label):
+    lua, ns = new_rt(label, version="0.3.7")
+    va = ns.versionAudit
+    check(va.RESPONSE_WINDOW >= 8, label, "longer response window (8-10s)", va.RESPONSE_WINDOW)
+    raid4 = [
+        ("Kaelthys", "MAGE", harness.GUID),
+        ("Doru", "DRUID", "Player-1-0003"),
+        ("Korvash", "WARLOCK", "Player-1-0017"),
+        ("Shalea", "PRIEST", "Player-1-0005"),
+    ]
+    set_raid(lua, raid4)
+    lua.globals().E2E_ADVANCE(20)
+    lua.execute("E2E_SENT = {} printed = {}")
+
+    # Simulate RAID send restricted (code 11) while GUILD send succeeds (code 0).
+    lua.execute("""
+      Enum.SendAddonMessageResult = { Success = 0, AddOnMessageLockdown = 11 }
+      C_ChatInfo.SendAddonMessage = function(p, m, c, t)
+        E2E_SENT[#E2E_SENT + 1] = { prefix = p, msg = m, channel = c, target = t }
+        if c == "RAID" then return 11 end
+        return 0
+      end
+    """)
+    waiting = va.startCheck(lua.table_from({"force": True}))
+    check(waiting is True, label, "guild fallback keeps check running when RAID is restricted")
+    sent = sent_msgs(lua)
+    check(any(ch == "RAID" and msg == "VAQ:0.3.7" for ch, msg in sent), label, "attempted VAQ on RAID", sent)
+    check(any(ch == "GUILD" and msg == "VREQ" for ch, msg in sent), label, "sent VREQ fallback on GUILD", sent)
+    snap = va.snapshot()
+    check(snap.sendError is None and snap.sendNotice is not None, label, "sendNotice set for guild fallback")
+    check("guild" in snap.sendNotice.message.lower(), label, "sendNotice mentions guild", snap.sendNotice.message)
+
+    # GUILD VER from raid member Doru fills in version; GUILD VAR from raid member Korvash fills in version.
+    lua.globals().E2E_DELIVER(ns.prefix, "VER:0.3.6", "GUILD", "Doru-Testrealm")
+    lua.globals().E2E_DELIVER(ns.prefix, "VAR:0.3.7", "GUILD", "Korvash-Testrealm")
+
+    # GUILD VER from non-group guildmates: ignored in raid rows, but still updates newestVersion and Comms warning!
+    lua.globals().E2E_DELIVER(ns.prefix, "VER:0.3.9", "GUILD", "OutsiderOne-Testrealm")
+    lua.globals().E2E_DELIVER(ns.prefix, "VER:0.3.9", "GUILD", "OutsiderTwo-Testrealm")
+    check(va.newestVersion() == "0.3.9", label, "non-group guild VER still updates newestVersion")
+    check(any("0.3.9" in l and "newer version" in l for l in printed_lines(lua)), label, "Comms.lua newer-version warning preserved", printed_lines(lua))
+
+    # At +5s (past old 3s window), still collecting replies.
+    lua.globals().E2E_ADVANCE(5)
+    check(va.isChecking() is True, label, "still checking at 5s with longer window")
+
+    # Late GUILD VER from Shalea at +6s completes the check early.
+    lua.globals().E2E_ADVANCE(1)
+    lua.globals().E2E_DELIVER(ns.prefix, "VER:0.3.9", "GUILD", "Shalea-Testrealm")
+    check(va.isChecking() is False, label, "late guild reply completes check early")
+    done = va.snapshot()
+    by_name = {r.name: (r.status, r.version) for r in done.rows.values()}
+    check(len(by_name) == 4 and "OutsiderOne" not in by_name and "OutsiderTwo" not in by_name, label, "non-group guildmates excluded", by_name)
+    check(by_name["Doru"] == ("old", "0.3.6"), label, "Doru filled via GUILD VER", by_name)
+    check(by_name["Korvash"] == ("old", "0.3.7"), label, "Korvash filled via GUILD VAR", by_name)
+    check(by_name["Shalea"] == ("ok", "0.3.9"), label, "Shalea filled via late GUILD VER", by_name)
+
+
+def test_retry_after_combat_and_encounter(label):
+    lua, ns = new_rt(label, version="0.3.7")
+    va = ns.versionAudit
+    raid3 = [("Kaelthys", "MAGE", harness.GUID), ("Doru", "DRUID", "Player-1-0003"), ("Korvash", "WARLOCK", "Player-1-0017")]
+    set_raid(lua, raid3)
+    lua.globals().E2E_ADVANCE(20)
+
+    # In combat with restricted sends on both RAID and GUILD.
+    lua.execute("""
+      E2E_COMBAT = true
+      Enum.SendAddonMessageResult = { Success = 0, AddOnMessageLockdown = 11 }
+      C_ChatInfo.SendAddonMessage = function() return 11 end
+      E2E_SENT = {}
+    """)
+    va.startCheck(lua.table_from({"force": True}))
+    check(va.isRetryPending() is True, label, "retry scheduled after restricted raid send")
+    check(va.snapshot().sendError is not None, label, "sendError set while blocked")
+
+    # Restore sends, fire ENCOUNTER_END while still in combat -> should NOT retry yet.
+    lua.execute("""
+      C_ChatInfo.SendAddonMessage = function(p, m, c, t)
+        E2E_SENT[#E2E_SENT + 1] = { prefix = p, msg = m, channel = c, target = t }
+        return 0
+      end
+      E2E_FIRE('ENCOUNTER_END', 1, 'Boss', 1, 20, 1)
+    """)
+    lua.globals().E2E_ADVANCE(1)
+    check(len(sent_msgs(lua)) == 0 and va.isRetryPending() is True, label, "waits until combat ends")
+
+    # Leave combat -> PLAYER_REGEN_ENABLED triggers retry after RETRY_DELAY.
+    lua.execute("E2E_COMBAT = false E2E_FIRE('PLAYER_REGEN_ENABLED')")
+    lua.globals().E2E_ADVANCE(va.RETRY_DELAY + 0.1)
+    check(any(ch == "RAID" and msg == "VAQ:0.3.7" for ch, msg in sent_msgs(lua)), label, "retried VAQ after combat", sent_msgs(lua))
+    check(va.isChecking() is True and va.isRetryPending() is False, label, "retry running and flag cleared")
+    check(va.snapshot().sendError is None, label, "sendError cleared on successful retry")
+
+    # Deliver replies to finish retry check.
+    lua.globals().E2E_DELIVER(ns.prefix, "VAR:0.3.7", "RAID", "Doru-Testrealm")
+    lua.globals().E2E_DELIVER(ns.prefix, "VAR:0.3.7", "RAID", "Korvash-Testrealm")
+    check(va.isChecking() is False and va.snapshot().counts.ok == 3, label, "retry check completed")
+
+    # Also verify ENCOUNTER_END triggers retry when already out of combat.
+    lua.globals().E2E_ADVANCE(va.QUERY_COOLDOWN + 1)
+    lua.execute("E2E_COMBAT = false C_ChatInfo.SendAddonMessage = function() return 11 end E2E_SENT = {}")
+    va.startCheck(lua.table_from({"force": True}))
+    check(va.isRetryPending() is True, label, "retry scheduled on out-of-combat restriction")
+    lua.execute("""
+      C_ChatInfo.SendAddonMessage = function(p, m, c, t)
+        E2E_SENT[#E2E_SENT + 1] = { prefix = p, msg = m, channel = c, target = t }
+        return 0
+      end
+      E2E_FIRE('ENCOUNTER_END', 2, 'Boss', 1, 20, 1)
+    """)
+    lua.globals().E2E_ADVANCE(va.RETRY_DELAY + 0.1)
+    check(any(ch == "RAID" and msg == "VAQ:0.3.7" for ch, msg in sent_msgs(lua)), label, "retried VAQ on ENCOUNTER_END")
+
+
+def test_last_known_versions_kept_and_cleared_on_leave(label):
+    lua, ns = new_rt(label, version="0.3.7")
+    va = ns.versionAudit
+    raid3 = [("Kaelthys", "MAGE", harness.GUID), ("Doru", "DRUID", "Player-1-0003"), ("Korvash", "WARLOCK", "Player-1-0017")]
+    set_raid(lua, raid3)
+    lua.globals().E2E_ADVANCE(20)
+
+    # Check 1: both Doru and Korvash reply.
+    va.startCheck(lua.table_from({"force": True}))
+    lua.globals().E2E_DELIVER(ns.prefix, "VAR:0.3.6", "RAID", "Doru-Testrealm")
+    lua.globals().E2E_DELIVER(ns.prefix, "VAR:0.3.7", "RAID", "Korvash-Testrealm")
+    check(va.isChecking() is False, label, "check 1 finished early")
+
+    # Check 2 after cooldown: only Korvash replies; Doru does not answer this time.
+    lua.globals().E2E_ADVANCE(va.QUERY_COOLDOWN + 1)
+    va.startCheck(lua.table_from({"force": True}))
+    lua.globals().E2E_DELIVER(ns.prefix, "VAR:0.3.7", "RAID", "Korvash-Testrealm")
+    lua.globals().E2E_ADVANCE(va.RESPONSE_WINDOW + 0.1)
+
+    snap = va.snapshot()
+    by_name = {r.name: (r.status, r.version, r.stale, r.seenAt) for r in snap.rows.values()}
+    check(by_name["Doru"][0] == "old" and by_name["Doru"][1] == "0.3.6" and by_name["Doru"][2] is True and by_name["Doru"][3] is not None,
+          label, "Doru kept last-known version marked stale", by_name["Doru"])
+    check(by_name["Korvash"][0] == "ok" and by_name["Korvash"][1] == "0.3.7" and by_name["Korvash"][2] is False,
+          label, "Korvash updated and not stale", by_name["Korvash"])
+
+    # Chat formatting marks earlier check.
+    clines = list(va.formatChatLines(snap).values())
+    check(any("Doru" in l and "(earlier)" in l for l in clines), label, "chat marks stale row as (earlier)", clines)
+
+    # UI marks stale row with * and footer note without errors.
+    ns.ui.show("raids")
+    ns.ui.canvas.head.w["tab3Hit"].Click(ns.ui.canvas.head.w["tab3Hit"])
+    body = ns.ui.canvas.body.w
+    check(body["vc1r1S"].GetText(body["vc1r1S"]) == "Out of date*", label, "UI marks stale row with *", body["vc1r1S"].GetText(body["vc1r1S"]))
+    check("* Earlier check" in body["vaChk"].GetText(body["vaChk"]), label, "UI footer explains *", body["vaChk"].GetText(body["vaChk"]))
+    check(len(list(ns.ui.errors.values())) == 0, label, "no UI errors with stale rows", list(ns.ui.errors.values()))
+
+    # Leaving the group clears last-known versions.
+    set_solo(lua)
+    set_raid(lua, raid3)
+    after_rejoin = va.snapshot()
+    by_name2 = {r.name: r.version for r in after_rejoin.rows.values()}
+    check(by_name2["Doru"] is None and by_name2["Korvash"] is None, label, "last-known versions cleared after leaving group", by_name2)
+
+
 def main():
     for label in ("luajit", "lua51"):
         test_version_compare(label)
@@ -411,6 +639,10 @@ def main():
         test_comms_reply_rate_limit_early_done_and_surnames(label)
         test_slash_command_raid_party_and_solo(label)
         test_window_ui(label)
+        test_send_failure_and_throttled_notices(label)
+        test_guild_fallback_and_non_group_filtering(label)
+        test_retry_after_combat_and_encounter(label)
+        test_last_known_versions_kept_and_cleared_on_leave(label)
         print(f"version_audit_test ({label}): OK")
     print("all version audit tests passed")
 

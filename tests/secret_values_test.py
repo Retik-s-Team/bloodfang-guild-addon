@@ -223,13 +223,42 @@ def s5_secret_trade_and_bag_recovery(label, flag):
     check(not saved_has_secret(lua), label, flag, "S5 secret stored in SavedVariables")
 
 
+def s6_secret_version_audit(label, flag):
+    lua, ns = setup(label, flag)
+    res = list(lua.eval(r'''function(ns)
+      local sPref = E2E_SECRET("SECRET_PREFIX")
+      local sMsg = E2E_SECRET("VER:0.9.9")
+      local sChan = E2E_SECRET("GUILD")
+      local sSender = E2E_SECRET("DruidDuo-Testrealm")
+      local sRet = E2E_SECRET("SECRET_RESULT")
+
+      -- Secret values on CHAT_MSG_ADDON (prefix, msg, channel, sender) must not error.
+      local ok1, e1 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", sPref, "VER:0.3.9", "GUILD", "DruidDuo-Testrealm")
+      local ok2, e2 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, sMsg, "GUILD", "DruidDuo-Testrealm")
+      local ok3, e3 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "VER:0.3.9", sChan, "DruidDuo-Testrealm")
+      local ok4, e4 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "VER:0.3.9", "GUILD", sSender)
+      local ok5, e5 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "VAR:0.3.9", "RAID", sSender)
+
+      -- Secret return value from C_ChatInfo.SendAddonMessage must not error and must report restricted failure.
+      local origSend = C_ChatInfo.SendAddonMessage
+      C_ChatInfo.SendAddonMessage = function() return sRet end
+      local ok6, e6 = pcall(function() ns.versionAudit.startCheck({ force = true }) end)
+      local snap = ns.versionAudit.snapshot()
+      C_ChatInfo.SendAddonMessage = origSend
+      return ok1 and ok2 and ok3 and ok4 and ok5 and ok6, e1 or e2 or e3 or e4 or e5 or e6, snap.sendError and snap.sendError.kind or nil
+    end''')(ns))
+    check(res[0] is True, label, flag, "S6 secret version audit raised", res)
+    check(res[2] == "restricted", label, flag, "S6 secret send result classified as restricted", res)
+    check(not saved_has_secret(lua), label, flag, "S6 secret stored in SavedVariables")
+
+
 def main():
     for label in ("luajit", "lua51"):
         for flag in (False, True):
             for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target,
-                       s4_secret_item_tooltip, s5_secret_trade_and_bag_recovery):
+                       s4_secret_item_tooltip, s5_secret_trade_and_bag_recovery, s6_secret_version_audit):
                 fn(label, flag)
-    print("secret-value tests passed (5 x 2 flags x 2 runtimes)")
+    print("secret-value tests passed (6 x 2 flags x 2 runtimes)")
 
 
 if __name__ == "__main__":

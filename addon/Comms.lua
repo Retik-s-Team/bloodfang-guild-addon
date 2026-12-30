@@ -6,16 +6,92 @@ local lastVer, vreqSent, warned, replyPending = 0, false, false, false
 local higher = {} -- version -> { [sender] = true }
 ns.roster = {}    -- sender -> { zone, sub, x, y, t } for "<cmd> where"
 
-local function send(msg) if IsInGuild() then CT.SendAddonMessage(ns.prefix, msg, "GUILD") end end
--- Group messages: `<TYPE>:<version>:<fields>`, at most 255 bytes, to the raid (or the party outside a raid).
+local SEND_RESULT_NAMES = {
+  [0] = "Success",
+  [1] = "InvalidPrefix",
+  [2] = "InvalidMessage",
+  [3] = "AddonMessageThrottle",
+  [4] = "InvalidChatType",
+  [5] = "NotInGroup",
+  [6] = "TargetRequired",
+  [7] = "InvalidChannel",
+  [8] = "ChannelThrottle",
+  [9] = "GeneralError",
+  [10] = "NotInGuild",
+  [11] = "AddOnMessageLockdown",
+  [12] = "TargetOffline",
+}
+
+local function isInGuild()
+  if type(IsInGuild) ~= "function" then return false end
+  local ok, v = pcall(IsInGuild)
+  if not ok or (ns.unusable and ns.unusable(v)) then return false end
+  return v == true
+end
+
+local function classifySendResult(pcallOk, rawRes)
+  if not pcallOk then return false, "error", nil, "error" end
+  if ns.unusable and ns.unusable(rawRes) then return false, "restricted", "secret", "secret" end
+  if rawRes == true then return true, "ok", 0, "Success" end
+  if rawRes == false or rawRes == nil then return false, "failed", nil, "failed" end
+  if type(rawRes) == "number" then
+    local enumTbl = Enum and Enum.SendAddonMessageResult
+    local okCode = 0
+    if type(enumTbl) == "table" then
+      local sv = enumTbl.Success
+      if type(sv) == "number" and not (ns.unusable and ns.unusable(sv)) then okCode = sv end
+    end
+    if rawRes == okCode then return true, "ok", rawRes, "Success" end
+    local name = nil
+    if type(enumTbl) == "table" then
+      for k, v in pairs(enumTbl) do
+        if type(k) == "string" and type(v) == "number" and not (ns.unusable and ns.unusable(v)) and v == rawRes then
+          name = k
+          break
+        end
+      end
+    end
+    name = name or SEND_RESULT_NAMES[rawRes]
+    local lower = type(name) == "string" and name:lower() or ""
+    local kind = "failed"
+    if lower:find("throttle", 1, true) or rawRes == 3 or rawRes == 8 then
+      kind = "throttled"
+    elseif lower:find("lockdown", 1, true) or lower:find("restrict", 1, true) or rawRes == 11 then
+      kind = "restricted"
+    end
+    return false, kind, rawRes, name
+  end
+  return false, "failed", nil, type(rawRes)
+end
+
+-- Group and guild addon messages: at most 255 bytes. Returns (ok, kind, code, name).
 ns.comms = ns.comms or {}
 ns.comms.handlers = ns.comms.handlers or {}
-function ns.comms.group(msg)
-  if type(msg) ~= "string" or #msg > 255 then return false end
-  local ch = ns.group and ns.group.chatChannel() or ((IsInRaid and IsInRaid()) and "RAID" or ((IsInGroup and IsInGroup()) and "PARTY") or nil)
-  if not ch then return false end
-  return pcall(CT.SendAddonMessage, ns.prefix, msg, ch) and true or false
+ns.comms.classifySendResult = classifySendResult
+function ns.comms.send(msg, channel)
+  local safeMsg = ns.usableStr and ns.usableStr(msg) or (type(msg) == "string" and msg ~= "" and msg or nil)
+  local safeCh = ns.usableStr and ns.usableStr(channel) or (type(channel) == "string" and channel ~= "" and channel or nil)
+  if not safeMsg or #safeMsg > 255 or not safeCh then return false, "invalid", nil, "InvalidMessage" end
+  if safeCh == "GUILD" and not isInGuild() then return false, "not_in_guild", 10, "NotInGuild" end
+  if not (CT and type(CT.SendAddonMessage) == "function") then return false, "failed", nil, "unavailable" end
+  local ok, res = pcall(CT.SendAddonMessage, ns.prefix, safeMsg, safeCh)
+  return classifySendResult(ok, res)
 end
+function ns.comms.guild(msg)
+  return ns.comms.send(msg, "GUILD")
+end
+function ns.comms.sendVreq()
+  vreqSent = true
+  return ns.comms.guild("VREQ")
+end
+function ns.comms.group(msg)
+  local safeMsg = ns.usableStr and ns.usableStr(msg) or (type(msg) == "string" and msg ~= "" and msg or nil)
+  if not safeMsg or #safeMsg > 255 then return false, "invalid", nil, "InvalidMessage" end
+  local ch = ns.group and ns.group.chatChannel() or ((IsInRaid and IsInRaid()) and "RAID" or ((IsInGroup and IsInGroup()) and "PARTY") or nil)
+  if not ch then return false, "not_in_group", 5, "NotInGroup" end
+  return ns.comms.send(safeMsg, ch)
+end
+local function send(msg) return ns.comms.guild(msg) end
 local function parse(v) local a, b, c = (v or ""):match("^(%d+)%.(%d+)%.(%d+)$") if a then return tonumber(a), tonumber(b), tonumber(c) end end
 
 -- Pure: is `theirs` a plausible version newer than `ours`?
@@ -89,7 +165,7 @@ local function isOwnSender(sender)
 end
 
 ns.on("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
-  if ns.unusable(prefix) or ns.unusable(msg) or ns.unusable(sender) then return end
+  if ns.unusable(prefix) or ns.unusable(msg) or ns.unusable(channel) or ns.unusable(sender) then return end
   if prefix ~= ns.prefix or type(msg) ~= "string" then return end
   if isOwnSender(sender) then return end
   local cmd, rest = msg:match("^(%u+):?(.*)$")
@@ -100,6 +176,8 @@ ns.on("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
   end
   if channel ~= "GUILD" then return end
   if cmd == "VER" then onVer(sender, rest)
+  elseif cmd == "VAR" then
+    if ns.versionAudit and ns.versionAudit.onGuildVar then ns.versionAudit.onGuildVar(sender, rest) end
   elseif cmd == "VREQ" and not replyPending then
     replyPending = true
     C_Timer.After(2 + math.random() * 8, function() replyPending = false sendVer() end)
