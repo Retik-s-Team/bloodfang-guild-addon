@@ -449,6 +449,8 @@ function loot.syncPlace()
     if s then
       s.recording = true
       s.instance, s.mapId = name, mapId or s.mapId
+      loot.matchRaid(s)
+      loot.captureRole(s)
       L.current = s.id
     end
   else
@@ -2889,7 +2891,7 @@ do
         local _, _, q2 = ns.getItemInfo(it.itemLink or it.itemId)
         if type(q2) == "number" and not ns.unusable(q2) then q = q2 end
       end
-      if it.itemId and (q == nil or q >= minQ) and not loot.belowThreshold(q) then
+      if it.itemId and (q or 0) >= minQ and not loot.belowThreshold(q) then
         local reclaimKey, partnerDecided = findPartnerRowState(it.itemId, partnerName, partnerGuid)
         if reclaimKey and usedReclaim[reclaimKey] then reclaimKey = nil end
         -- First try to match an existing drop from this raid (preferring one looted by this trade partner).
@@ -3087,7 +3089,7 @@ do
           local rr = loot.row(d.reclaimRowKey)
           if rr and (rr.decision or rr.gone or rr.inBags) then reclaimValid = false end
         end
-        if reclaimValid and (q == nil or q >= minQ) and not loot.belowThreshold(q) then
+        if reclaimValid and (q or 0) >= minQ and not loot.belowThreshold(q) then
           local isBoP = d.isBoP == true
           local sl, skey, hasTimer, remSecs = takeBagSlot(d.itemId, d.link, isBoP)
           if sl then
@@ -3137,7 +3139,11 @@ do
     -- Pass 2: live bag-tooltip fallback for BoP items carrying a BIND_TRADE_TIME_REMAINING timer after a recent kill.
     local kill = recentBossForInstance(BOP_WINDOW, instLabel, instMap)
     if kill then
-      for itemId, list in pairs(availByItem) do
+      local itemIds = {}
+      for itemId in pairs(availByItem) do itemIds[#itemIds + 1] = itemId end
+      table.sort(itemIds)
+      for _, itemId in ipairs(itemIds) do
+        local list = availByItem[itemId]
         for _, sl in ipairs(list) do
           local skey = sl.bag .. ":" .. sl.slot
           if not consumedSlots[skey] and not sl._expired then
@@ -3150,7 +3156,7 @@ do
                   local _, _, q2 = ns.getItemInfo(itemId)
                   if type(q2) == "number" and not ns.unusable(q2) then q = q2 end
                 end
-                if (q == nil or q >= minQ) and not loot.belowThreshold(q) then
+                if (q or 0) >= minQ and not loot.belowThreshold(q) then
                   consumedSlots[skey] = true
                   local tl = remSecs or math.max(0, (kill.at or t) + BOP_WINDOW - t)
                   if tl > 0 then
@@ -3328,13 +3334,36 @@ do
 
   onLootMethodChangedForRecovery = function()
     local nowGate = (loot.gate() == true)
+    local transitioned = (nowGate ~= lastGateOk)
     local bumped = false
     if nowGate then
+      if transitioned then
+        loot.syncPlace()
+        -- If a boss was already killed in this raid instance while not Master Loot, start/resume tonight's session now
+        -- and count that kill so switching to Master Loot fully initializes the raid session.
+        local kill = recentBossForInstance(BOP_WINDOW)
+        if kill and not kill.countedInSession then
+          local s = session() or loot.start(false)
+          if s then
+            loot.captureRole(s)
+            s.bosses = (s.bosses or 0) + 1
+            kill.countedInSession = s.id
+            bumped = true
+          end
+        end
+      end
       if ns.ml and ns.ml.hello then ns.ml.hello() end
+      if ns.feed and ns.feed.section and not ns.feed.section("wishlists")
+          and (not ns.feed.pending or ns.feed.pending() == 0)
+          and ns.relay and ns.relay.requestFeed then
+        ns.relay.requestFeed()
+      end
       if not lastGateOk and #(loot.recoverableBagItems()) > 0 then
         bagRecoverSeq = bagRecoverSeq + 1
         bumped = true
       end
+    elseif transitioned then
+      loot.syncPlace()
     end
     lastGateOk = nowGate
     return bumped

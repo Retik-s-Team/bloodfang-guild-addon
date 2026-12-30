@@ -1796,6 +1796,12 @@ local function hook()
   hooked = true
   lastBagDecidedSeq = api("loot", "bagDecidedSeq") or 0
   lastBagRecoverSeq = api("loot", "bagRecoverSeq") or 0
+  if ns.feed and type(ns.feed.onChange) == "table" then
+    table.insert(ns.feed.onChange, function()
+      if pop and pop:IsShown() then pcall(UI.drawPopup) end
+      if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
+    end)
+  end
   if type(ns.loot.onToast) == "table" then table.insert(ns.loot.onToast, function(text, r) UI.showToast(text, r) end) end
   if type(ns.loot.onChange) == "table" then
     table.insert(ns.loot.onChange, function()
@@ -1891,6 +1897,10 @@ if ns.on then
     if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
   end)
   ns.on("BAG_UPDATE_DELAYED", function()
+    if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
+  end)
+  ns.on("GUILD_ROSTER_UPDATE", function()
+    if pop and pop:IsShown() then pcall(UI.drawPopup) end
     if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
   end)
   ns.on("LOOT_CLOSED", function()

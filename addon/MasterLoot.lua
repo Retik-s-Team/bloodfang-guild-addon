@@ -181,7 +181,9 @@ end
 function ml.group()
   local s = loot.current()
   if s and s.group then return s.group end
-  local inst = loot.instanceInfo and select(1, loot.instanceInfo())
+  local inst, mapId
+  if loot.instanceInfo then inst, mapId = loot.instanceInfo() end
+  if inst and loot.instanceLabel then inst = loot.instanceLabel({ instance = inst, mapId = mapId }) or inst end
   local r = ns.feed.raidAt(now(), inst, call(UnitGUID, "player"))
   return r and r.group
 end

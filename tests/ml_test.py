@@ -3531,6 +3531,226 @@ def r34_traded_boss_loot_queue(label):
           label, "R34 dismissed candidate no longer offered")
 
 
+def r35_zone_in_group_loot_switch_ml_wishlists(label):
+    """Zone in under Group Loot -> switch to Master Loot: initializes/resumes session, requests missing wishlists from relay,
+    refreshes open bag queue on feed arrival, and ranks traded boss items via wishlists."""
+    t_now = F.T_LOOT
+    t_feed = t_now - 3 * F.HOUR
+    ony_raids = [{
+        "group": 1,
+        "name": "Raid Night",
+        "instance": "Onyxia's Lair",
+        "size": 40,
+        "mode": "open",
+        "kind": "one_off",
+        "oneOff": None,
+        "nights": [],
+        "next": [{
+            "event": "ev-ony",
+            "start": t_now - 1800,
+            "end": t_now + 7200,
+            "cancelled": False,
+        }],
+        "counts": {},
+    }]
+
+    def setup_bags_and_trade(lua):
+        ev(lua, """function()
+          E2E_ITEMS = {
+            [17107] = { "Dragon's Blood Cape", 4, 133767, 1 },
+          }
+          E2E_BAGS = { [0] = {} }
+          E2E_TARGET_TRADE = {}
+          E2E_NPC_NAME = nil
+          E2E_CHAT = {}
+          SendChatMessage = function(m, ch) E2E_CHAT[#E2E_CHAT + 1] = ch .. "|" .. m end
+          C_Container = {
+            GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+            GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+            GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+          }
+          GetTradeTargetItemLink = function(s) return E2E_TARGET_TRADE[s] and E2E_TARGET_TRADE[s].link end
+          GetTradeTargetItemInfo = function(s)
+            local x = E2E_TARGET_TRADE[s]
+            if x then return x.name, x.icon, x.qty or 1, x.quality end
+          end
+          local origUnitName = UnitName
+          UnitName = function(u)
+            if u == "npc" then return E2E_NPC_NAME end
+            return origUnitName(u)
+          end
+        end""")
+
+    # 1. Zone into Onyxia under Group Loot (with wishlists in feed) -> kill Onyxia -> trade Cape -> switch to Master Loot:
+    #    session initializes immediately on PARTY_LOOT_METHOD_CHANGED, wishlists work for traded bag item.
+    secs_full = [
+        F.section("chars", "guild", t_feed, F.guild_chars()),
+        F.section("raids", "guild", t_feed, {"raids": ony_raids}),
+        F.section("wishlists", "guild", t_feed, F.wishlists()),
+    ]
+    lua, ns = harness.new(label, t0=t_now, feed_lua=F.golden.feed_lua(F.signing.feed(secs_full, t_feed)), strict=True)
+    F.set_raid(lua, ml=False)
+    ev(lua, 'function() E2E_LOOT_METHOD = "group" E2E_ML_PARTY = nil E2E_ML_RAID = nil E2E_LEADER = true end')
+    harness.enter_raid(lua, "Onyxia's Lair", 249)
+    harness.login(lua)
+    ev(lua, "function(ns) ns.feed.verifyNow() end", ns)
+    setup_bags_and_trade(lua)
+
+    # Kill Onyxia and receive traded Cape under Group Loot -> still no session yet.
+    ev(lua, """function()
+      local lCape = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r"
+      E2E_FIRE("ENCOUNTER_START", 1084, "Onyxia", 1, 40)
+      E2E_FIRE("ENCOUNTER_END", 1084, "Onyxia", 1, 40, 1)
+      E2E_FIRE("CHAT_MSG_LOOT", "Testaxe receives loot: " .. lCape .. ".")
+      E2E_NPC_NAME = "Testaxe"
+      E2E_TARGET_TRADE = { [1] = { link = lCape, name = "Dragon's Blood Cape", icon = 133767, quality = 4 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_BAGS[0][1] = { itemID = 17107, hyperlink = lCape, stackCount = 1, isLocked = false }
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+    end""")
+    check(ev(lua, "function(ns) return ns.loot.current() end", ns) is None, label, "R35 no session under group loot")
+
+    # Switch to Master Loot: session initializes IMMEDIATELY (before clicking Add!) and wishlists are ready.
+    F.set_raid(lua, ml=True)
+    ev(lua, 'function() E2E_ML_RAID = nil E2E_FIRE("PARTY_LOOT_METHOD_CHANGED") end')
+    init_state = list(ev(lua, """function(ns)
+      local s = ns.loot.current()
+      return s ~= nil, ns.loot.isRecording(s), s and s.instance, s and s.group, s and s.event,
+        s and s.bosses, ns.ml.group(), ns.ml.wishlists() ~= nil
+    end""", ns))
+    check(init_state == [True, True, "Onyxia's Lair", 1, "ev-ony", 1, 1, True],
+          label, "R35 switching to ML immediately initializes session and wishlists", init_state)
+
+    # Queue the traded bag item and run wishlist rank roll.
+    check(ev(lua, "function(ns) return (ns.loot.queueAllBagItems()) end", ns) == 1, label, "R35 queued traded Cape")
+    k_cape = ev(lua, "function(ns) return ns.loot.bagQueue('pending')[1].rowKey end", ns)
+    st_cape = L(ev(lua, """function(ns, k)
+      local st = ns.ml.state(k)
+      return { data = st.data, topRank = st.top and st.top.rank, topCount = st.top and #st.top.raiders, group = st.group }
+    end""", ns, k_cape))
+    check(st_cape["data"] is True and st_cape["topRank"] == 1 and st_cape["topCount"] >= 3 and st_cape["group"] == 1,
+          label, "R35 queued bag item has full wishlist state", st_cape)
+    ev(lua, "function(ns, k) assert(ns.ml.rankStart(k)) end", ns, k_cape)
+    sys_roll(lua, "Testaxe", 95)
+    sys_roll(lua, "Testblade", 41)
+    sys_roll(lua, "Testwin", 20)
+    sys_roll(lua, "Teststab", 10)
+    r_cape = row(lua, ns, k_cape)
+    check(r_cape["decision"] == "rank-roll" and r_cape["wname"] == "Testaxe" and r_cape["roll"] == 95,
+          label, "R35 wishlist rank roll succeeds for traded bag item", r_cape)
+
+    # 2. Paused tonight session when zoning in under Group Loot resumes immediately on PARTY_LOOT_METHOD_CHANGED.
+    ev(lua, 'function() E2E_LOOT_METHOD = "group" E2E_ML_PARTY = nil E2E_ML_RAID = nil end')
+    harness.zone_change(lua)
+    check(ev(lua, "function(ns) return ns.loot.isRecording() end", ns) is False,
+          label, "R35 zone-in under group loot pauses tonight session")
+    F.set_raid(lua, ml=True)
+    ev(lua, 'function() E2E_ML_RAID = nil E2E_FIRE("PARTY_LOOT_METHOD_CHANGED") end')
+    check(ev(lua, "function(ns) return ns.loot.isRecording() end", ns) is True,
+          label, "R35 PARTY_LOOT_METHOD_CHANGED resumes paused tonight session via syncPlace")
+
+    # 3. Non-uploader RL zones in under Group Loot WITHOUT wishlists (even after a dropped earlier relay request):
+    #    switching to ML requests wishlists from relay, populates ml.wishlists(), and auto-redraws open bagPopup!
+    secs_no_wl = [
+        F.section("chars", "guild", t_feed, F.guild_chars()),
+        F.section("raids", "guild", t_feed, {"raids": ony_raids}),
+    ]
+    # Peer A: runs uploader (fetched just before login) and has wishlists!
+    lua_a, ns_a = harness.new(label, t0=t_now, guid="Player-4395-0ABCD042",
+                              feed_lua=F.golden.feed_lua(F.signing.feed(secs_full, t_now - 60), fetched=t_now - 60), strict=True)
+    ev(lua_a, 'function() E2E_NAME = "Testtide" UnitFullName = function() return "Testtide", "Testrealm" end end')
+    harness.login(lua_a)
+    ev(lua_a, "function(ns) ns.feed.verifyNow() end", ns_a)
+
+    # Peer B (RL): NO local uploader (stale Feed.lua from >20m ago without wishlists).
+    lua_b, ns_b = harness.new(label, t0=t_now,
+                              feed_lua=F.golden.feed_lua(F.signing.feed(secs_no_wl, t_feed), fetched=t_now - 3600), strict=True)
+    F.set_raid(lua_b, ml=False)
+    ev(lua_b, 'function() E2E_LOOT_METHOD = "group" E2E_ML_PARTY = nil E2E_ML_RAID = nil E2E_LEADER = true end')
+    harness.enter_raid(lua_b, "Onyxia's Lair", 249)
+    harness.login(lua_b)
+    ev(lua_b, "function(ns) ns.feed.verifyNow() end", ns_b)
+    setup_bags_and_trade(lua_b)
+    check(ev(lua_b, "function(ns) return ns.feed.uploaderHere(), ns.ml.wishlists() == nil end", ns_b) == (False, True),
+          label, "R35 B starts without uploader and without wishlists")
+
+    # Peer A beacons HI; B's initial REQ gets dropped (simulating loading screen / combat loss), pinning asked[A] = rev.
+    ev(lua_a, "function(ns) ns.relay.beacon(true) end", ns_a)
+    hi_msgs = L(lua_a.globals().E2E_TAKE_SENT())
+    for m in hi_msgs:
+        lua_b.globals().E2E_DELIVER_HEX(m["prefix"], m["hex"], m["channel"], "Testtide-Testrealm")
+    lua_b.globals().E2E_ADVANCE(10)
+    dropped_reqs = L(lua_b.globals().E2E_TAKE_SENT())
+    check(any(bytes.fromhex(m["hex"]).decode("latin1").startswith("REQ ") for m in dropped_reqs),
+          label, "R35 B sent initial REQ (simulated dropped)", dropped_reqs)
+    check(ev(lua_b, "function(ns) return ns.ml.wishlists() == nil end", ns_b) is True,
+          label, "R35 B still has no wishlists after dropped transfer")
+
+    # Kill Onyxia under group loot and trade Cape to B.
+    ev(lua_b, """function()
+      local lCape = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r"
+      E2E_FIRE("ENCOUNTER_END", 1084, "Onyxia", 1, 40, 1)
+      E2E_FIRE("CHAT_MSG_LOOT", "Testaxe receives loot: " .. lCape .. ".")
+      E2E_NPC_NAME = "Testaxe"
+      E2E_TARGET_TRADE = { [1] = { link = lCape, name = "Dragon's Blood Cape", icon = 133767, quality = 4 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_BAGS[0][1] = { itemID = 17107, hyperlink = lCape, stackCount = 1, isLocked = false }
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+    end""")
+
+    # B switches to Master Loot -> retries relay request even though earlier REQ for same rev was dropped!
+    F.set_raid(lua_b, ml=True)
+    ev(lua_b, 'function() E2E_ML_RAID = nil E2E_FIRE("PARTY_LOOT_METHOD_CHANGED") end')
+    # Queue Cape into bagQueue and open bagPopup while wishlists are still missing -> shows "No wishlist data."
+    ev(lua_b, "function(ns) assert(ns.loot.queueAllBagItems() == 1) ns.ui.showBagQueue('decide') end", ns_b)
+    no_line_w = ev(lua_b, "function(ns) return ns.ui.bagPopup and ns.ui.bagPopup.c.w.noLine and ns.ui.bagPopup.c.w.noLine:IsShown() end", ns_b)
+    check(no_line_w is True, label, "R35 bagPopup shows no-wishlist banner before relay arrives")
+
+    # Advance timers so B sends the retried REQ to A, route REQ -> A -> D chunks -> B, and verify!
+    lua_b.globals().E2E_ADVANCE(10)
+    retry_msgs = L(lua_b.globals().E2E_TAKE_SENT())
+    reqs = [m for m in retry_msgs if bytes.fromhex(m["hex"]).decode("latin1").startswith("REQ ")]
+    check(len(reqs) == 1, label, "R35 switching to ML re-requests missing wishlists from relay", retry_msgs)
+    for m in reqs:
+        lua_a.globals().E2E_DELIVER_HEX(m["prefix"], m["hex"], m["channel"], "Testchar-Testrealm")
+    lua_a.globals().E2E_ADVANCE(30)
+    chunks = L(lua_a.globals().E2E_TAKE_SENT())
+    check(len(chunks) >= 1, label, "R35 relay A sends wishlists chunks")
+    for m in chunks:
+        lua_b.globals().E2E_DELIVER_HEX(m["prefix"], m["hex"], m["channel"], "Testtide-Testrealm")
+    ev(lua_b, "function(ns) ns.feed.verifyNow() end", ns_b)
+
+    # Wishlists are now loaded AND open bagPopup automatically redrew with Rank 1 wishlist UI (noLine hidden, rk1Box shown)!
+    refreshed = list(ev(lua_b, """function(ns)
+      local w = ns.ui.bagPopup and ns.ui.bagPopup.c.w
+      return ns.ml.wishlists() ~= nil,
+        (w.noLine == nil or not w.noLine:IsShown()),
+        (w.rk1Box ~= nil and w.rk1Box:IsShown())
+    end""", ns_b))
+    check(refreshed == [True, True, True],
+          label, "R35 relayed wishlists auto-refresh open bagPopup with wishlist rank line", refreshed)
+
+    # 4. Uploader PC (uploaderHere() == true) switching to ML without wishlists sends NO relay WHO/REQ traffic.
+    lua_u, ns_u = harness.new(label, t0=t_now,
+                              feed_lua=F.golden.feed_lua(F.signing.feed(secs_no_wl, t_now - 60), fetched=t_now - 60), strict=True)
+    F.set_raid(lua_u, ml=False)
+    ev(lua_u, 'function() E2E_LOOT_METHOD = "group" E2E_ML_PARTY = nil E2E_ML_RAID = nil end')
+    harness.enter_raid(lua_u, "Onyxia's Lair", 249)
+    harness.login(lua_u)
+    ev(lua_u, "function(ns) ns.feed.verifyNow() end", ns_u)
+    lua_u.globals().E2E_TAKE_SENT()
+    F.set_raid(lua_u, ml=True)
+    ev(lua_u, 'function() E2E_ML_RAID = nil E2E_FIRE("PARTY_LOOT_METHOD_CHANGED") end')
+    lua_u.globals().E2E_ADVANCE(10)
+    u_sent = [bytes.fromhex(m["hex"]).decode("latin1") for m in L(lua_u.globals().E2E_TAKE_SENT())]
+    check(not any(s == "WHO" or s.startswith("REQ ") for s in u_sent),
+          label, "R35 uploader PC never sends relay WHO/REQ on ML switch", u_sent)
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
@@ -3540,7 +3760,7 @@ TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, 
          r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
          r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop,
          r33_skip_unusable_rolls, r33_change_decided_before_given, r33_announce_single_and_early_close,
-         r34_traded_boss_loot_queue]
+         r34_traded_boss_loot_queue, r35_zone_in_group_loot_switch_ml_wishlists]
 
 
 def main():
