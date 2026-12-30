@@ -1526,6 +1526,7 @@ do
     if d == "council" or (not d and r.method == "COUNCIL") then return "Council" end
     if d == "rank-roll" then
       if r.roll and (r.tied or 0) > 1 then return ("Rank %d · Roll %d"):format(r.rank or 0, r.roll) end
+      if r.directPassedFrom then return ("Rank %d"):format(r.rank or 0) end
       return ("Rank %d · only one"):format(r.rank or 0)
     elseif d == "ms-roll" then
       return r.roll and ("MS " .. r.roll) or "MS"
@@ -1853,6 +1854,10 @@ do
         e.recipientClass = recipClass
         e.destinationKind = destKind
         e.decisionLabel = formatDecisionLabel(r)
+        e.directNoAddon = r.directNoAddon or nil
+        e.directPassedFrom = r.directPassedFrom or nil
+        e.directPassedClass = r.directPassedClass or nil
+        e.directPassedRank = r.directPassedRank or nil
         e.tradeMeta = e.tradeMeta or {}
         local sameRowWinner = (not recipName) or (not r.wname) or (fullNameKey(recipName) == fullNameKey(r.wname))
         local effGuid = recipGuid or (sameRowWinner and r.winner or nil)

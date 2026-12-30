@@ -68,7 +68,8 @@ def sys_roll(lua, who, roll, hi=100):
 
 def row(lua, ns, k):
     r = L(ev(lua, "function(ns, k) local r = ns.loot.row(k) return { decision = r.decision, wname = r.wname, rank = r.rank, copy = r.copy, "
-                     "tied = r.tied, roll = r.roll, reason = r.reason, method = r.method, byHand = r.byHand, overFrom = r.overFrom, winner = r.winner, inBags = r.inBags } end", ns, k))
+                     "tied = r.tied, roll = r.roll, reason = r.reason, method = r.method, byHand = r.byHand, overFrom = r.overFrom, winner = r.winner, inBags = r.inBags, "
+                     "directNoAddon = r.directNoAddon, directPassedFrom = r.directPassedFrom, directPassedRank = r.directPassedRank } end", ns, k))
     return r if isinstance(r, dict) else {}
 
 
@@ -373,6 +374,10 @@ def r11_comms(label):
     lua.globals().E2E_FIRE("CHAT_MSG_RAID", "pass", "Testcurse-Testrealm")    # not prompted: nothing
     sys_roll(lua, "Testaxe", 40)
     lua.globals().E2E_ADVANCE(31)
+    # BLO-138: Testaxe sent MLY:1 (has addon), so they receive wishlist confirmation before final award.
+    cid = ev(lua, "function(ns, k) local cf = ns.ml.state(k).confirm return cf and cf.id end", ns, ks[F.CAPE])
+    check(cid is not None, label, "R11 addon winner enters wishlist confirmation")
+    lua.globals().E2E_DELIVER(ev(lua, "function(ns) return ns.prefix end", ns), "MLCA:1:%s:Y" % cid, "RAID", "Testaxe-Testrealm")
     lines = chat(lua)
     check(len(lines) == 1 and "goes to Testaxe (rank 1 roll 40)" in lines[0], label, "R11 one result line", lines)
     check("testblade" in L(ev(lua, "function(ns, k) return ns.ml.state(k).passed end", ns, ks[F.CAPE])), label, "R11 raid-chat pass counts")
@@ -878,6 +883,10 @@ def r21_forever_surnames(label):
     check(ev(lua, "function(ns) local p = ns.ml.openPrompt() return p and p.answers.testblade == 'pass' and p.answers.testwin == 'pass' end", ns) is True,
           label, "R21 MLA and raid-chat pass with surname recorded")
     sys_roll(lua, "Testaxe Surname", 84)
+    # BLO-138: Testaxe Surname sent MLY:1, so they confirm via MLCA (also testing surname matching on MLCA).
+    cid = ev(lua, "function(ns, k) local cf = ns.ml.state(k).confirm return cf and cf.id end", ns, k)
+    check(cid is not None, label, "R21 /roll with surname enters wishlist confirmation")
+    deliver(pre, "MLCA:1:%s:Y" % cid, "RAID", "Testaxe Surname-Testrealm")
     r = row(lua, ns, k)
     check((r["decision"], r["wname"], r["roll"]) == ("rank-roll", "Testaxe", 84),
           label, "R21 /roll with surname finishes round and records winner", r)
@@ -3751,6 +3760,178 @@ def r35_zone_in_group_loot_switch_ml_wishlists(label):
           label, "R35 uploader PC never sends relay WHO/REQ on ML switch", u_sent)
 
 
+def r36_wishlist_confirm(label):
+    """BLO-138: Wishlist award confirmation popup, pass cascade, addon-comms tracking, ML override, and scope limits."""
+    # 1. Uncontested wishlist rank: player sent a GUILD VER message this raid -> enters confirm instead of awarding immediately.
+    lua, ns, ks = rt(label)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    deliver = lua.globals().E2E_DELIVER
+    deliver(pre, "VER:0.3.12", "GUILD", "Testspark-Testrealm")
+    check(ev(lua, "function(ns) return ns.ml.hasAddon('Testspark') end", ns) is True,
+          label, "R36 GUILD VER during raid counts as addon comms seen")
+    sent(lua)
+    chat(lua)
+    k_staff = ks[F.STAFF]
+    ok, mode = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k_staff))
+    check((ok, mode) == (True, "confirm"), label, "R36 single wishlist rank with addon enters confirm", (ok, mode))
+    check(row(lua, ns, k_staff).get("decision") is None, label, "R36 item not awarded yet while awaiting confirm")
+    check(chat(lua) == [], label, "R36 no award chat posted before confirm")
+    s_msgs = sent(lua)
+    mlc = [m for m in s_msgs if m.startswith("RAID|MLC:1:")]
+    check(len(mlc) == 1 and ":Testspark:" in mlc[0], label, "R36 MLC sent over RAID for winner", s_msgs)
+    st = L(ev(lua, "function(ns, k) return ns.ml.state(k) end", ns, k_staff))
+    cid = st["confirm"]["id"]
+    check(st["confirm"]["winner"] == "Testspark" and st["confirm"]["rank"] == 1
+          and st["confirmOrder"][0]["status"] == "Waiting for answer"
+          and st["confirmOrder"][1]["name"] == "Testaxe" and st["confirmOrder"][1]["status"] == "Next if they pass",
+          label, "R36 uncontested confirmOrder has waiting winner and next rank", st["confirmOrder"])
+    # Spoofed MLCA from someone else is ignored.
+    deliver(pre, "MLCA:1:%s:P" % cid, "RAID", "Testaxe-Testrealm")
+    check(ev(lua, "function(ns, k) return ns.ml.state(k).confirm ~= nil end", ns, k_staff) is True,
+          label, "R36 spoofed MLCA from non-winner ignored")
+    # Winner confirms via MLCA:Y -> awards item with BLO-139 shortened wording and sends MLCE.
+    sent(lua)
+    deliver(pre, "MLCA:1:%s:Y" % cid, "RAID", "Testspark-Testrealm")
+    r_staff = row(lua, ns, k_staff)
+    check((r_staff["decision"], r_staff["wname"], r_staff["rank"]) == ("rank-roll", "Testspark", 1),
+          label, "R36 MLCA:Y awards item", r_staff)
+    lines = chat(lua)
+    check(len(lines) == 1 and lines[0].endswith(" goes to Testspark (rank 1)."),
+          label, "R36 confirm uses shortened rank-only wording", lines)
+    check(any(m == "RAID|MLCE:1:%s" % cid for m in sent(lua)), label, "R36 MLCE closes winner popup on confirm")
+
+    # 2. Roll-off winner passes -> next-highest roller at same rank, then 3rd roller, then next rank roll-off, then MS/OS.
+    lua, ns, ks = rt(label)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    deliver = lua.globals().E2E_DELIVER
+    for who in ("Testaxe", "Testblade", "Testwin", "Testcurse", "Testfrost", "Testknife", "Testspark", "Testhymn"):
+        deliver(pre, "MLY:1", "RAID", who + "-Testrealm")
+    k_cape = ks[F.CAPE]
+    k_staff = ks[F.STAFF]
+    # Multiple items can wait for confirm simultaneously without blocking other items.
+    ok_s, mode_s = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k_staff))
+    check((ok_s, mode_s) == (True, "confirm"), label, "R36 staff enters confirm")
+    ok_c, mode_c = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k_cape))
+    check((ok_c, mode_c) == (True, "prompt"), label, "R36 pending confirm on another item does not block rankStart", (ok_c, mode_c))
+    sys_roll(lua, "Testaxe", 92)
+    sys_roll(lua, "Testblade", 74)
+    sys_roll(lua, "Testwin", 38)
+    # All 3 answered -> rank 1 roll-off finishes -> Testaxe enters confirmation with all 3 rollers + rank 2 in confirmOrder.
+    st = L(ev(lua, "function(ns, k) return ns.ml.state(k) end", ns, k_cape))
+    check(st["confirm"] is not None and st["confirm"]["winner"] == "Testaxe" and st["confirm"]["roll"] == 92,
+          label, "R36 roll-off winner enters confirmation", st["confirm"])
+    ord1 = [(x["name"], x.get("roll"), x["status"]) for x in st["confirmOrder"][:4]]
+    check(ord1 == [("Testaxe", 92, "Waiting for answer"), ("Testblade", 74, "Next if they pass"),
+                   ("Testwin", 38, "3rd roller"), ("Testcurse", None, "Next rank")],
+          label, "R36 roll-off confirmOrder matches mockup 2", ord1)
+    # Testaxe passes -> 1 short raid chat line, moves to Testblade (74).
+    chat(lua)
+    deliver(pre, "MLCA:1:%s:P" % st["confirm"]["id"], "RAID", "Testaxe-Testrealm")
+    lines = chat(lua)
+    check(len(lines) == 1 and "Testaxe passed on " in lines[0] and "[Dragon's Blood Cape]" in lines[0]
+          and lines[0].endswith(". Next: Testblade."), label, "R36 pass posts one short raid chat line", lines)
+    st2 = L(ev(lua, "function(ns, k) return ns.ml.state(k) end", ns, k_cape))
+    check(st2["confirm"]["winner"] == "Testblade" and st2["confirm"]["roll"] == 74 and st2["confirm"]["source"] == "NR",
+          label, "R36 pass moves to next-highest roller", st2["confirm"])
+    ord2 = [(x["name"], x.get("roll"), x["status"]) for x in st2["confirmOrder"][:4]]
+    check(ord2 == [("Testaxe", 92, "Passed"), ("Testblade", 74, "Waiting for answer"),
+                   ("Testwin", 38, "Next if they pass"), ("Testcurse", None, "Next rank")],
+          label, "R36 confirmOrder after pass matches mockup 3", ord2)
+    # ML passes on behalf of Testblade -> moves to Testwin (38); ML passes on behalf of Testwin -> starts rank 2 roll-off (Testcurse & Testfrost)!
+    chat(lua)
+    ok_p1, m_p1 = list(ev(lua, "function(ns, k) return ns.ml.confirmPass(k) end", ns, k_cape))
+    check((ok_p1, m_p1) == (True, "confirm") and ev(lua, "function(ns, k) return ns.ml.state(k).confirm.winner end", ns, k_cape) == "Testwin",
+          label, "R36 ML Pass for them moves to 3rd roller")
+    chat(lua)
+    ok_p2, m_p2 = list(ev(lua, "function(ns, k) return ns.ml.confirmPass(k) end", ns, k_cape))
+    check((ok_p2, m_p2) == (True, "prompt") and prompt(lua, ns)["rank"] == 2,
+          label, "R36 last roller at rank 1 passing starts rank 2 roll-off", (ok_p2, m_p2))
+    # Staff: Testspark (rank 1) passes -> Testaxe (rank 3) passes -> Testhymn (rank 5, last candidate) passes -> MS/OS!
+    chat(lua)
+    ok_sp1, m_sp1 = list(ev(lua, "function(ns, k) return ns.ml.confirmPass(k) end", ns, k_staff))
+    check((ok_sp1, m_sp1) == (True, "confirm") and ev(lua, "function(ns, k) return ns.ml.state(k).confirm.winner end", ns, k_staff) == "Testaxe",
+          label, "R36 staff rank 1 pass moves to rank 3 Testaxe")
+    chat(lua)
+    ok_sp2, m_sp2 = list(ev(lua, "function(ns, k) return ns.ml.confirmPass(k) end", ns, k_staff))
+    check((ok_sp2, m_sp2) == (True, "confirm") and ev(lua, "function(ns, k) return ns.ml.state(k).confirm.winner end", ns, k_staff) == "Testhymn",
+          label, "R36 staff rank 3 pass moves to rank 5 Testhymn")
+    chat(lua)
+    ok_sp3, m_sp3 = list(ev(lua, "function(ns, k) return ns.ml.confirmPass(k) end", ns, k_staff))
+    check((ok_sp3, m_sp3) == (True, "msos"), label, "R36 last wishlist candidate passing falls back to MS/OS", (ok_sp3, m_sp3))
+    st_staff = L(ev(lua, "function(ns, k) return ns.ml.state(k) end", ns, k_staff))
+    check(st_staff["allPassed"] is True and st_staff["msosLocked"] is False,
+          label, "R36 after last pass MS/OS is unlocked")
+
+    # 3. Skip confirm and award directly ONLY when player sent NO addon message this raid (both initial and after a pass).
+    lua, ns, ks = rt(label)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    deliver = lua.globals().E2E_DELIVER
+    # Testspark has addon, Testaxe has NO addon comms this raid!
+    deliver(pre, "MLY:1", "RAID", "Testspark-Testrealm")
+    k_staff = ks[F.STAFF]
+    ok, mode = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, k_staff))
+    check((ok, mode) == (True, "confirm"), label, "R36 Testspark with addon gets confirm")
+    chat(lua)
+    ok2, mode2 = list(ev(lua, "function(ns, k) return ns.ml.confirmPass(k) end", ns, k_staff))
+    check((ok2, mode2) == (True, "single"), label, "R36 pass to no-addon player awards directly", (ok2, mode2))
+    r_s = row(lua, ns, k_staff)
+    check((r_s["decision"], r_s["wname"], r_s["directNoAddon"], r_s["directPassedFrom"], r_s["directPassedRank"])
+          == ("rank-roll", "Testaxe", True, "Testspark", 1),
+          label, "R36 direct award after pass records directNoAddon and prev pass metadata", r_s)
+    lines = chat(lua)
+    check(len(lines) == 2 and "Testspark passed on " in lines[0] and lines[0].endswith(". Next: Testaxe.")
+          and lines[1].endswith(" goes to Testaxe (rank 3)."),
+          label, "R36 pass to no-addon posts pass line then rank award line", lines)
+    # Leaving raid clears seen addon comms so a new raid starts fresh.
+    ev(lua, "function() E2E_RAID = nil E2E_PARTY = nil E2E_FIRE('GROUP_ROSTER_UPDATE') end")
+    check(ev(lua, "function(ns) return ns.ml.hasAddon('Testspark') end", ns) is False,
+          label, "R36 leaving raid clears seen addon comms")
+
+    # 4. Raider side: receives MLC from ML (ignores spoofed non-ML), no timer, answers Want it / Pass, closes on MLCE.
+    lua_r, ns_r = F._ml_rt(label, ml=False)
+    pre_r = ev(lua_r, "function(ns) return ns.prefix end", ns_r)
+    # Non-ML MLC is ignored
+    lua_r.globals().E2E_DELIVER(pre_r, "MLC:1:bad001:%d:1:92:R:Testchar::0::R:Testblade:ROGUE:74:B" % F.CAPE, "RAID", "Testaxe-Testrealm")
+    check(ev(lua_r, "function(ns) return ns.ml.myConfirm() end", ns_r) is None,
+          label, "R36 MLC from non-ML ignored")
+    # Valid MLC from ML (Testwin is ML in ml=False)
+    lua_r.globals().E2E_DELIVER(pre_r, "MLC:1:c0ffee:%d:1:92:R:Testchar::0::R:Testblade:ROGUE:74:B" % F.CAPE, "RAID", "Testwin-Testrealm")
+    mine = L(ev(lua_r, "function(ns) return ns.ml.myConfirm() end", ns_r))
+    check(mine is not None and mine["id"] == "c0ffee" and mine["rank"] == 1 and mine["roll"] == 92 and mine.get("endsAt") is None,
+          label, "R36 raider receives MLC with no timer", mine)
+    # Advancing clock by 10 minutes does NOT expire confirmation (no timer!)
+    lua_r.globals().E2E_ADVANCE(600)
+    check(ev(lua_r, "function(ns) return ns.ml.myConfirm() ~= nil end", ns_r) is True,
+          label, "R36 confirmation has no timer and never auto-expires")
+    sent(lua_r)
+    ev(lua_r, "function(ns) ns.ml.answerConfirm('c0ffee', 'want') end", ns_r)
+    check(sent(lua_r) == ["RAID|MLCA:1:c0ffee:Y"], label, "R36 answerConfirm want sends MLCA:Y")
+    check(ev(lua_r, "function(ns) return ns.ml.myConfirm() end", ns_r) is None, label, "R36 answered confirm dismissed")
+    # MLCE closes an open confirmation immediately
+    lua_r.globals().E2E_DELIVER(pre_r, "MLC:1:d00d01:%d:3:0:S:Testchar::0::K:Testaxe:WARRIOR:6:B" % F.STAFF, "RAID", "Testwin-Testrealm")
+    check(ev(lua_r, "function(ns) return ns.ml.myConfirm() ~= nil end", ns_r) is True, label, "R36 second MLC opened")
+    lua_r.globals().E2E_DELIVER(pre_r, "MLCE:1:d00d01", "RAID", "Testwin-Testrealm")
+    check(ev(lua_r, "function(ns) return ns.ml.myConfirm() end", ns_r) is None, label, "R36 MLCE closes open confirmation")
+
+    # 5. Scope check: MS/OS rolls, MS/OS tie rolls, council, bank, and disenchant NEVER trigger wishlist confirmation.
+    lua, ns, ks = rt(label)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    for who in ("Testtotem", "Testmend", "Testwin"):
+        lua.globals().E2E_DELIVER(pre, "MLY:1", "RAID", who + "-Testrealm")
+    k_bind = ks[F.BINDINGS]
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, k_bind)
+    sys_roll(lua, "Testtotem", 88, 100)
+    lua.globals().E2E_ADVANCE(31)
+    check(ev(lua, "function(ns, k) return ns.ml.state(k).confirm end", ns, k_bind) is None
+          and row(lua, ns, k_bind)["decision"] == "ms-roll",
+          label, "R36 MS/OS roll awards directly without wishlist confirmation")
+    k_sulf = ks[F.SULFURAS]
+    ev(lua, "function(ns, k) ns.ml.council(k, 'Testwin') end", ns, k_sulf)
+    check(ev(lua, "function(ns, k) return ns.ml.state(k).confirm end", ns, k_sulf) is None
+          and row(lua, ns, k_sulf)["decision"] == "council",
+          label, "R36 council award never triggers wishlist confirmation")
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
@@ -3760,7 +3941,7 @@ TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, 
          r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
          r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop,
          r33_skip_unusable_rolls, r33_change_decided_before_given, r33_announce_single_and_early_close,
-         r34_traded_boss_loot_queue, r35_zone_in_group_loot_switch_ml_wishlists]
+         r34_traded_boss_loot_queue, r35_zone_in_group_loot_switch_ml_wishlists, r36_wishlist_confirm]
 
 
 def main():

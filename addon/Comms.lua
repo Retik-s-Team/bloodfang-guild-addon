@@ -168,6 +168,7 @@ ns.on("CHAT_MSG_ADDON", function(prefix, msg, channel, sender)
   if ns.unusable(prefix) or ns.unusable(msg) or ns.unusable(channel) or ns.unusable(sender) then return end
   if prefix ~= ns.prefix or type(msg) ~= "string" then return end
   if isOwnSender(sender) then return end
+  if ns.ml and ns.ml.noteAddonSeen then ns.ml.noteAddonSeen(sender, channel) end
   local cmd, rest = msg:match("^(%u+):?(.*)$")
   if channel == "RAID" or channel == "PARTY" then
     local h = cmd and ns.comms.handlers[cmd]

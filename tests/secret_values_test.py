@@ -252,13 +252,38 @@ def s6_secret_version_audit(label, flag):
     check(not saved_has_secret(lua), label, flag, "S6 secret stored in SavedVariables")
 
 
+def s7_secret_wishlist_confirm_and_raid_loot(label, flag):
+    lua, ns = setup(label, flag)
+    res = list(lua.eval(r'''function(ns)
+      local sName = E2E_SECRET("SECRET_PLAYER_NAME")
+      local sMsg = E2E_SECRET("MLC:1:abc123:17107:1:92:R:Testchar::0::M:::0:B")
+      local sChan = E2E_SECRET("SECRET_RAID_CHAN")
+      local ok1, e1 = pcall(ns.ml.noteAddonSeen, sName, "RAID")
+      local ok2, e2 = pcall(ns.ml.hasAddon, sName)
+      local ok3, e3 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, sMsg, sChan, sName)
+      local ok4, e4 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "MLCA:1:abc123:Y", "RAID", sName)
+      local ok5, e5 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "MLCE:1:abc123", "RAID", sName)
+      -- Secret UnitName / GetLootMethod during Invite all raid conversion must not error.
+      local origUN, origGM = UnitName, GetLootMethod
+      UnitName = function(u) if u == "player" then return sName end return origUN(u) end
+      GetLootMethod = function() return E2E_SECRET("SECRET_MASTER_METHOD"), nil, nil end
+      local ok6, e6 = pcall(E2E_FIRE, "GROUP_ROSTER_UPDATE")
+      local ok7, e7 = pcall(E2E_FIRE, "PARTY_LOOT_METHOD_CHANGED")
+      UnitName, GetLootMethod = origUN, origGM
+      return ok1 and ok2 and ok3 and ok4 and ok5 and ok6 and ok7, e1 or e2 or e3 or e4 or e5 or e6 or e7
+    end''')(ns))
+    check(res[0] is True, label, flag, "S7 secret wishlist confirm / raid loot raised", res)
+    check(not saved_has_secret(lua), label, flag, "S7 secret stored in SavedVariables")
+
+
 def main():
     for label in ("luajit", "lua51"):
         for flag in (False, True):
             for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target,
-                       s4_secret_item_tooltip, s5_secret_trade_and_bag_recovery, s6_secret_version_audit):
+                       s4_secret_item_tooltip, s5_secret_trade_and_bag_recovery, s6_secret_version_audit,
+                       s7_secret_wishlist_confirm_and_raid_loot):
                 fn(label, flag)
-    print("secret-value tests passed (6 x 2 flags x 2 runtimes)")
+    print("secret-value tests passed (7 x 2 flags x 2 runtimes)")
 
 
 if __name__ == "__main__":

@@ -209,6 +209,10 @@ end
 
 local function drawRaid(c, st, bw, bh)
   local y0 = drawBagBanner(c, bw)
+  if K.missingWishlistsInRaid() then
+    local _, wh = c:banner("wlWarn", 0, y0, bw, "warn", K.MISSING_WISHLIST_WARN, nil)
+    y0 = y0 + wh + 8
+  end
   local s = session()
   if not s then
     -- Recording is automatic: no Start button. It begins at the first boss kill in a raid instance, and "Add an item"

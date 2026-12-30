@@ -1046,7 +1046,15 @@ def t_loot(label):
     lua, ns = F.build(label, "d1")
     check(text(body(ns, "rec").label) == "Recording", label, "recording chip")
     check(text(body(ns, "r1It" + "N")) == "[Band of Accuria]", label, "newest first", text(body(ns, "r1ItN")))
-    stat = [text(body(ns, "r%dS" % i).label) for i in (1, 3, 5, 10)]
+    # d1 has a recording raid session with no wishlists section, so the missing-wishlist banner shows above the table
+    # and 9 rows fit per page; scroll by 1 to inspect row 10 ("Uploaded") as r9S, then restore scroll = 0.
+    check(shown(body(ns, "wlWarn")) and "No wishlist data. /reload to load it" in text(body(ns, "wlWarn").label),
+          label, "d1 shows missing wishlist warning banner")
+    stat_top = [text(body(ns, "r%dS" % i).label) for i in (1, 3, 5)]
+    ev(lua, "function(ns) ns.ui.pst.loot.scroll = 1 ns.ui.redraw() end", ns)
+    stat_up = text(body(ns, "r9S").label)
+    ev(lua, "function(ns) ns.ui.pst.loot.scroll = 0 ns.ui.redraw() end", ns)
+    stat = stat_top + [stat_up]
     check(stat == ["Pending upload", "Needs a decision", "Edited · pending", "Uploaded"], label, "status chips", stat)
     check(text(body(ns, "r1M")) == "MS roll 96", label, "method with roll")
     check(text(body(ns, "r3WN")) == "None yet", label, "needs winner cell")
@@ -7776,6 +7784,300 @@ def t_ml_traded_boss_loot_ui(label):
     check(not errors(ns), label, "traded-ui zero UI errors", errors(ns))
 
 
+def t_missing_wishlist_warning(label):
+    """BLO-136 owed warning: 'No wishlist data. /reload to load it' shows in raid session without wishlists on Loot UI and Sync page, and hides otherwise."""
+    warn_text = "No wishlist data. /reload to load it"
+    # 1. In raid session WITHOUT wishlists (d1): shown on Loot > This raid AND Sync page (all tabs).
+    lua, ns = F.build(label, "d1")
+    check(shown(body(ns, "wlWarn")) and warn_text in text(body(ns, "wlWarn").label),
+          label, "wlWarn shown on Loot > This raid when in raid without wishlists")
+    check(not text_problems(lua, ns), label, "wlWarn Loot > This raid zero text_problems", text_problems(lua, ns))
+    ns.ui.show("sync", lua.table_from({"tab": "status"}))
+    check(shown(body(ns, "wlWarn")) and warn_text in text(body(ns, "wlWarn").label),
+          label, "wlWarn shown on Sync > Status when in raid without wishlists")
+    check(not text_problems(lua, ns), label, "wlWarn Sync > Status zero text_problems", text_problems(lua, ns))
+    ns.ui.show("sync", lua.table_from({"tab": "outbox"}))
+    check(shown(body(ns, "wlWarn")) and warn_text in text(body(ns, "wlWarn").label),
+          label, "wlWarn shown on Sync > Outbox when in raid without wishlists")
+    # Also shown on boss master-loot popup and Loot in your bags when in raid without wishlists.
+    lua_e, ns_e = F.build(label, "e")
+    check(shown(popw(ns_e, "wlWarn")) and warn_text in text(popw(ns_e, "wlWarn").label),
+          label, "wlWarn shown on boss master-loot popup without wishlists")
+    ev(lua_e, "function(ns) ns.ui.showBagQueue('decide') end", ns_e)
+    check(shown(ns_e.ui.bagPopup.c.w["wlWarn"]) and warn_text in text(ns_e.ui.bagPopup.c.w["wlWarn"].label),
+          label, "wlWarn shown on Loot in your bags without wishlists")
+
+    # 2. In raid session WITH wishlists (ml-d2 / ml-e): hidden on Loot > This raid, Sync page, boss popup, and bag queue.
+    lua_w, ns_w = F._ml_rt(label, data=True)
+    ns_w.ui.show("loot", lua_w.table_from({"tab": "raid"}))
+    check(body(ns_w, "wlWarn") is None or not shown(body(ns_w, "wlWarn")),
+          label, "wlWarn hidden on Loot > This raid when wishlists loaded")
+    ns_w.ui.show("sync", lua_w.table_from({"tab": "status"}))
+    check(body(ns_w, "wlWarn") is None or not shown(body(ns_w, "wlWarn")),
+          label, "wlWarn hidden on Sync page when wishlists loaded")
+    F.loot_frame(lua_w)
+    F.ml_loot(lua_w, [F.CAPE])
+    check(popw(ns_w, "wlWarn") is None or not shown(popw(ns_w, "wlWarn")),
+          label, "wlWarn hidden on boss popup when wishlists loaded")
+
+    # 3. NOT in a raid session (f1 / out of raid, no wishlists): hidden on Sync page and Loot > This raid.
+    lua_f, ns_f = F.build(label, "f1")
+    check(body(ns_f, "wlWarn") is None or not shown(body(ns_f, "wlWarn")),
+          label, "wlWarn hidden on Sync page when not in a raid session")
+    ns_f.ui.show("loot", lua_f.table_from({"tab": "raid"}))
+    check(body(ns_f, "wlWarn") is None or not shown(body(ns_f, "wlWarn")),
+          label, "wlWarn hidden on Loot > This raid when not in a raid session")
+
+
+def t_blo138_confirm_ui(label):
+    """BLO-138 UI tests: winner confirm popup, ML waiting view, pass transition, no-addon direct award, tooltips, and both popups."""
+    # 1. Winner's confirmation popup (roll-off and uncontested rank), tooltips, minimize/restore, Want it & Pass.
+    lua_r, ns_r = F._ml_rt(label, ml=False)
+    pre_r = ev(lua_r, "function(ns) return ns.prefix end", ns_r)
+    lua_r.globals().E2E_DELIVER(pre_r, "MLC:1:cf0001:%d:1:92:R:Testchar::0::R:Testblade:ROGUE:74:B" % F.CAPE, "RAID", "Testwin-Testrealm")
+    cfp = ns_r.ui.confirmPrompt
+    check(shown(cfp), label, "blo138 winner confirm popup shown on MLC")
+    cw = cfp.c.w
+    check(text(cw["title"]) == "Confirm your wishlist item"
+          and "[Dragon's Blood Cape]" in text(cw["item"])
+          and "Testchar, you won the roll-off." in text(cw["why"])
+          and "Wishlist rank 1 · your roll 92" in text(cw["detail"])
+          and "Testblade" in text(cw["ask"]) and "(74)" in text(cw["ask"])
+          and text(cw["want"].label) == "Want it" and text(cw["pass"].label) == "Pass"
+          and "No time limit." in text(cw["footer"]),
+          label, "blo138 winner roll-off confirm popup copy")
+    # Item tooltip works on confirm popup
+    ev(lua_r, "function(w) w:GetScript('OnEnter')(w) end", cw["itemTip"])
+    check(lua_r.globals().GameTooltip.IsVisible(lua_r.globals().GameTooltip), label, "blo138 confirm popup item tooltip shown")
+    ev(lua_r, "function(w) w:GetScript('OnLeave')(w) end", cw["itemTip"])
+    # Minimize & restore
+    click(cw["minimize"])
+    check(shown(cfp) and shown(cw["cmRestore"]) and shown(cw["cmTip"]), label, "blo138 confirm popup minimized with tooltip")
+    click(cw["cmRestore"])
+    check(shown(cw["want"]) and shown(cw["pass"]), label, "blo138 confirm popup restored")
+    # Clicking Want it closes popup and sends MLCA:Y
+    lua_r.globals().E2E_TAKE_SENT()
+    click(cw["want"])
+    check(not shown(cfp), label, "blo138 Want it closes winner confirm popup")
+    # Uncontested rank popup copy
+    lua_r.globals().E2E_DELIVER(pre_r, "MLC:1:cf0002:%d:3:0:S:Testchar::0::K:Testaxe:WARRIOR:6:B" % F.STAFF, "RAID", "Testwin-Testrealm")
+    check(shown(cfp) and "wishlist rank 3" in text(cw["why"]) and "No roll was needed." in text(cw["detail"])
+          and "next wishlist rank (6)" in text(cw["ask"]),
+          label, "blo138 winner uncontested rank popup copy")
+    # Next candidate after a pass popup copy
+    lua_r.globals().E2E_DELIVER(pre_r, "MLCE:1:cf0002", "RAID", "Testwin-Testrealm")
+    check(not shown(cfp), label, "blo138 MLCE closes winner popup")
+    lua_r.globals().E2E_DELIVER(pre_r, "MLC:1:cf0003:%d:1:74:NR:Testchar:Testaxe:1:WARRIOR:R:Testwin:WARRIOR:38:B" % F.CAPE, "RAID", "Testwin-Testrealm")
+    check(shown(cfp) and "you are next for this item." in text(cw["why"])
+          and "Testaxe" in text(cw["detail"]) and "passed. You were the next-highest roller at wishlist rank 1 (roll 74)." in text(cw["detail"])
+          and "Testwin" in text(cw["ask"]) and "(38)" in text(cw["ask"]),
+          label, "blo138 next candidate after pass popup copy")
+    check(not errors(ns_r), label, "blo138 winner popup zero UI errors", errors(ns_r))
+
+    # 2. Master looter bag loot queue: waiting for answers, secondary waiting item, pass transition, and Ready to trade no-addon view.
+    lua, ns = F._ml_rt(label, data=True)
+    pre = ev(lua, "function(ns) return ns.prefix end", ns)
+    for who in ("Testaxe", "Testblade", "Testwin", "Testspark"):
+        lua.globals().E2E_DELIVER(pre, "MLY:1", "RAID", who + "-Testrealm")
+    # Testcurse has NO addon comms -> will be direct-awarded when reached!
+    F.loot_frame(lua)
+    F.ml_loot(lua, [F.CAPE, F.STAFF, F.BINDINGS])
+    # Put CAPE, STAFF, BINDINGS into bag queue directly via lootToSelf / bag queue helpers
+    ev(lua, """function(ns)
+      local ids = { 17107, 18842, 16799 }
+      local q = ns.db().loot.bagQueue or {}
+      ns.db().loot.bagQueue = q
+      local s = ns.loot.current()
+      for _, r in ipairs(s.rows) do
+        r.inBags = true
+        q[#q + 1] = {
+          id = "bg_" .. r.k, sessionId = s.id, rowKey = r.k, itemId = r.item, itemName = r.name,
+          itemLink = r.link or ("|cffa335ee|Hitem:" .. r.item .. "::::::::60:::::|h[" .. r.name .. "]|h|r"),
+          quality = r.quality, icon = r.icon, isBoP = true, lootedAt = GetServerTime() - 720,
+          ownerGuid = UnitGUID("player"), state = "pending",
+        }
+      end
+      ns.ui.popup:Hide()
+      ns.ui.showBagQueue("decide")
+    end""", ns)
+    k_cape = F.row_k(lua, ns, F.CAPE)
+    k_staff = F.row_k(lua, ns, F.STAFF)
+    # Start rank roll-off on CAPE and single-player confirm on STAFF
+    ev(lua, "function(ns, ks) ns.ml.rankStart(ks) end", ns, k_staff)
+    ev(lua, "function(ns, kc) ns.ml.rankStart(kc) end", ns, k_cape)
+    for who, v in (("Testaxe", 92), ("Testblade", 74), ("Testwin", 38)):
+        lua.globals().E2E_FIRE("CHAT_MSG_SYSTEM", "%s rolls %d (1-100)" % (who, v))
+    bp = ns.ui.bagPopup
+    bw = bp.c.w
+    check(shown(bp) and shown(bw["cfWait"]) and "Waiting for" in text(bw["cfWait"]) and "Testaxe" in text(bw["cfWait"])
+          and text(bw["cfNoLimit"]) == "No time limit"
+          and text(bw["cfConfirm"].label) == "Confirm for them" and text(bw["cfPass"].label) == "Pass for them"
+          and text(bw["co1N"]) == "Testaxe" and text(bw["co1St"]) == "Waiting for answer"
+          and text(bw["co2N"]) == "Testblade" and text(bw["co2St"]) == "Next if they pass"
+          and text(bw["co3N"]) == "Testwin" and text(bw["co3St"]) == "3rd roller",
+          label, "blo138 ML bag queue waiting state matches mockup 2")
+    # Secondary waiting item (Staff of Dominance) in Also in your bags has Confirm/Pass buttons and tooltip!
+    check(shown(bw["bq1Wait"]) and "Testspark" in text(bw["bq1Wait"])
+          and shown(bw["bq1Confirm"]) and shown(bw["bq1Pass"]) and shown(bw["bq1Tip"]),
+          label, "blo138 secondary waiting item in Also in your bags")
+    check(shown(bw["bq2Open"]) and text(bw["bq2Tag"]) == "Needs a decision",
+          label, "blo138 undecided item in Also in your bags says Needs a decision")
+    # Pass for Testaxe -> banner appears, order updates, Testblade is now waiting.
+    click(bw["cfPass"])
+    check(shown(bw["passBan"]) and "passed." in text(bw["passBan"].label) and "Testblade" in text(bw["passBan"].label)
+          and text(bw["co1St"]) == "Passed" and text(bw["co2St"]) == "Waiting for answer" and text(bw["co3St"]) == "Next if they pass",
+          label, "blo138 ML bag queue after pass matches mockup 3")
+    # Confirm for Testblade -> moves CAPE to Ready to trade!
+    click(bw["cfConfirm"])
+    check(text(bw["tabTrade"]) == "Ready to trade · 1", label, "blo138 Confirm for them moves item to Ready to trade")
+
+    # 3. Winner without addon: boss popup direct-award banner and Ready to trade no-addon banner + item note.
+    lua_na, ns_na = F._ml_rt(label, data=True)
+    # Testspark has NO addon comms -> direct award!
+    F.loot_frame(lua_na)
+    F.ml_loot(lua_na, [F.STAFF])
+    click(popw(ns_na, "rollBtn"))
+    check(shown(popw(ns_na, "allDone")) and "Awarded directly to" in text(popw(ns_na, "allDone").label)
+          and "Testspark" in text(popw(ns_na, "allDone").label) and "don't have" in text(popw(ns_na, "allDone").label),
+          label, "blo138 boss popup direct award banner for no-addon winner matches mockup 4")
+    # Bag queue Ready to trade no-addon view
+    lua_nb, ns_nb = F._ml_rt(label, data=True)
+    F.loot_frame(lua_nb)
+    F.ml_loot(lua_nb, [F.STAFF])
+    ev(lua_nb, """function(ns)
+      local s = ns.loot.current()
+      local r = s.rows[1]
+      r.inBags = true
+      ns.db().loot.bagQueue = { {
+        id = "bg_na", sessionId = s.id, rowKey = r.k, itemId = r.item, itemName = r.name,
+        itemLink = "|cffa335ee|Hitem:" .. r.item .. "::::::::60:::::|h[" .. r.name .. "]|h|r",
+        quality = r.quality, icon = r.icon, isBoP = true, lootedAt = GetServerTime() - 60,
+        ownerGuid = UnitGUID("player"), state = "pending",
+      } }
+      ns.ui.popup:Hide()
+      ns.ui.showBagQueue("decide")
+    end""", ns_nb)
+    click(ns_nb.ui.bagPopup.c.w["rollBtn"])
+    nbw = ns_nb.ui.bagPopup.c.w
+    check(shown(nbw["trDirect"]) and "Awarded directly to" in text(nbw["trDirect"].label)
+          and "No confirmation popup was sent." in text(nbw["trDirect"].label)
+          and shown(nbw["tr1I1Note"]) and text(nbw["tr1I1Note"]) == "Awarded directly · no addon",
+          label, "blo138 Ready to trade no-addon banner and note match mockup 4")
+    check(not errors(ns) and not errors(ns_na) and not errors(ns_nb), label, "blo138 ML views zero UI errors")
+
+
+def t_invite_all_raid_loot(label):
+    """Invite all converting a party to a raid sets Master Looter (player) then Rare threshold (3), one-shot, leader only."""
+    def stub_loot_apis(lua, sync_master=False):
+        lua.execute("""
+          E2E_LOOT_CALLS = {}
+          E2E_LOOT_METHOD = "group"
+          E2E_LOOT_THRESHOLD = 2
+          GetLootThreshold = function() return E2E_LOOT_THRESHOLD end
+          SetLootMethod = function(m, who)
+            E2E_LOOT_CALLS[#E2E_LOOT_CALLS + 1] = { "method", m, who }
+            if %s then E2E_LOOT_METHOD = m end
+          end
+          SetLootThreshold = function(th)
+            E2E_LOOT_CALLS[#E2E_LOOT_CALLS + 1] = { "threshold", th }
+            E2E_LOOT_THRESHOLD = th
+          end
+        """ % ("true" if sync_master else "false"))
+
+    def calls(lua):
+        return [list(x.values()) for x in lua.globals().E2E_LOOT_CALLS.values()]
+
+    # 1. Leader party -> raid (async WoW flow: ConvertToRaid -> GROUP_ROSTER_UPDATE -> SetLootMethod -> PARTY_LOOT_METHOD_CHANGED -> SetLootThreshold(3)).
+    lua, ns = invite_rt(label)
+    stub_loot_apis(lua, sync_master=False)
+    g = lua.globals()
+    set_group(lua, "party", ("Testchar", "Testwin", "Testwall"), leader=True)
+    ev(lua, "function(ns) ns.ui.redraw() end", ns)
+    click(invite_btn(ns))
+    check(g.E2E_CONVERTED == 1 and calls(lua) == [], label, "raid-loot waits for raid conversion before SetLootMethod", calls(lua))
+    set_group(lua, "raid", ("Testchar", "Testwin", "Testwall"), leader=True)
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(calls(lua) == [["method", "master", "Testchar"]], label, "raid-loot calls SetLootMethod('master', me) once raid forms", calls(lua))
+    lua.execute("E2E_LOOT_METHOD = 'master'")
+    g.E2E_FIRE("PARTY_LOOT_METHOD_CHANGED")
+    check(calls(lua) == [["method", "master", "Testchar"], ["threshold", 3]],
+          label, "raid-loot calls SetLootThreshold(3) after master loot settles", calls(lua))
+    check(ev(lua, "function(ns) return ns.ui.pendingRaidLoot() end", ns) is None, label, "raid-loot clears pending state once applied")
+
+    # 2. Later manual change is NEVER overwritten!
+    lua.execute("E2E_LOOT_METHOD = 'group' E2E_LOOT_THRESHOLD = 4")
+    g.E2E_FIRE("PARTY_LOOT_METHOD_CHANGED")
+    g.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    g.E2E_ADVANCE(10)
+    check(calls(lua) == [["method", "master", "Testchar"], ["threshold", 3]],
+          label, "raid-loot never fights later manual loot method or threshold change", calls(lua))
+
+    # 3. Solo -> 4 invites -> someone joins -> converts to raid (sync SetLootMethod stub).
+    lua2, ns2 = invite_rt(label)
+    stub_loot_apis(lua2, sync_master=True)
+    g2 = lua2.globals()
+    click(invite_btn(ns2))
+    g2.E2E_ADVANCE(5)
+    check(calls(lua2) == [], label, "raid-loot solo before join does not touch loot settings")
+    set_group(lua2, "party", ("Testchar", "Testwin"), leader=True)
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(g2.E2E_CONVERTED == 1 and calls(lua2) == [], label, "raid-loot solo->party waits for raid")
+    set_group(lua2, "raid", ("Testchar", "Testwin"), leader=True)
+    g2.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(calls(lua2) == [["method", "master", "Testchar"], ["threshold", 3]],
+          label, "raid-loot solo->party->raid applies master loot and Rare threshold", calls(lua2))
+
+    # 4. Already in a raid (leader clicks Invite all): must NOT call SetLootMethod or SetLootThreshold.
+    lua3, ns3 = invite_rt(label)
+    stub_loot_apis(lua3, sync_master=True)
+    g3 = lua3.globals()
+    set_group(lua3, "raid", ("Testchar", "Testwin"), leader=True)
+    ev(lua3, "function(ns) ns.ui.redraw() end", ns3)
+    click(invite_btn(ns3))
+    g3.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    g3.E2E_ADVANCE(10)
+    check(g3.E2E_CONVERTED == 0 and calls(lua3) == [],
+          label, "raid-loot does nothing when already in a raid", calls(lua3))
+
+    # 5. Non-leader (party member or raid assistant): must NOT call SetLootMethod or SetLootThreshold.
+    lua4, ns4 = invite_rt(label)
+    stub_loot_apis(lua4, sync_master=True)
+    g4 = lua4.globals()
+    set_group(lua4, "raid", ("Testwin", "Testchar"), leader=False, assist=True)
+    ev(lua4, "function(ns) ns.ui.redraw() end", ns4)
+    click(invite_btn(ns4))
+    g4.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    g4.E2E_ADVANCE(5)
+    check(calls(lua4) == [], label, "raid-loot does nothing for non-leader raid assistant", calls(lua4))
+
+    # 6. Leaving group or losing leadership before raid forms clears pending state safely.
+    lua5, ns5 = invite_rt(label)
+    stub_loot_apis(lua5, sync_master=True)
+    g5 = lua5.globals()
+    set_group(lua5, "party", ("Testchar", "Testwin"), leader=True)
+    ev(lua5, "function(ns) ns.ui.redraw() end", ns5)
+    click(invite_btn(ns5))
+    check(ev(lua5, "function(ns) return ns.ui.pendingRaidLoot() ~= nil end", ns5) is True, label, "raid-loot armed on convert")
+    set_group(lua5, "none", ())
+    g5.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(ev(lua5, "function(ns) return ns.ui.pendingRaidLoot() end", ns5) is None, label, "raid-loot cleared when leaving group")
+    set_group(lua5, "raid", ("Testchar", "Testwin"), leader=True)
+    g5.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(calls(lua5) == [], label, "raid-loot does not fire on a later raid after leaving group", calls(lua5))
+
+    # 7. Error safety: pcall absorbs errors from SetLootMethod / SetLootThreshold cleanly.
+    lua6, ns6 = invite_rt(label)
+    lua6.execute("SetLootMethod = function() error('blocked') end SetLootThreshold = function() error('blocked') end")
+    g6 = lua6.globals()
+    set_group(lua6, "party", ("Testchar", "Testwin"), leader=True)
+    ev(lua6, "function(ns) ns.ui.redraw() end", ns6)
+    click(invite_btn(ns6))
+    set_group(lua6, "raid", ("Testchar", "Testwin"), leader=True)
+    g6.E2E_FIRE("GROUP_ROSTER_UPDATE")
+    check(ev(lua6, "function(ns) return ns.ui.pendingRaidLoot() end", ns6) is None and not errors(ns6),
+          label, "raid-loot pcall absorbs SetLootMethod error cleanly")
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_all_raids_long_names, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_this_raid_clear_uploaded, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_history_edit_panel_layout, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
@@ -7785,11 +8087,11 @@ TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secu
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,
          t_bright_buttons, t_characters_last_upload, t_characters_link_actions, t_site_data_time, t_contrast_tokens,
-         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_secret_flags, t_invite_all_who, t_invite_all_convert, t_settings_characters,
+         t_raids_no_past_tab, t_invite_all_visibility, t_invite_all_redraw, t_invite_all_secret_flags, t_invite_all_who, t_invite_all_convert, t_invite_all_raid_loot, t_settings_characters,
          t_invite_all_sequential, t_invite_all_onupdate, t_invite_all_solo_to_raid, t_invite_all_group_match,
          t_invite_all_joined_midway, t_invite_all_cancel, t_invite_all_errors, t_roster_in_group_color,
          t_roster_self_frame, t_invite_all_realm_names, t_invite_all_guild_roster_ask, t_invite_all_unreadable,
-         t_invite_all_replies]
+         t_invite_all_replies, t_missing_wishlist_warning, t_blo138_confirm_ui]
 
 
 def main():
