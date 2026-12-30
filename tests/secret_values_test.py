@@ -181,12 +181,55 @@ def s4_secret_item_tooltip(label, flag):
     check(res[5] is True, label, flag, "S4 K.itemTip hover/leave with secret fields does not raise", res)
 
 
+def s5_secret_trade_and_bag_recovery(label, flag):
+    lua, ns = setup(label, flag)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wowui.lua"), encoding="utf-8") as fh:
+        lua.execute(fh.read())
+    check(fire(lua, "ENCOUNTER_END", 482, "Magistrate Barthilas", 1, 5, 1) is None, label, flag, "S5 encounter")
+    lua.execute(r'''
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 13359, hyperlink = E2E_SECRET("|cffa335ee|Hitem:13359::::::::60:::::|h[Crown of Tyranny]|h|r"), stackCount = 1, isLocked = false },
+        },
+      }
+      E2E_BAG_TOOLTIPS = {
+        ["0:1"] = {
+          E2E_SECRET("Crown of Tyranny"),
+          E2E_SECRET("Binds when picked up"),
+          E2E_SECRET("You may trade this item with players that were also eligible to loot this item for the next 1 hr 50 min."),
+        },
+      }
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+      }
+      GetTradeTargetItemLink = function(s) if s == 1 then return E2E_SECRET("|cffa335ee|Hitem:13359::::::::60:::::|h[Crown of Tyranny]|h|r") end end
+      GetTradeTargetItemInfo = function(s) if s == 1 then return E2E_SECRET("Crown of Tyranny"), 134400, 1, 4 end end
+      local origUnitName = UnitName
+      UnitName = function(u) if u == "npc" then return E2E_SECRET("DruidDuo") end return origUnitName(u) end
+    ''')
+    for ev_name, args in (
+        ("TRADE_SHOW", ()),
+        ("TRADE_TARGET_ITEM_CHANGED", (1,)),
+        ("TRADE_ACCEPT_UPDATE", (1, 1)),
+        ("UI_INFO_MESSAGE", (0, "Trade complete.")),
+        ("TRADE_CLOSED", ()),
+    ):
+        err = fire(lua, ev_name, *args)
+        check(err is None, label, flag, "S5 " + ev_name + " raised", err)
+    ok_rec, err_rec = lua.eval("function(ns) return pcall(ns.loot.recoverableBagItems) end")(ns)
+    check(ok_rec is True, label, flag, "S5 recoverableBagItems raised", err_rec)
+    check(not saved_has_secret(lua), label, flag, "S5 secret stored in SavedVariables")
+
+
 def main():
     for label in ("luajit", "lua51"):
         for flag in (False, True):
-            for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target, s4_secret_item_tooltip):
+            for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target,
+                       s4_secret_item_tooltip, s5_secret_trade_and_bag_recovery):
                 fn(label, flag)
-    print("secret-value tests passed (4 x 2 flags x 2 runtimes)")
+    print("secret-value tests passed (5 x 2 flags x 2 runtimes)")
 
 
 if __name__ == "__main__":

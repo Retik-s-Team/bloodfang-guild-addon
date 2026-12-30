@@ -3125,6 +3125,412 @@ def r33_announce_single_and_early_close(label):
           label, "R33 normal roll finish announces once with existing format", lines)
 
 
+def r34_traded_boss_loot_queue(label):
+    """Traded & group-looted boss items: switch to ML after kill, BoP 2h expiry, unrelated bag items excluded, no double recording."""
+    # Helper to build a scheduled Onyxia's Lair raid under Group Loot (forgetting Master Loot before the kill).
+    def setup_onyxia_group_loot(t_now=None):
+        t_now = t_now or F.T_LOOT
+        t_feed = t_now - 3 * F.HOUR
+        raids = [{
+            "group": 1,
+            "name": "Raid Night",
+            "instance": "Onyxia's Lair",
+            "size": 40,
+            "mode": "open",
+            "kind": "one_off",
+            "oneOff": None,
+            "nights": [],
+            "next": [{
+                "event": "ev-ony",
+                "start": t_now - 1800,
+                "end": t_now + 7200,
+                "cancelled": False,
+            }],
+            "counts": {},
+        }]
+        secs = [
+            F.section("chars", "guild", t_feed, F.guild_chars()),
+            F.section("raids", "guild", t_feed, {"raids": raids}),
+            F.section("wishlists", "guild", t_feed, F.wishlists()),
+        ]
+        lua, ns = harness.new(label, t0=t_now, feed_lua=F.golden.feed_lua(F.signing.feed(secs, t_feed)), strict=True)
+        harness.enter_raid(lua, "Onyxia's Lair", 249)
+        harness.login(lua)
+        ev(lua, "function(ns) ns.feed.verifyNow() end", ns)
+        F.set_raid(lua, ml=False)
+        ev(lua, """function(ns)
+          E2E_LOOT_METHOD = "group"
+          E2E_ML_PARTY = nil
+          E2E_ML_RAID = nil
+          E2E_LEADER = true
+          E2E_CHAT = {}
+          SendChatMessage = function(m, ch) E2E_CHAT[#E2E_CHAT + 1] = ch .. "|" .. m end
+          local db = ns.db()
+          db.settings.banker = "Testtide"
+          db.settings.enchanter = "Testfrost"
+          E2E_ITEMS = {
+            [17107] = { "Dragon's Blood Cape", 4, 133767, 1 },
+            [17182] = { "Sulfuras, Hand of Ragnaros", 5, 133053, 1 },
+            [16799] = { "Arcanist Bindings", 4, 132609, 2 },
+            [18842] = { "Staff of Dominance", 4, 133044, 1 },
+            [19137] = { "Onslaught Girdle", 4, 132506, 1 },
+            [19138] = { "Band of Sulfuras", 4, 133345, 1 },
+            [19991] = { "Unrelated BoE Ring", 4, 133345, 2 },
+            [19992] = { "Old Personal BoP Helm", 4, 133053, 1 },
+            [6948]  = { "Hearthstone", 1, 134414, 1 },
+            [13444] = { "Major Mana Potion", 1, 134856, 0 },
+          }
+          E2E_BAGS = { [0] = {} }
+          E2E_BAG_TOOLTIPS = {}
+          E2E_TRADE_SLOTS = {}
+          E2E_TARGET_TRADE = {}
+          E2E_PICKUPS = {}
+          E2E_CLICKS = {}
+          E2E_CURSOR = nil
+          E2E_NPC_NAME = nil
+          C_Container = {
+            GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+            GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+            GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+            PickupContainerItem = function(b, s)
+              E2E_PICKUPS[#E2E_PICKUPS + 1] = { bag = b, slot = s }
+              E2E_CURSOR = E2E_BAGS[b] and E2E_BAGS[b][s]
+            end,
+          }
+          GetTradePlayerItemLink = function(s) return E2E_TRADE_SLOTS[s] end
+          GetTradeTargetItemLink = function(s) return E2E_TARGET_TRADE[s] and E2E_TARGET_TRADE[s].link end
+          GetTradeTargetItemInfo = function(s)
+            local x = E2E_TARGET_TRADE[s]
+            if x then return x.name, x.icon, x.qty or 1, x.quality end
+          end
+          ClickTradeButton = function(s)
+            E2E_CLICKS[#E2E_CLICKS + 1] = s
+            if E2E_CURSOR then E2E_TRADE_SLOTS[s] = E2E_CURSOR.hyperlink E2E_CURSOR = nil end
+          end
+          CursorHasItem = function() return E2E_CURSOR ~= nil end
+          ClearCursor = function() E2E_CURSOR = nil end
+          local origUnitName = UnitName
+          UnitName = function(u)
+            if u == "npc" then return E2E_NPC_NAME end
+            return origUnitName(u)
+          end
+        end""", ns)
+        return lua, ns
+
+    # --- 1. Exact Onyxia bug report: group-loot kill -> trades to RL + self-loot -> switch to ML -> distribute & upload ---
+    lua, ns = setup_onyxia_group_loot()
+    # Pre-populate RL's bags with unrelated items BEFORE the boss kill (Hearthstone, potion, old BoP helm, unrelated BoE).
+    ev(lua, """function()
+      E2E_BAGS[0][1] = { itemID = 6948, hyperlink = "|cffffffff|Hitem:6948::::::::60:::::|h[Hearthstone]|h|r", stackCount = 1, isLocked = false }
+      E2E_BAGS[0][2] = { itemID = 13444, hyperlink = "|cffffffff|Hitem:13444::::::::60:::::|h[Major Mana Potion]|h|r", stackCount = 5, isLocked = false }
+      E2E_BAGS[0][3] = { itemID = 19991, hyperlink = "|cffa335ee|Hitem:19991::::::::60:::::|h[Unrelated BoE Ring]|h|r", stackCount = 1, isLocked = false }
+      E2E_BAGS[0][4] = { itemID = 19992, hyperlink = "|cffa335ee|Hitem:19992::::::::60:::::|h[Old Personal BoP Helm]|h|r", stackCount = 1, isLocked = false }
+      E2E_BAG_TOOLTIPS["0:4"] = { "Old Personal BoP Helm", "Binds when picked up", "Head" }
+    end""")
+    # Kill Onyxia while still on Group Loot!
+    lua.globals().E2E_FIRE("ENCOUNTER_START", 1084, "Onyxia", 1, 40)
+    lua.globals().E2E_FIRE("ENCOUNTER_END", 1084, "Onyxia", 1, 40, 1)
+    # Gate G1 invariant: still NO session and NO rows under Group Loot.
+    check(ev(lua, "function(ns) return #ns.loot.sessions() end", ns) == 0, label, "R34 no session started under group loot")
+    # Raid members loot 3 items under group loot, and RL loots 1 item himself after everyone passes.
+    ev(lua, """function()
+      local lCape = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r"
+      local lSulf = "|cffff8000|Hitem:17182::::::::60:::::|h[Sulfuras, Hand of Ragnaros]|h|r"
+      local lBind = "|cffa335ee|Hitem:16799::::::::60:::::|h[Arcanist Bindings]|h|r"
+      local lBelt = "|cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r"
+      E2E_FIRE("CHAT_MSG_LOOT", "Testaxe receives loot: " .. lCape .. ".")
+      E2E_FIRE("CHAT_MSG_LOOT", "Testaxe receives loot: " .. lBind .. ".")
+      E2E_FIRE("CHAT_MSG_LOOT", "Testblade receives loot: " .. lSulf .. ".")
+      E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: " .. lBelt .. ".")
+      E2E_BAGS[0][5] = { itemID = 19137, hyperlink = lBelt, stackCount = 1, isLocked = false }
+    end""")
+    # Trade 1 (still under Group Loot): Testaxe trades Cape (BoP) + Bindings (BoE) + an unrelated BoE Ring (did NOT drop!) + Potion (junk/consumable).
+    ev(lua, """function()
+      local lCape = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r"
+      local lBind = "|cffa335ee|Hitem:16799::::::::60:::::|h[Arcanist Bindings]|h|r"
+      local lUnrel = "|cffa335ee|Hitem:19991::::::::60:::::|h[Unrelated BoE Ring]|h|r"
+      local lPot = "|cffffffff|Hitem:13444::::::::60:::::|h[Major Mana Potion]|h|r"
+      E2E_NPC_NAME = "Testaxe"
+      E2E_TARGET_TRADE = {
+        [1] = { link = lCape, name = "Dragon's Blood Cape", icon = 133767, quality = 4 },
+        [2] = { link = lBind, name = "Arcanist Bindings", icon = 132609, quality = 4 },
+        [3] = { link = lUnrel, name = "Unrelated BoE Ring", icon = 133345, quality = 4 },
+        [4] = { link = lPot, name = "Major Mana Potion", icon = 134856, quality = 1 },
+      }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_BAGS[0][6] = { itemID = 17107, hyperlink = lCape, stackCount = 1, isLocked = false }
+      E2E_BAGS[0][7] = { itemID = 16799, hyperlink = lBind, stackCount = 1, isLocked = false }
+      E2E_BAGS[0][8] = { itemID = 19991, hyperlink = lUnrel, stackCount = 1, isLocked = false }
+      E2E_FIRE("TRADE_CLOSED")
+    end""")
+    # Trade 2 (cancelled!): Testblade puts Sulfuras in trade then cancels -> must NOT be offered yet!
+    ev(lua, """function()
+      local lSulf = "|cffff8000|Hitem:17182::::::::60:::::|h[Sulfuras, Hand of Ragnaros]|h|r"
+      E2E_NPC_NAME = "Testblade"
+      E2E_TARGET_TRADE = { [1] = { link = lSulf, name = "Sulfuras, Hand of Ragnaros", icon = 133053, quality = 5 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_FIRE("TRADE_REQUEST_CANCEL")
+      E2E_FIRE("TRADE_CLOSED")
+    end""")
+    rec_pre = L(ev(lua, "function(ns) return ns.loot.recoverableBagItems() end", ns))
+    check({x["itemId"] for x in rec_pre} == {F.CAPE, F.BINDINGS, 19137},
+          label, "R34 before ML switch: offers Cape, Bindings, Belt; excludes unrelated BoE, old BoP, consumables & cancelled trade", rec_pre)
+    # Still under Group Loot: queueAllBagItems is refused cleanly (no-master) and creates no session.
+    q_refused = list(ev(lua, "function(ns) return ns.loot.queueAllBagItems() end", ns))
+    check(q_refused == [0, "no-master"] and ev(lua, "function(ns) return #ns.loot.sessions() end", ns) == 0,
+          label, "R34 cannot queue before switching to Master Loot", q_refused)
+
+    # Trade 3 (completed via UI_INFO_MESSAGE): Testblade completes trading Sulfuras to RL.
+    ev(lua, """function()
+      local lSulf = "|cffff8000|Hitem:17182::::::::60:::::|h[Sulfuras, Hand of Ragnaros]|h|r"
+      E2E_NPC_NAME = "Testblade"
+      E2E_TARGET_TRADE = { [1] = { link = lSulf, name = "Sulfuras, Hand of Ragnaros", icon = 133053, quality = 5 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_BAGS[0][9] = { itemID = 17182, hyperlink = lSulf, stackCount = 1, isLocked = false }
+      E2E_FIRE("UI_INFO_MESSAGE", 0, "Trade complete.")
+      E2E_FIRE("TRADE_CLOSED")
+    end""")
+    # Now RL switches to Master Loot!
+    seq_before = ev(lua, "function(ns) return ns.loot.bagRecoverSeq() end", ns)
+    F.set_raid(lua, ml=True)
+    ev(lua, 'function() E2E_ML_RAID = nil E2E_FIRE("PARTY_LOOT_METHOD_CHANGED") end')
+    seq_after = ev(lua, "function(ns) return ns.loot.bagRecoverSeq() end", ns)
+    check(seq_after > seq_before, label, "R34 switching to ML bumps bagRecoverSeq when boss items are in bags", seq_before, seq_after)
+    rec_ready = L(ev(lua, "function(ns) return ns.loot.recoverableBagItems() end", ns))
+    check({x["itemId"] for x in rec_ready} == {F.CAPE, F.BINDINGS, 19137, F.SULFURAS},
+          label, "R34 all 4 Onyxia items offered after switching to ML", rec_ready)
+    check(all(x["boss"] == "Onyxia" and x["enc"] == 1084 for x in rec_ready),
+          label, "R34 all 4 items attributed to Onyxia (enc 1084)", rec_ready)
+
+    # Queue all 4 items ("Loot all to myself" equivalent).
+    added_n = ev(lua, "function(ns) return (ns.loot.queueAllBagItems()) end", ns)
+    check(added_n == 4, label, "R34 queueAllBagItems queues all 4 items", added_n)
+    # Re-checking recoverableBagItems or calling queueAllBagItems again adds 0 (no double recording!).
+    check(len(L(ev(lua, "function(ns) return ns.loot.recoverableBagItems() end", ns))) == 0,
+          label, "R34 recoverableBagItems empty after queueing")
+    check(ev(lua, "function(ns) return (ns.loot.queueAllBagItems()) end", ns) == 0,
+          label, "R34 second queueAllBagItems adds 0")
+
+    # Verify session, boss count, rows, and bagQueue entries match "Loot all to myself".
+    sess_info = list(ev(lua, """function(ns)
+      local s = ns.loot.current()
+      return s ~= nil, s and s.instance, s and s.group, s and s.event, s and s.bosses, s and #s.rows
+    end""", ns))
+    check(sess_info == [True, "Onyxia's Lair", 1, "ev-ony", 1, 4],
+          label, "R34 session has exact Onyxia raid attribution and 4 rows", sess_info)
+    pend = L(ev(lua, "function(ns) return ns.loot.bagQueue('pending') end", ns))
+    check(len(pend) == 4 and all(e["bossName"] == "Onyxia" and e["state"] == "pending" for e in pend),
+          label, "R34 4 pending bagQueue entries created", pend)
+    by_item = {e["itemId"]: e["rowKey"] for e in pend}
+    # Late CHAT_MSG_LOOT must not overwrite winner or duplicate rows.
+    lua.globals().E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: |cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r.")
+    r_belt_pre = row(lua, ns, by_item[19137])
+    check(r_belt_pre.get("winner") is None and r_belt_pre.get("inBags") is True
+          and ev(lua, "function(ns) return #ns.loot.current().rows end", ns) == 4,
+          label, "R34 late CHAT_MSG_LOOT does not overwrite or duplicate", r_belt_pre)
+
+    # Full distribution: wishlist roll, council, bank, MS/OS roll -> Ready to trade -> auto-trade -> markReady upload!
+    ev(lua, "function(ns, k) ns.ml.rankStart(k) end", ns, by_item[F.CAPE])
+    sys_roll(lua, "Testaxe", 88)
+    sys_roll(lua, "Testblade", 33)
+    sys_roll(lua, "Testwin", 12)
+    sys_roll(lua, "Teststab", 10)
+    ev(lua, "function(ns, k) ns.ml.council(k, 'Testaxe') end", ns, by_item[F.SULFURAS])
+    ev(lua, "function(ns, k) ns.ml.bank(k) end", ns, by_item[F.BINDINGS])
+    ev(lua, "function(ns, k) ns.ml.msosStart(k) end", ns, by_item[19137])
+    sys_roll(lua, "Testblade", 77)
+    lua.globals().E2E_ADVANCE(31)
+
+    groups = L(ev(lua, "function(ns) return ns.loot.readyToTradeGroups() end", ns))
+    check(len(groups) == 3 and {g["recipientName"] for g in groups} == {"Testaxe", "Testtide", "Testblade"},
+          label, "R34 all 4 items decided and grouped in Ready to trade", groups)
+    # Auto-trade Testaxe's 2 items (Cape + Sulfuras).
+    ev(lua, """function()
+      E2E_NPC_NAME = "Testaxe"
+      E2E_TARGET_TRADE = {}
+      E2E_TRADE_SLOTS = {}
+      E2E_CLICKS = {}
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_BAGS[0][6] = nil
+      E2E_BAGS[0][9] = nil
+      E2E_FIRE("TRADE_CLOSED")
+    end""")
+    check(len(L(lua.globals().E2E_CLICKS)) == 2, label, "R34 auto-slotted 2 items for Testaxe")
+    rem_dec = L(ev(lua, "function(ns) return ns.loot.bagQueue('decided') end", ns))
+    check(len(rem_dec) == 2 and {e["recipientName"] for e in rem_dec} == {"Testtide", "Testblade"},
+          label, "R34 completed trade clears Testaxe items from queue", rem_dec)
+    # Site upload (markReady -> loot v2 payload).
+    check(ev(lua, "function(ns) return ns.loot.markReady() end", ns) is True, label, "R34 markReady succeeds")
+    payload = L(ev(lua, """function(ns)
+      local e = GuildaddonDB.outbox["loot:" .. ns.loot.current().id]
+      local ty, v, env = ns.decodeString(e.s)
+      return { ty = ty, v = v, p = env.p }
+    end""", ns))
+    check(payload["ty"] == "loot" and payload["v"] == 2 and payload["p"]["group"] == 1
+          and payload["p"]["event"] == "ev-ony" and len(payload["p"]["items"]) == 4
+          and all(it["boss"] == "Onyxia" and it["enc"] == 1084 for it in payload["p"]["items"]),
+          label, "R34 uploaded loot v2 payload matches normal ML upload", payload)
+
+    # --- 2. Switch to ML BEFORE trades + BoP traded without CHAT_MSG_LOOT + delayed BAG_UPDATE_DELAYED race ---
+    lua2, ns2 = setup_onyxia_group_loot()
+    lua2.globals().E2E_FIRE("ENCOUNTER_END", 1084, "Onyxia", 1, 40, 1)
+    # Switch to ML first.
+    F.set_raid(lua2, ml=True)
+    ev(lua2, 'function() E2E_ML_RAID = nil E2E_FIRE("PARTY_LOOT_METHOD_CHANGED") end')
+    # Raid member trades BoP Onslaught Girdle (19137) WITHOUT prior CHAT_MSG_LOOT; bags update AFTER UI_INFO_MESSAGE.
+    seq2_pre = ev(lua2, "function(ns) return ns.loot.bagRecoverSeq() end", ns2)
+    ev(lua2, """function()
+      local lBelt = "|cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r"
+      E2E_NPC_NAME = "Testaxe"
+      E2E_TARGET_TRADE = { [1] = { link = lBelt, name = "Onslaught Girdle", icon = 132506, quality = 4 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_FIRE("UI_INFO_MESSAGE", 0, "Trade complete.")
+      E2E_FIRE("TRADE_CLOSED")
+    end""")
+    # Bag hasn't updated yet -> 0 recoverable.
+    check(len(L(ev(lua2, "function(ns) return ns.loot.recoverableBagItems() end", ns2))) == 0,
+          label, "R34 item not offered until present in bags")
+    # 50ms later BAG_UPDATE_DELAYED delivers the bag slot -> recoverable and bagRecoverSeq bumps!
+    ev(lua2, """function()
+      E2E_BAGS[0][1] = { itemID = 19137, hyperlink = "|cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r", stackCount = 1, isLocked = false }
+      E2E_FIRE("BAG_UPDATE_DELAYED")
+    end""")
+    rec2 = L(ev(lua2, "function(ns) return ns.loot.recoverableBagItems() end", ns2))
+    seq2_post = ev(lua2, "function(ns) return ns.loot.bagRecoverSeq() end", ns2)
+    check(len(rec2) == 1 and rec2[0]["itemId"] == 19137 and rec2[0]["tradedFrom"] == "Testaxe" and seq2_post > seq2_pre,
+          label, "R34 BoP traded after ML switch detected on BAG_UPDATE_DELAYED", rec2, seq2_pre, seq2_post)
+    # Trade from a non-raid outsider must NOT be offered.
+    ev(lua2, """function()
+      local lBand = "|cffa335ee|Hitem:19138::::::::60:::::|h[Band of Sulfuras]|h|r"
+      E2E_NPC_NAME = "Outsider"
+      E2E_TARGET_TRADE = { [1] = { link = lBand, name = "Band of Sulfuras", icon = 133345, quality = 4 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_BAGS[0][2] = { itemID = 19138, hyperlink = lBand, stackCount = 1, isLocked = false }
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+    end""")
+    rec2b = L(ev(lua2, "function(ns) return ns.loot.recoverableBagItems() end", ns2))
+    check([x["itemId"] for x in rec2b] == [19137], label, "R34 trade from non-raid player ignored", rec2b)
+
+    # --- 3. BoP 2-hour trade window expiry (timestamp + tooltip) and live BIND_TRADE_TIME_REMAINING fallback ---
+    lua3, ns3 = setup_onyxia_group_loot()
+    lua3.globals().E2E_FIRE("ENCOUNTER_END", 1084, "Onyxia", 1, 40, 1)
+    F.set_raid(lua3, ml=True)
+    ev(lua3, """function()
+      E2E_ML_RAID = nil
+      E2E_FIRE("PARTY_LOOT_METHOD_CHANGED")
+      local lBelt = "|cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r"
+      local lBand = "|cffa335ee|Hitem:19138::::::::60:::::|h[Band of Sulfuras]|h|r"
+      E2E_NPC_NAME = "Testaxe"
+      E2E_TARGET_TRADE = { [1] = { link = lBelt, name = "Onslaught Girdle", icon = 132506, quality = 4 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_BAGS[0][1] = { itemID = 19137, hyperlink = lBelt, stackCount = 1, isLocked = false }
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+      -- Slot 2: BoP item already in bags with live BIND_TRADE_TIME_REMAINING tooltip (no chat/trade event!)
+      E2E_BAGS[0][2] = { itemID = 19138, hyperlink = lBand, stackCount = 1, isLocked = false }
+      E2E_BAG_TOOLTIPS["0:2"] = {
+        "Band of Sulfuras",
+        "Binds when picked up",
+        "You may trade this item with players that were also eligible to loot this item for the next 1 hr 45 min.",
+      }
+      -- Slot 3: Permanently bound BoP item with full tooltip and NO trade timer line -> must NOT be offered.
+      E2E_BAGS[0][3] = { itemID = 19992, hyperlink = "|cffa335ee|Hitem:19992::::::::60:::::|h[Old Personal BoP Helm]|h|r", stackCount = 1, isLocked = false }
+      E2E_BAG_TOOLTIPS["0:3"] = { "Old Personal BoP Helm", "Binds when picked up", "Head" }
+    end""")
+    rec3 = L(ev(lua3, "function(ns) return ns.loot.recoverableBagItems() end", ns3))
+    check({x["itemId"] for x in rec3} == {19137, 19138}, label, "R34 live BIND_TRADE_TIME_REMAINING fallback works and excludes old BoP", rec3)
+    band_c = [x for x in rec3 if x["itemId"] == 19138][0]
+    check(band_c["timeLeft"] == 6300 and band_c["timeLeftText"] == "1h 45m",
+          label, "R34 parses exact remaining trade time from bag tooltip", band_c)
+    # Full bag tooltip loses trade timer line on slot 1 -> slot 1 is expired and no longer offered!
+    ev(lua3, """function()
+      E2E_BAG_TOOLTIPS["0:1"] = { "Onslaught Girdle", "Binds when picked up", "Waist" }
+    end""")
+    rec3_tip_exp = L(ev(lua3, "function(ns) return ns.loot.recoverableBagItems() end", ns3))
+    check([x["itemId"] for x in rec3_tip_exp] == [19138],
+          label, "R34 BoP item whose bag tooltip has no trade timer is excluded", rec3_tip_exp)
+    # Timestamp expiry (> 2 hours after kill): nothing offered!
+    ev(lua3, """function() E2E_BAG_TOOLTIPS["0:1"] = nil E2E_BAG_TOOLTIPS["0:2"] = nil end""")
+    lua3.globals().E2E_ADVANCE(7205)
+    check(len(L(ev(lua3, "function(ns) return ns.loot.recoverableBagItems() end", ns3))) == 0,
+          label, "R34 BoP items older than 2 hours are expired and not offered")
+
+    # --- 4. No double recording: reclaim auto-captured row from member who looted it, and skip already-decided items ---
+    lua4, ns4 = setup_onyxia_group_loot()
+    F.set_raid(lua4, ml=True)
+    ev(lua4, """function(ns)
+      E2E_ML_RAID = nil
+      E2E_FIRE("ENCOUNTER_END", 1084, "Onyxia", 1, 40, 1)
+      local lCape = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r"
+      local lSulf = "|cffff8000|Hitem:17182::::::::60:::::|h[Sulfuras, Hand of Ragnaros]|h|r"
+      E2E_LOOT = {
+        { item = 17107, name = "Dragon's Blood Cape", quality = 4, icon = 133767, link = lCape },
+        { item = 17182, name = "Sulfuras, Hand of Ragnaros", quality = 5, icon = 133053, link = lSulf },
+      }
+      E2E_FIRE("LOOT_OPENED")
+      -- Cape was auto-recorded as received by Testaxe with NO ML decision; Sulfuras was explicitly decided via Council.
+      local s = ns.loot.current()
+      ns.ml.council(s.rows[2].k, "Testblade")
+      E2E_FIRE("CHAT_MSG_LOOT", "Testaxe receives loot: " .. lCape .. ".")
+      E2E_FIRE("CHAT_MSG_LOOT", "Testblade receives loot: " .. lSulf .. ".")
+      E2E_FIRE("LOOT_CLOSED")
+      -- Testaxe trades Cape back to ML -> should reclaim the existing row instead of double recording!
+      E2E_NPC_NAME = "Testaxe"
+      E2E_TARGET_TRADE = { [1] = { link = lCape, name = "Dragon's Blood Cape", icon = 133767, quality = 4 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_BAGS[0][1] = { itemID = 17107, hyperlink = lCape, stackCount = 1, isLocked = false }
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+      -- Testblade trades already-decided Sulfuras -> must NOT be offered as unqueued drop!
+      E2E_NPC_NAME = "Testblade"
+      E2E_TARGET_TRADE = { [1] = { link = lSulf, name = "Sulfuras, Hand of Ragnaros", icon = 133053, quality = 5 } }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_BAGS[0][2] = { itemID = 17182, hyperlink = lSulf, stackCount = 1, isLocked = false }
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+    end""", ns4)
+    rec4 = L(ev(lua4, "function(ns) return ns.loot.recoverableBagItems() end", ns4))
+    check(len(rec4) == 1 and rec4[0]["itemId"] == F.CAPE,
+          label, "R34 offers undecided auto-captured item for reclaim and excludes already-decided item", rec4)
+    ev(lua4, "function(ns) assert(ns.loot.queueAllBagItems() == 1) end", ns4)
+    rows4 = L(ev(lua4, """function(ns)
+      local out = {}
+      for _, r in ipairs(ns.loot.current().rows) do
+        out[#out + 1] = { item = r.item, winner = r.winner, decision = r.decision, inBags = r.inBags }
+      end
+      return out
+    end""", ns4))
+    check(len(rows4) == 2 and rows4[0]["item"] == F.CAPE and rows4[0].get("winner") is None and rows4[0].get("inBags") is True
+          and rows4[1]["item"] == F.SULFURAS and rows4[1].get("decision") == "council",
+          label, "R34 reclaims existing row without double recording", rows4)
+
+    # Dismissing a candidate stops offering it.
+    lua5, ns5 = setup_onyxia_group_loot()
+    lua5.globals().E2E_FIRE("ENCOUNTER_END", 1084, "Onyxia", 1, 40, 1)
+    ev(lua5, """function()
+      local lBelt = "|cffa335ee|Hitem:19137::::::::60:::::|h[Onslaught Girdle]|h|r"
+      E2E_FIRE("CHAT_MSG_LOOT", "You receive loot: " .. lBelt .. ".")
+      E2E_BAGS[0][1] = { itemID = 19137, hyperlink = lBelt, stackCount = 1, isLocked = false }
+    end""")
+    rec5 = L(ev(lua5, "function(ns) return ns.loot.recoverableBagItems() end", ns5))
+    check(len(rec5) == 1, label, "R34 dismiss setup")
+    check(ev(lua5, "function(ns, id) return ns.loot.dismissBagCandidate(id) end", ns5, rec5[0]["id"]) is True,
+          label, "R34 dismissBagCandidate returns true")
+    check(len(L(ev(lua5, "function(ns) return ns.loot.recoverableBagItems() end", ns5))) == 0,
+          label, "R34 dismissed candidate no longer offered")
+
+
 TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, r8_priority, r9_bank, r10_popup_only_ml,
          r11_comms, r12_roll_time, r13_loot_v2, r14_relay, r15_review, r16_settings,
          r17_skip_order, r18_loot_review_ml, r19_guild_eligibility, r20_forever_loot_method,
@@ -3133,7 +3539,8 @@ TESTS = [r1_line, r2_single, r3_tie, r4_pass, r5_override, r6_msos, r7_council, 
          r27_auto_trade_slotting_and_completion, r28_space_names_and_self_loot_races,
          r29_in_bag_msos_award_and_recipes, r30_in_bag_timer_expiry,
          r31_msos_surname_trade_and_reconcile, r32_msos_popup_delivery_and_timer_stop,
-         r33_skip_unusable_rolls, r33_change_decided_before_given, r33_announce_single_and_early_close]
+         r33_skip_unusable_rolls, r33_change_decided_before_given, r33_announce_single_and_early_close,
+         r34_traded_boss_loot_queue]
 
 
 def main():

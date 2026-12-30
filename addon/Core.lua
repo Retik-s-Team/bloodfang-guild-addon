@@ -625,8 +625,11 @@ ns.on("ADDON_LOADED", function(name)
   d.chars, d.outbox, d.settings = d.chars or {}, d.outbox or {}, d.settings or {}
   d.toons, d.relay, d.verified = d.toons or {}, d.relay or {}, d.verified or {}
   d.feedCache = d.feedCache or { guild = {}, chars = {} }
-  d.loot = d.loot or { sessions = {}, bagQueue = {} }
+  d.loot = d.loot or { sessions = {}, bagQueue = {}, recentKills = {}, recentDrops = {}, dismissedBag = {} }
   d.loot.bagQueue = d.loot.bagQueue or {}
+  d.loot.recentKills = d.loot.recentKills or {}
+  d.loot.recentDrops = d.loot.recentDrops or {}
+  d.loot.dismissedBag = d.loot.dismissedBag or {}
   d.repairWarn = d.repairWarn or {}
   d.versionAudit = d.versionAudit or {}
   if type(d.account) ~= "string" or not d.account:match("^%x+$") then d.account = newAccountId() end

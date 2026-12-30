@@ -7580,11 +7580,207 @@ def t_this_raid_clear_uploaded(label):
           label, "disbanded before upload: Review & send still shows session ready to send")
 
 
+def t_ml_traded_boss_loot_ui(label):
+    """UI & layout test for traded/group-looted boss items: Loot tab banner, pre-ML guidance, auto-open on ML switch,
+    Add / Add all / Dismiss buttons, long names, item tooltips, and /cmd loot add."""
+    t_now = F.T_LOOT
+    t_feed = t_now - 3 * F.HOUR
+    raids = [{
+        "group": 1,
+        "name": "Raid Night",
+        "instance": "Onyxia's Lair",
+        "size": 40,
+        "mode": "open",
+        "kind": "one_off",
+        "oneOff": None,
+        "nights": [],
+        "next": [{
+            "event": "ev-ony",
+            "start": t_now - 1800,
+            "end": t_now + 7200,
+            "cancelled": False,
+        }],
+        "counts": {},
+    }]
+    secs = [
+        F.section("chars", "guild", t_feed, F.guild_chars()),
+        F.section("raids", "guild", t_feed, {"raids": raids}),
+        F.section("wishlists", "guild", t_feed, F.wishlists()),
+    ]
+    lua, ns = harness.new(label, t0=t_now, feed_lua=F.golden.feed_lua(F.signing.feed(secs, t_feed)), strict=True)
+    harness.enter_raid(lua, "Onyxia's Lair", 249)
+    harness.login(lua)
+    ev(lua, "function(ns) ns.feed.verifyNow() end", ns)
+    ev(lua, """function(ns)
+      E2E_RAID = {
+        { "Testchar", "MAGE", E2E_GUID, 2, false },
+        { "Testlongsurname Member", "WARRIOR", "Player-4395-00000021", 0, false },
+        { "Testblade", "ROGUE", "Player-4395-00000003", 0, false },
+      }
+      E2E_LOOT_METHOD = "group"
+      E2E_ML_PARTY = nil
+      E2E_ML_RAID = nil
+      E2E_LEADER = true
+      E2E_ITEMS = {
+        [17107] = { "Dragon's Blood Cape", 4, 133767, 1 },
+        [16799] = { "Arcanist Bindings", 4, 132609, 2 },
+      }
+      E2E_BAGS = { [0] = {} }
+      E2E_TARGET_TRADE = {}
+      E2E_NPC_NAME = nil
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+      }
+      GetTradeTargetItemLink = function(s) return E2E_TARGET_TRADE[s] and E2E_TARGET_TRADE[s].link end
+      GetTradeTargetItemInfo = function(s)
+        local x = E2E_TARGET_TRADE[s]
+        if x then return x.name, x.icon, x.qty or 1, x.quality end
+      end
+      local origUnitName = UnitName
+      UnitName = function(u)
+        if u == "npc" then return E2E_NPC_NAME end
+        return origUnitName(u)
+      end
+      -- Boss killed under Group Loot; long-surnamed member trades both items to RL.
+      E2E_FIRE("ENCOUNTER_END", 1084, "Onyxia", 1, 40, 1)
+      local lCape = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r"
+      local lBind = "|cffa335ee|Hitem:16799::::::::60:::::|h[Arcanist Bindings]|h|r"
+      E2E_FIRE("CHAT_MSG_LOOT", "Testlongsurname Member receives loot: " .. lCape .. ".")
+      E2E_FIRE("CHAT_MSG_LOOT", "Testlongsurname Member receives loot: " .. lBind .. ".")
+      E2E_NPC_NAME = "Testlongsurname Member"
+      E2E_TARGET_TRADE = {
+        [1] = { link = lCape, name = "Dragon's Blood Cape", icon = 133767, quality = 4 },
+        [2] = { link = lBind, name = "Arcanist Bindings", icon = 132609, quality = 4 },
+      }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_BAGS[0][1] = { itemID = 17107, hyperlink = lCape, stackCount = 1, isLocked = false }
+      E2E_BAGS[0][2] = { itemID = 16799, hyperlink = lBind, stackCount = 1, isLocked = false }
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+    end""", ns)
+
+    # 1. Before switching to Master Loot: Loot > This raid banner prompts to switch to Master Loot; /ga loot shows disabled Add buttons + tooltip.
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(shown(body(ns, "bagBanner")), label, "traded-ui Loot banner shown before ML switch")
+    check("Onyxia" in text(body(ns, "bagBannerText")) and "Master Loot" in text(body(ns, "bagBannerText")),
+          label, "traded-ui pre-ML banner text", text(body(ns, "bagBannerText")))
+    check(not text_problems(lua, ns), label, "traded-ui Loot tab pre-ML text_problems", text_problems(lua, ns))
+
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot') end")
+    bp = ns.ui.bagPopup
+    check(bp is not None and shown(bp), label, "traded-ui /ga loot opens bagPopup")
+    check(bagw(ns, "recGate") is not None and shown(bagw(ns, "recGate")), label, "traded-ui pre-ML guidance banner shown")
+    add_all = bagw(ns, "recAddAll")
+    add1 = bagw(ns, "br1Add")
+    check(add_all is not None and not add_all.IsEnabled(add_all) and add1 is not None and not add1.IsEnabled(add1),
+          label, "traded-ui Add buttons disabled before ML switch")
+    # Item tooltip works on recoverable item row.
+    tip_hit = bagw(ns, "br1Tip")
+    check(tip_hit is not None, label, "traded-ui item tooltip hitbox present")
+    lua.globals().E2E_ENTER(tip_hit)
+    check(lua.globals().GameTooltip.IsShown(lua.globals().GameTooltip), label, "traded-ui item tooltip opens on hover")
+    lua.globals().E2E_LEAVE(tip_hit)
+    # Non-overlap check on row 1 (item name vs Add vs Dismiss) and zero text_problems even with long name & surname!
+    r_n1 = rect(lua, bagw(ns, "br1N"))
+    r_a1 = rect(lua, add1)
+    r_x1 = rect(lua, bagw(ns, "br1Dismiss"))
+    check(r_n1[0] + r_n1[2] <= r_a1[0] - 4 and r_a1[0] + r_a1[2] <= r_x1[0] - 2
+          and not rects_overlap(r_n1, r_a1) and not rects_overlap(r_a1, r_x1),
+          label, "traded-ui row 1 no overlap", r_n1, r_a1, r_x1)
+    check(not text_problems(lua, ns), label, "traded-ui bagPopup pre-ML text_problems", text_problems(lua, ns))
+
+    # 2. Switch to Master Loot while bagPopup is closed -> auto-opens bagPopup on Decide tab with enabled Add buttons!
+    ns.ui.hideBagQueue()
+    ev(lua, """function()
+      E2E_LOOT_METHOD = "master"
+      E2E_ML_PARTY = 0
+      E2E_ML_RAID = 1
+      E2E_RAID[1][5] = true
+      E2E_FIRE("PARTY_LOOT_METHOD_CHANGED")
+    end""")
+    check(shown(bp) and bagw(ns, "recAddAll").IsEnabled(bagw(ns, "recAddAll")),
+          label, "traded-ui switching to ML auto-opens bagPopup with enabled Add all button")
+    check(bagw(ns, "recGate") is None or not shown(bagw(ns, "recGate")),
+          label, "traded-ui pre-ML banner disappears once ML is on")
+    check(not text_problems(lua, ns), label, "traded-ui bagPopup post-ML text_problems", text_problems(lua, ns))
+
+    # Click single Add on item 1 -> item 1 moves to Decide · 1, item 2 stays under BOSS LOOT IN YOUR BAGS below!
+    click(bagw(ns, "br1Add"))
+    check(text(bagw(ns, "tabDecide")) == "Decide · 1" and bagw(ns, "br1Add") is not None and shown(bagw(ns, "br1Add")),
+          label, "traded-ui single Add moves 1 item to Decide and keeps remaining candidate visible")
+    check(not text_problems(lua, ns), label, "traded-ui mixed Decide + recoverable text_problems", text_problems(lua, ns))
+
+    # Click Add all to queue for remaining item -> moves to Decide · 2, recoverable section disappears!
+    click(bagw(ns, "recAddAll"))
+    check(text(bagw(ns, "tabDecide")) == "Decide · 2" and (bagw(ns, "recAddAll") is None or not shown(bagw(ns, "recAddAll"))),
+          label, "traded-ui Add all to queue moves remaining item to Decide")
+    check(not text_problems(lua, ns), label, "traded-ui after Add all text_problems", text_problems(lua, ns))
+
+    # 3. Verify Loot > This raid "Add to loot queue" button & /ga loot add & Dismiss button.
+    ev(lua, """function(ns)
+      ns.ui.hideBagQueue()
+      local s = ns.loot.current()
+      ns.loot.deleteSession(s.id)
+      local lCape = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r"
+      local lBind = "|cffa335ee|Hitem:16799::::::::60:::::|h[Arcanist Bindings]|h|r"
+      E2E_NPC_NAME = "Testlongsurname Member"
+      E2E_TARGET_TRADE = {
+        [1] = { link = lCape, name = "Dragon's Blood Cape", icon = 133767, quality = 4 },
+      }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+    end""", ns)
+    ns.ui.hideBagQueue()
+    ns.ui.show("loot", lua.table_from({"tab": "raid"}))
+    check(text(body(ns, "bagBannerBtn").label) == "Add to loot queue",
+          label, "traded-ui Loot tab banner shows Add to loot queue when ML is on", text(body(ns, "bagBannerBtn").label))
+    click(body(ns, "bagBannerBtn"))
+    check(shown(bp) and text(bagw(ns, "tabDecide")) == "Decide · 1",
+          label, "traded-ui clicking Add to loot queue on Loot tab queues and opens Decide")
+
+    # 4. Verify Dismiss ("x") button removes a candidate and "/ga loot add" queues remaining items and opens Decide.
+    ev(lua, """function(ns)
+      ns.ui.hideBagQueue()
+      local s = ns.loot.current()
+      ns.loot.deleteSession(s.id)
+      local lCape = "|cffa335ee|Hitem:17107::::::::60:::::|h[Dragon's Blood Cape]|h|r"
+      local lBind = "|cffa335ee|Hitem:16799::::::::60:::::|h[Arcanist Bindings]|h|r"
+      E2E_FIRE("CHAT_MSG_LOOT", "Testlongsurname Member receives loot: " .. lBind .. ".")
+      E2E_NPC_NAME = "Testlongsurname Member"
+      E2E_TARGET_TRADE = {
+        [1] = { link = lCape, name = "Dragon's Blood Cape", icon = 133767, quality = 4 },
+        [2] = { link = lBind, name = "Arcanist Bindings", icon = 132609, quality = 4 },
+      }
+      E2E_FIRE("TRADE_SHOW")
+      E2E_FIRE("TRADE_TARGET_ITEM_CHANGED", 1)
+      E2E_FIRE("TRADE_ACCEPT_UPDATE", 1, 1)
+      E2E_FIRE("TRADE_CLOSED")
+    end""", ns)
+    check(shown(bp) and bagw(ns, "br1Dismiss") is not None and shown(bagw(ns, "br1Dismiss"))
+          and bagw(ns, "br2Dismiss") is not None and shown(bagw(ns, "br2Dismiss")),
+          label, "traded-ui both candidates shown before dismiss")
+    click(bagw(ns, "br1Dismiss"))
+    check((bagw(ns, "br2Dismiss") is None or not shown(bagw(ns, "br2Dismiss")))
+          and bagw(ns, "br1Add") is not None and shown(bagw(ns, "br1Add")),
+          label, "traded-ui Dismiss removes one candidate and leaves the other")
+    ns.ui.hideBagQueue()
+    ev(lua, "function() SlashCmdList[next(SlashCmdList)]('loot add') end")
+    check(shown(bp) and text(bagw(ns, "tabDecide")) == "Decide · 1",
+          label, "traded-ui /ga loot add queues remaining candidate and opens Decide")
+    check(not text_problems(lua, ns), label, "traded-ui after /ga loot add text_problems", text_problems(lua, ns))
+    check(not errors(ns), label, "traded-ui zero UI errors", errors(ns))
+
+
 TESTS = [t_fixtures, t_window_size_stable, t_chrome, t_sync_now, t_sync_now_secure_reload, t_own_dialogs, t_resize_grip, t_scale_migration, t_home, t_home_full, t_home_next_raid_count_line, t_instance_icons, t_roleless_flag, t_sync_fresh_chip_padding, t_review_stat_padding, t_first_run, t_characters,
          t_characters_merged, t_characters_merged_local_unchanged, t_characters_merged_main, t_characters_no_feed,
          t_link, t_link_url, t_close_buttons, t_loot_model, t_loot_raid_instance, t_review_no_raid, t_page_error_keeps_window, t_sync_freshness, t_role_counts, t_role_counts_roster_header, t_role_counts_golden, t_signup_role, t_signup_role_char, t_signup_dps_type, t_roster_roles_dps, t_roster_role_icons, t_raids, t_all_raids_long_names, t_loot, t_loot_table_columns, t_this_raid_edit_button, t_this_raid_edit_no_override, t_this_raid_clear_uploaded, t_history_edit_officer, t_history_edit_fallback_and_refusal, t_history_edit_panel_layout, t_review_send, t_popup_toast, t_sync_page, t_sync_retry_view, t_settings,
          t_first_run_pages, t_text_fits, t_text_spots, t_tooltip_scale, t_scale_model, t_no_leftovers, t_no_bottom_close,
-         t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
+         t_ml_popup, t_ml_popup_decided_layout, t_ml_popup_change_decided, t_ml_frame_backdrop, t_ml_bag_loot_popup_and_dialog, t_ml_bag_loot_auto_open_and_space_winner, t_ml_bag_msos_award_and_recipe, t_ml_bag_timer_expiry, t_ml_traded_boss_loot_ui, t_ml_priest_warlock_popup_and_timer, t_ml_rounds, t_ml_prompt, t_ml_tracker, t_ml_edit_and_rolls, t_ml_skip_reason, t_ml_review, t_ml_settings, t_ml_fixes_pr51, t_ml_bind_and_dismiss,
          t_item_tooltip_helper_priority, t_item_tooltips_popups, t_item_tooltips_loot_window,
          t_minimap_button, t_minimap_drag, t_minimap_clicks, t_minimap_setting, t_minimap_guards,
          t_button_styles, t_static_raids, t_fonts, t_card_subtitle, t_small_text, t_side_status,

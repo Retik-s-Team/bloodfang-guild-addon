@@ -27,6 +27,7 @@ local rpMoved = false
 local lootPopWasOpen = false
 local pendingAutoOpenAfterClose = nil
 local lastBagDecidedSeq = 0
+local lastBagRecoverSeq = 0
 local ticker
 
 local function scale(f) f:SetScale(UI.baseScale() * UI.userScale()) end
@@ -1190,7 +1191,105 @@ local function drawBagItem(c, st, entry, y)
   return y + 58
 end
 
-local function drawBagDecide(c, pending, decided, y, iw)
+local function recoverableMeta(cand)
+  local parts = {}
+  if cand.boss and cand.boss ~= "" then parts[#parts + 1] = cand.boss end
+  if cand.tradedFrom and cand.tradedFrom ~= "" then
+    parts[#parts + 1] = "Traded by " .. cand.tradedFrom
+  elseif cand.source == "self-loot" then
+    parts[#parts + 1] = "Looted before Master Loot"
+  elseif cand.source == "bag-bop-timer" then
+    parts[#parts + 1] = "Tradeable in your bags"
+  end
+  if cand.isBoP and cand.timeLeftText then
+    parts[#parts + 1] = cand.timeLeftText .. " left to trade"
+  end
+  return table.concat(parts, " · ")
+end
+
+local function drawRecoverableSection(c, recoverable, y, iw, isTop)
+  if not recoverable or #recoverable == 0 then return y end
+  if not isTop then
+    c:rect("recTop", 0, y, BW, 2, "edge2", 1, "BACKGROUND", 2)
+    y = y + 10
+  else
+    y = y + 10
+  end
+  local gateOk, gateWhy = api("loot", "gate")
+  if not gateOk then
+    local head = gateWhy == "no-master" and "Switch to Master Loot to add these items."
+      or (gateWhy == "not-ml" and "Only the master looter can add these items."
+      or "Boss loot in your bags.")
+    local sub = gateWhy == "no-master"
+      and "Once loot method is Master Loot and you are the master looter, add them to run wishlist rolls, MS / OS rolls and trades."
+      or "You must be the master looter in a scheduled guild raid to add items to the loot queue."
+    local _, bh = c:banner("recGate", 12, y, iw, "info", head, sub)
+    y = y + bh + 10
+  end
+  local _, allW = c:button("recAddAll", BW - 12, y, "Add all to queue", {
+    variant = gateOk and "pri" or "ghost",
+    sm = true,
+    right = true,
+    mid = 26,
+    disabled = not gateOk,
+    onClick = function()
+      api("loot", "queueAllBagItems")
+      UI.drawBagQueue()
+    end,
+  })
+  c:text("recSec", "BOSS LOOT IN YOUR BAGS", 12, y, { size = 10.5, color = "gold", mid = 26, w = math.max(80, iw - allW - 10) })
+  y = y + 30
+  c:hline("recSecLine", 12, y, iw)
+  y = y + 2
+  for i, cand in ipairs(recoverable) do
+    local key = "br" .. i
+    local cid = cand.id
+    c:icon(key .. "Ic", 12, y + 8, 22, cand.icon or K.TEX.question)
+    local _, xw = c:button(key .. "Dismiss", BW - 12, y + 8, "x", {
+      variant = "ghost",
+      w = 22,
+      h = 22,
+      right = true,
+      close = true,
+      onClick = function()
+        api("loot", "dismissBagCandidate", cid)
+        UI.drawBagQueue()
+      end,
+    })
+    local _, aw = c:button(key .. "Add", BW - 12 - xw - 6, y + 8, "Add", {
+      variant = gateOk and "pri" or "ghost",
+      sm = true,
+      right = true,
+      disabled = not gateOk,
+      onClick = function()
+        api("loot", "queueBagItem", cid)
+        UI.drawBagQueue()
+      end,
+    })
+    local rightEdge = BW - 12 - xw - 6 - aw - 10
+    local nameW = math.max(60, rightEdge - 42)
+    c:text(key .. "N", "[" .. (cand.itemName or "?") .. "]", 42, y + 6, { size = 13, color = K.qualityHex(cand.quality), mid = 22, w = nameW })
+    local meta = recoverableMeta(cand)
+    local metaH = 0
+    if meta ~= "" then
+      local mf = c:text(key .. "Meta", meta, 42, y + 28, { size = 11.5, color = "ink3", w = iw - 30, wrap = true })
+      metaH = math.ceil(mf:GetHeight())
+    end
+    local rowH = math.max(46, 30 + metaH + 6)
+    c:itemHit(key .. "Tip", 12, y + 6, 30 + nameW, rowH - 10, {
+      inBag = true,
+      link = cand.itemLink,
+      item = cand.itemId,
+      name = cand.itemName,
+      quality = cand.quality,
+    })
+    c:hline(key .. "Line", 0, y + rowH - 1, BW)
+    y = y + rowH
+  end
+  return y
+end
+
+local function drawBagDecide(c, pending, decided, recoverable, y, iw)
   local cur
   for _, e in ipairs(pending) do if e.id == bagSel then cur = e break end end
   cur = cur or pending[1]
@@ -1201,6 +1300,7 @@ local function drawBagDecide(c, pending, decided, y, iw)
     redraw = UI.drawBagQueue,
     onOverride = function(k) bagOvr = { k = k, reason = "" } UI.drawBagQueue() end,
   }
+  local recDrawnAtTop = false
   if cur then
     y = drawBagItem(c, st, cur, y)
     if st then
@@ -1228,6 +1328,9 @@ local function drawBagDecide(c, pending, decided, y, iw)
       c:button("tracker", BW - 12, y, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = function() UI.show("loot") end })
       y = y + 32
     end
+  elseif #(recoverable or {}) > 0 then
+    y = drawRecoverableSection(c, recoverable, y, iw, true)
+    recDrawnAtTop = true
   elseif #decided > 0 then
     local _, h = c:banner("allDone", 12, y + 10, iw, "ok", "All held items decided.", "Switch to Ready to trade to hand them out.",
       { action = "Ready to trade", onAction = function() bagTab = "trade" UI.drawBagQueue() end })
@@ -1281,6 +1384,9 @@ local function drawBagDecide(c, pending, decided, y, iw)
       c:hline(key .. "Line", 0, y + 37, BW)
       y = y + 38
     end
+  end
+  if not recDrawnAtTop and #(recoverable or {}) > 0 then
+    y = drawRecoverableSection(c, recoverable, y, iw, false)
   end
   return y, st
 end
@@ -1377,7 +1483,8 @@ function UI.drawBagQueue()
   if not bagPop or not bagPop:IsShown() then return end
   local pending = api("loot", "bagQueue", "pending") or {}
   local decided = api("loot", "bagQueue", "decided") or {}
-  if #pending + #decided > 0 then
+  local recoverable = api("loot", "recoverableBagItems") or {}
+  if #pending + #decided + #recoverable > 0 then
     bagPopHadItems = true
   elseif bagPopHadItems then
     bagPopHadItems = false
@@ -1389,12 +1496,12 @@ function UI.drawBagQueue()
   local c = bagPop.c
   c:begin()
   local iw = BW - 24
-  if #pending > 0 then
+  if #pending > 0 or #recoverable > 0 then
     manualEmptyDecide = false
   elseif #decided > 0 and bagTab == "decide" and not manualEmptyDecide then
     bagTab = "trade"
   end
-  bagTab = bagTab or (#pending > 0 and "decide" or (#decided > 0 and "trade" or "decide"))
+  bagTab = bagTab or ((#pending > 0 or #recoverable > 0) and "decide" or (#decided > 0 and "trade" or "decide"))
 
   c:icon("logo", 12, 11, 18, K.brandIcon(), { noBorder = true })
   c:text("title", "Loot in your bags", 38, 10, { size = 14, color = "gold", mid = 20 })
@@ -1416,7 +1523,7 @@ function UI.drawBagQueue()
     local tid = t.id
     c:hit(key .. "Hit", tx, 41, tw, 34, function()
       bagTab = tid
-      manualEmptyDecide = (tid == "decide" and #pending == 0 and #decided > 0)
+      manualEmptyDecide = (tid == "decide" and #pending == 0 and #recoverable == 0 and #decided > 0)
       bagOvr = nil
       UI.drawBagQueue()
     end)
@@ -1429,7 +1536,7 @@ function UI.drawBagQueue()
   if bagTab == "trade" then
     y = drawBagTrade(c, y, iw)
   else
-    y, st = drawBagDecide(c, pending, decided, y, iw)
+    y, st = drawBagDecide(c, pending, decided, recoverable, y, iw)
   end
 
   local ovEnd
@@ -1456,12 +1563,13 @@ end
 function UI.showBagQueue(tab)
   buildBagPopup()
   local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
-  bagPopHadItems = ((counts.pending or 0) + (counts.decided or 0)) > 0
+  local rec = api("loot", "recoverableBagItems") or {}
+  bagPopHadItems = ((counts.pending or 0) + (counts.decided or 0) + #rec) > 0
   if tab == "decide" or tab == "trade" then
     bagTab = tab
-    manualEmptyDecide = (tab == "decide" and (counts.pending or 0) == 0 and (counts.decided or 0) > 0)
+    manualEmptyDecide = (tab == "decide" and (counts.pending or 0) == 0 and #rec == 0 and (counts.decided or 0) > 0)
   else
-    bagTab = (counts.pending or 0) > 0 and "decide" or ((counts.decided or 0) > 0 and "trade" or "decide")
+    bagTab = ((counts.pending or 0) > 0 or #rec > 0) and "decide" or ((counts.decided or 0) > 0 and "trade" or "decide")
     manualEmptyDecide = false
   end
   bagOvr = nil
@@ -1687,6 +1795,7 @@ local function hook()
   if hooked or not ns.loot then return end
   hooked = true
   lastBagDecidedSeq = api("loot", "bagDecidedSeq") or 0
+  lastBagRecoverSeq = api("loot", "bagRecoverSeq") or 0
   if type(ns.loot.onToast) == "table" then table.insert(ns.loot.onToast, function(text, r) UI.showToast(text, r) end) end
   if type(ns.loot.onChange) == "table" then
     table.insert(ns.loot.onChange, function()
@@ -1700,8 +1809,15 @@ local function hook()
         lastBagDecidedSeq = seq
         manualEmptyDecide = false
       end
+      local rseq = api("loot", "bagRecoverSeq") or 0
+      local newlyRecoverable = rseq > lastBagRecoverSeq
+      if newlyRecoverable then
+        lastBagRecoverSeq = rseq
+        manualEmptyDecide = false
+      end
       local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
       local corpseOpen = (pop ~= nil and pop:IsShown()) and true or false
+      local inCombat = (InCombatLockdown and InCombatLockdown() == true) and true or false
       if pendingAutoOpenAfterClose and not corpseOpen then
         if clock() - pendingAutoOpenAfterClose <= 15 then
           if (counts.pending or 0) > 0 then
@@ -1713,6 +1829,11 @@ local function hook()
           end
         else
           pendingAutoOpenAfterClose = nil
+        end
+      elseif newlyRecoverable and not corpseOpen and not inCombat and api("loot", "gate") == true then
+        local rec = api("loot", "recoverableBagItems") or {}
+        if #rec > 0 and not (bagPop and bagPop:IsShown()) then
+          pcall(UI.showBagQueue, "decide")
         end
       elseif newlyDecided and not corpseOpen and (counts.pending or 0) == 0 and (counts.decided or 0) > 0 then
         if not (bagPop and bagPop:IsShown()) then
@@ -1732,7 +1853,10 @@ UI.hookPopup = hook
 if ns.commands then
   ns.commands.loot = function(arg)
     local a = (arg or ""):lower()
-    if a == "trade" or a == "ready" then
+    if a == "add" or a == "queue" then
+      if api("loot", "gate") == true then api("loot", "queueAllBagItems") end
+      UI.showBagQueue("decide")
+    elseif a == "trade" or a == "ready" then
       UI.showBagQueue("trade")
     elseif a == "decide" then
       UI.showBagQueue("decide")
@@ -1764,6 +1888,9 @@ if ns.on then
   end)
   ns.on("GET_ITEM_INFO_RECEIVED", function()
     if pop and pop:IsShown() then pcall(UI.drawPopup) end
+    if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
+  end)
+  ns.on("BAG_UPDATE_DELAYED", function()
     if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
   end)
   ns.on("LOOT_CLOSED", function()
