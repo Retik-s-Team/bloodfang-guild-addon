@@ -346,14 +346,75 @@ local function refresh()
   if UI.shown and UI.shown() and UI.current == "raids" and UI.state("raids").view == "roster" then UI.redraw() end
 end
 
+-- One-shot loot setup after Invite all converts a party to a raid: sets Master Looter to the player, then sets the
+-- loot threshold to Rare (3) once master loot settles. Never fights a later manual change; clears if conversion fails,
+-- times out, leadership changes, or the player leaves the group.
+local pendingRaidLoot
+local LOOT_SETTLE_WAIT = 5
+local function setLootMethodFn() return SetLootMethod or (C_PartyInfo and C_PartyInfo.SetLootMethod) end
+local function setLootThresholdFn() return SetLootThreshold or (C_PartyInfo and C_PartyInfo.SetLootThreshold) end
+local function currentLootMethod()
+  if ns.getLootMethod then return (ns.getLootMethod()) end
+  if type(GetLootMethod) == "function" then
+    local ok, m = pcall(GetLootMethod)
+    if ok and not ns.unusable(m) then return m end
+  end
+end
+local function applyPendingRaidLoot()
+  local p = pendingRaidLoot
+  if not p then return end
+  if not inGroup() or not isLeader() then pendingRaidLoot = nil return end
+  if p.stage == "wait_raid" then
+    if now() - (p.armedAt or 0) > INVITE_WAIT then pendingRaidLoot = nil return end
+    if not inRaid() then return end
+    local me = unitName("player")
+    local setMethod = setLootMethodFn()
+    if not readable(me) or type(setMethod) ~= "function" then pendingRaidLoot = nil return end
+    local ok = pcall(setMethod, "master", me)
+    if not ok then pendingRaidLoot = nil return end
+    p.stage = "wait_master"
+    p.masterSentAt = now()
+    if currentLootMethod() == "master" then
+      local setThresh = setLootThresholdFn()
+      pendingRaidLoot = nil
+      if type(setThresh) == "function" then pcall(setThresh, 3) end
+      return
+    end
+    if C_Timer and type(C_Timer.After) == "function" then
+      local token = p
+      C_Timer.After(0.5, function() if pendingRaidLoot == token then applyPendingRaidLoot() end end)
+      C_Timer.After(LOOT_SETTLE_WAIT, function() if pendingRaidLoot == token then pendingRaidLoot = nil end end)
+    end
+    return
+  end
+  if p.stage == "wait_master" then
+    if not inRaid() then pendingRaidLoot = nil return end
+    if currentLootMethod() == "master" then
+      local setThresh = setLootThresholdFn()
+      pendingRaidLoot = nil
+      if type(setThresh) == "function" then pcall(setThresh, 3) end
+      return
+    end
+    if now() - (p.masterSentAt or 0) >= LOOT_SETTLE_WAIT then
+      pendingRaidLoot = nil
+    end
+  end
+end
+function UI.pendingRaidLoot() return pendingRaidLoot end
+
 -- Asks the client to turn the party into a raid. Returns true when it did, else prints what the player can do.
 local CONVERT_HELP = "Make the party a raid (right-click your portrait, Convert to Raid), then click Invite all again."
 local function convert()
   local f = convertFn()
   if inCombat() then ns.print("Invite all: a party can't become a raid in combat. Click Invite all again after the fight.") return false end
   if not f or not isLeader() then ns.print("Invite all: only the party leader can make it a raid. " .. CONVERT_HELP) return false end
+  local wasInRaid = inRaid()
   local ok, err = pcall(f)
   if not ok then ns.print("Invite all: the party couldn't be made a raid (" .. tostring(err) .. "). " .. CONVERT_HELP) return false end
+  if not wasInRaid then
+    pendingRaidLoot = { stage = "wait_raid", armedAt = now() }
+    if inRaid() then applyPendingRaidLoot() end
+  end
   return true
 end
 
@@ -397,6 +458,7 @@ end
 local function stop(msg)
   flushIntro(queue)
   queue = nil
+  if pendingRaidLoot and pendingRaidLoot.stage == "wait_raid" and not inRaid() then pendingRaidLoot = nil end
   if driver then driver:SetScript("OnUpdate", nil) end
   if msg then ns.print(msg) end
   refresh()
@@ -497,6 +559,7 @@ end
 
 local function toRaid(q)
   q.phase, q.at = "send", now()
+  applyPendingRaidLoot()
   prune(q)
   q.cap = q.done + math.max(0, RAID_MAX - groupSize())
   q.needRaid = false
@@ -1522,8 +1585,9 @@ local function redrawRoster()
   if UI.shown and UI.shown() and UI.current == "raids" and UI.state("raids").view == "roster" then UI.redraw() end
 end
 if ns.on then
-  ns.on("GROUP_ROSTER_UPDATE", function() onGroupChange() redrawRoster() end)
-  ns.on("PARTY_LEADER_CHANGED", redrawRoster)
+  ns.on("GROUP_ROSTER_UPDATE", function() applyPendingRaidLoot() onGroupChange() redrawRoster() end)
+  ns.on("PARTY_LEADER_CHANGED", function() applyPendingRaidLoot() redrawRoster() end)
+  ns.on("PARTY_LOOT_METHOD_CHANGED", applyPendingRaidLoot)
   ns.on("PLAYER_REGEN_ENABLED", onGroupChange)
   ns.on("CHAT_MSG_SYSTEM", onReply) -- returns at once outside a run and its few seconds after
   ns.on("GUILD_ROSTER_UPDATE", function() guild.dirty = true end)
