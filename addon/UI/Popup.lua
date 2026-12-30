@@ -12,7 +12,7 @@ local api = K.api
 local W = 500          -- the mockup popup's width
 local BW = 540         -- the in-bag decision & ready-to-trade dialog's width
 local RW = 460         -- the raider dialog's width
-local pop, bagPop, rp, toast
+local pop, bagPop, rp, cfPop, toast
 local sel              -- row k shown in the popup (nil: the first item that needs a decision)
 local ovr              -- the "Start the MS / OS roll anyway?" dialog: { k, reason }
 local chg              -- change-decided-item view: { k, destKind, destName, destClass, destRollKind, note, err }
@@ -24,9 +24,11 @@ local bagDockedToTrade = false
 local bagSavedPoint = nil
 local tradeFrameHooked = false
 local rpMoved = false
+local cfMoved = false
 local lootPopWasOpen = false
 local pendingAutoOpenAfterClose = nil
 local lastBagDecidedSeq = 0
+local lastBagRecoverSeq = 0
 local ticker
 
 local function scale(f) f:SetScale(UI.baseScale() * UI.userScale()) end
@@ -206,6 +208,185 @@ local function wrapText(c, key, str, x, y, w, o)
   return math.ceil(fs:GetHeight())
 end
 
+local function addonLabel()
+  local t = ns.title or ADDON
+  if type(t) ~= "string" or t == "" then return "the addon" end
+  if t:lower():find("addon", 1, true) then return "the " .. t end
+  return "the " .. t .. " addon"
+end
+
+local EQUIP_LABEL = {
+  INVTYPE_HEAD = "Head", INVTYPE_NECK = "Neck", INVTYPE_SHOULDER = "Shoulder", INVTYPE_BODY = "Shirt",
+  INVTYPE_CHEST = "Chest", INVTYPE_ROBE = "Chest", INVTYPE_WAIST = "Waist", INVTYPE_LEGS = "Legs",
+  INVTYPE_FEET = "Feet", INVTYPE_WRIST = "Wrist", INVTYPE_HAND = "Hands", INVTYPE_FINGER = "Finger",
+  INVTYPE_TRINKET = "Trinket", INVTYPE_CLOAK = "Back", INVTYPE_WEAPON = "One-Hand", INVTYPE_SHIELD = "Off Hand",
+  INVTYPE_2HWEAPON = "Two-Hand", INVTYPE_WEAPONMAINHAND = "Main Hand", INVTYPE_WEAPONOFFHAND = "Off Hand",
+  INVTYPE_HOLDABLE = "Held In Off-hand", INVTYPE_RANGED = "Ranged", INVTYPE_RANGEDRIGHT = "Ranged",
+  INVTYPE_THROWN = "Thrown", INVTYPE_RELIC = "Relic",
+}
+local SUBTYPE_SINGULAR = {
+  Staves = "Staff", Swords = "Sword", Axes = "Axe", Maces = "Mace", Daggers = "Dagger", Polearms = "Polearm",
+  Bows = "Bow", Crossbows = "Crossbow", Guns = "Gun", Wands = "Wand", Shields = "Shield",
+}
+local function itemSubtitle(item, link)
+  local parts = {}
+  if ns.getItemInfo then
+    local _, _, _, _, _, itype, isub, _, equipLoc = ns.getItemInfo(link or item)
+    if (not equipLoc or equipLoc == "") and item then
+      _, _, _, _, _, itype, isub, _, equipLoc = ns.getItemInfo(item)
+    end
+    local slot = equipLoc and equipLoc ~= "" and (_G[equipLoc] or EQUIP_LABEL[equipLoc]) or nil
+    if slot and slot ~= "" then parts[#parts + 1] = slot end
+    if type(isub) == "string" and isub ~= "" and isub:lower() ~= "misc" and isub:lower() ~= "miscellaneous" then
+      local sub = SUBTYPE_SINGULAR[isub] or isub
+      if not slot or sub:lower() ~= slot:lower() then parts[#parts + 1] = sub end
+    end
+  end
+  local bind = api("ml", "bindLabel", item, link)
+  if bind and bind ~= "" then parts[#parts + 1] = bind end
+  return #parts > 0 and table.concat(parts, " · ") or "Binds when picked up"
+end
+
+-- Banner shown above an active item after a pass moved it to the next candidate.
+local function drawPassNoticeBanner(c, notice, y, iw, key)
+  if not (notice and notice.kind == "passed" and notice.prevWinner) then return y end
+  local prev = K.paint(K.classHex(notice.prevClass), notice.prevWinner)
+  local bold = prev .. " passed."
+  local rest
+  if notice.via == "next-roll" and notice.winner then
+    local nxt = K.paint(K.classHex(notice.winnerClass), notice.winner)
+    rest = ("Moved to %s, the next-highest roller at rank %d."):format(nxt, notice.rank or 0)
+  elseif notice.via == "next-rank" and notice.winner then
+    local nxt = K.paint(K.classHex(notice.winnerClass), notice.winner)
+    rest = ("Moved to %s, the next wishlist rank (%d)."):format(nxt, notice.rank or 0)
+  elseif notice.via == "next-rank-roll" or notice.via == "tie-roll" then
+    rest = ("Started rank %d roll-off."):format(notice.rank or 0)
+  elseif notice.via == "msos" then
+    rest = "Everyone listed passed. MS / OS, bank, and disenchant are now open."
+  end
+  if not rest then return y end
+  local _, bh = c:banner(key or "passBan", 12, y + 8, iw, "info", bold, rest)
+  return y + bh + 8
+end
+
+-- Master looter waiting view when a wishlist award confirmation popup has been sent to the winner.
+local function drawConfirmPending(c, st, y, iw, pw, ctx)
+  pw = pw or W
+  local redraw = (ctx and ctx.redraw) or UI.drawPopup
+  local isBag = ctx and ctx.mode == "bag"
+  local cf = st.confirm
+  local k = st.k
+  local x = 12
+  -- Amber pending box (.pending)
+  local boxY = y
+  local px, piw = x + 10, iw - 20
+  local py = boxY + 10
+  local waitLabel = K.paint("warn", "Waiting for ") .. K.paint(K.classHex(cf.winnerClass), cf.winner)
+  c:text("cfWait", waitLabel, px, py, { size = 14, color = "warn", w = piw - 90 })
+  c:text("cfNoLimit", "No time limit", px + piw, py + 2, { size = 12, color = "ink3", right = true })
+  py = py + 22
+  local desc = isBag and "Popup sent. The item stays in your bags until a decision." or "Popup sent. The item stays on the corpse until a decision."
+  py = py + wrapText(c, "cfDesc", desc, px, py, piw, { size = 12, narrow = false, color = "ink2" }) + 10
+  local _, w1 = c:button("cfConfirm", px, py, "Confirm for them", {
+    variant = "gold", sm = true, onClick = function()
+      if api("ml", "confirmAccept", k) and not isBag then api("ml", "give", k) end
+      redraw()
+      if UI.drawConfirm then UI.drawConfirm() end
+    end,
+  })
+  c:button("cfPass", px + w1 + 8, py, "Pass for them", {
+    variant = "ghost", sm = true, onClick = function()
+      api("ml", "confirmPass", k)
+      redraw()
+      if UI.drawConfirm then UI.drawConfirm() end
+      UI.drawPrompt()
+    end,
+  })
+  local boxH = (py + 24 + 10) - boxY
+  c:box("cfBox", x, boxY, iw, boxH, { .96, .71, .18, .06 }, { .96, .71, .18, .35 }, { sub = -6 })
+  y = boxY + boxH + 12
+
+  -- WISHLIST ORDER table
+  y = c:sec("cfOrdSec", x, y, iw, "Wishlist order", "Next roller first, then next rank")
+  local xs, ws = K.cols(iw, { 66, "fr", 52, 134 }, 8, 8)
+  c:hline("cfOrdTop", x, y, iw)
+  c:text("cfHd1", "RANK", x + xs[1], y + 1, { size = 10.5, color = "ink3", mid = 24 })
+  c:text("cfHd2", "CHARACTER", x + xs[2], y + 1, { size = 10.5, color = "ink3", mid = 24 })
+  c:text("cfHd3", "ROLL", x + xs[3], y + 1, { size = 10.5, color = "ink3", mid = 24 })
+  c:text("cfHd4", "STATUS", x + iw - 8, y + 1, { size = 10.5, color = "ink3", right = true, mid = 24 })
+  c:hline("cfOrdHd", x, y + 25, iw)
+  y = y + 26
+  local order = st.confirmOrder or {}
+  for i, row in ipairs(order) do
+    local ry = y + (i - 1) * 32
+    local rk = "co" .. i
+    if row.current then c:rect(rk .. "Bg", x, ry, iw, 31, "bg3", 1, "BACKGROUND", -5) end
+    c:text(rk .. "R", tostring(row.rank or ""), x + xs[1], ry, { size = 13, narrow = true, color = "ink2", mid = 31 })
+    c:classIcon(rk .. "CI", x + xs[2], ry, 16, row.class, { mid = 31 })
+    c:text(rk .. "N", row.name or "?", x + xs[2] + 21, ry, { size = 12.5, color = K.classHex(row.class), mid = 31, w = math.max(40, ws[2] - 21) })
+    c:text(rk .. "Roll", row.roll and tostring(row.roll) or "—", x + xs[3], ry, { size = 13, narrow = true, color = "ink2", mid = 31 })
+    c:text(rk .. "St", row.status or "", x + iw - 8, ry, { size = 12.5, color = row.tone or "ink3", right = true, mid = 31 })
+    c:hline(rk .. "Line", x, ry + 31, iw)
+  end
+  y = y + #order * 32 + 12
+  return y
+end
+
+-- Compact waiting row in the secondary queue ("Also in your bags" or boss popup queue) for another item awaiting confirm.
+local function drawConfirmQueueRow(c, key, qst, itemInfo, y, pw, isBag, onOpen, redraw)
+  local qcf = qst.confirm
+  local k = qst.k
+  local iw = pw - 24
+  c:icon(key .. "Ic", 12, y + 8, 22, itemInfo.icon or K.TEX.question)
+  local waitStr = K.paint("warn", "Waiting for ") .. K.paint(K.classHex(qcf.winnerClass), qcf.winner)
+  local wf = c:text(key .. "Wait", waitStr, pw - 12, y + 8, { size = 12, color = "warn", right = true, mid = 22 })
+  local ww = math.ceil(wf:GetStringWidth())
+  local nameW = math.max(60, pw - 12 - ww - 10 - 42)
+  c:text(key .. "N", "[" .. (itemInfo.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(itemInfo.quality), mid = 22, w = nameW })
+  c:itemHit(key .. "Tip", 12, y + 8, 30 + nameW, 22, {
+    slot = itemInfo.slot, k = k, inBag = isBag,
+    link = itemInfo.link, item = itemInfo.item, name = itemInfo.name, quality = itemInfo.quality,
+  })
+  local ry = y + 32
+  local notice = qst.confirmNotice
+  if notice and notice.kind == "passed" and notice.prevWinner then
+    local prev = K.paint(K.classHex(notice.prevClass), notice.prevWinner)
+    local nxt = K.paint(K.classHex(qcf.winnerClass), qcf.winner)
+    local rtxt
+    if notice.via == "next-roll" then
+      rtxt = ("%s passed at rank %d. New popup sent to %s, next-highest roller (%d)."):format(prev, notice.prevRank or 0, nxt, qcf.roll or 0)
+    else
+      rtxt = ("%s passed at rank %d. New popup sent to %s, next wishlist rank (%d)."):format(prev, notice.prevRank or 0, nxt, qcf.rank or 0)
+    end
+    local rh = wrapText(c, key .. "Reason", rtxt, 42, ry, iw - 30, { size = 12, narrow = true, color = "ink3" })
+    ry = ry + rh + 7
+  end
+  local _, pW = c:button(key .. "Pass", pw - 12, ry, "Pass for them", {
+    variant = "ghost", sm = true, right = true, onClick = function()
+      api("ml", "confirmPass", k)
+      redraw()
+      if UI.drawConfirm then UI.drawConfirm() end
+      UI.drawPrompt()
+    end,
+  })
+  local _, cW = c:button(key .. "Confirm", pw - 12 - pW - 8, ry, "Confirm for them", {
+    variant = "gold", sm = true, right = true, onClick = function()
+      if api("ml", "confirmAccept", k) and not isBag then api("ml", "give", k) end
+      redraw()
+      if UI.drawConfirm then UI.drawConfirm() end
+    end,
+  })
+  local subLabel
+  if qcf.roll then subLabel = ("Wishlist rank %d · roll %d"):format(qcf.rank or 0, qcf.roll)
+  elseif qcf.prevWinner then subLabel = ("Wishlist rank %d"):format(qcf.rank or 0)
+  else subLabel = ("Wishlist rank %d · only one"):format(qcf.rank or 0) end
+  local subW = math.max(40, pw - 12 - pW - 8 - cW - 10 - 42)
+  c:text(key .. "Sub", subLabel, 42, ry, { size = 12, color = "ink2", mid = 24, w = subW })
+  local endY = ry + 32
+  c:hline(key .. "Line", 0, endY - 1, pw)
+  return endY
+end
+
 -- ---------------------------------------------------------------- master-loot popup
 local function drawItem(c, st, it, y)
   local r = st.row
@@ -224,7 +405,7 @@ local function drawItem(c, st, it, y)
   local chipW = 0
   if p then
     _, chipW = c:chip("promptChip", rightX, y + 8, "warn", "Prompt open · " .. mmss(left(p.endsAt)), { right = true, mid = 34 })
-  elseif st.last and not st.last.open then
+  elseif st.last and not st.last.open and not st.confirm then
     _, chipW = c:chip("promptChip", rightX, y + 8, "warn", "Prompt closed", { right = true, mid = 34 })
   end
   local availW = math.max(60, rightX - (chipW > 0 and (chipW + 10) or 0) - 56)
@@ -333,9 +514,10 @@ local function drawLine(c, st, y, iw, ctx)
   if #top.raiders == 1 then
     local who = top.raiders[1].name
     c:button("rollBtn", x, y, (isBag and "Award to " or "Give to ") .. who, { variant = "pri", onClick = function()
-      api("ml", "rankStart", k)
-      if not isBag then api("ml", "give", k) end
+      local ok, mode = api("ml", "rankStart", k)
+      if ok and mode == "single" and not isBag then api("ml", "give", k) end
       redraw()
+      if UI.drawConfirm then UI.drawConfirm() end
     end })
     c:text("rollSub", ("Rank %d · only one: no roll"):format(top.rank), x + c.w.rollBtn:GetWidth() + 14, y, { size = 12.5, color = "ink3", mid = 26 })
   else
@@ -874,9 +1056,14 @@ function UI.drawPopup()
   c:begin()
   local list = items(ps)
   local undecided, decided = {}, {}
+  local directTop = api("ml", "directNotice")
   for _, it in ipairs(list) do
     local r = api("loot", "row", it.k)
-    if r and not r.decision and not r.winner then undecided[#undecided + 1] = it elseif r then decided[#decided + 1] = it end
+    if r and not r.decision and not r.winner then
+      undecided[#undecided + 1] = it
+    elseif r and not (r.looted and directTop and not directTop.isBag and directTop.k == it.k) then
+      decided[#decided + 1] = it
+    end
   end
   local cur
   for _, it in ipairs(undecided) do if it.k == sel then cur = it end end
@@ -923,10 +1110,26 @@ function UI.drawPopup()
     end
   end
   if not chgItem then
+    if K.missingWishlistsInRaid() then
+      local _, wh = c:banner("wlWarn", 12, y + 8, iw, "warn", K.MISSING_WISHLIST_WARN, nil)
+      y = y + wh + 8
+    end
     st = cur and api("ml", "state", cur.k)
+    local direct = api("ml", "directNotice")
     if st then
+      if st.confirmNotice and st.confirmNotice.kind == "passed" then
+        y = drawPassNoticeBanner(c, st.confirmNotice, y, iw, "passBan")
+      elseif direct and not direct.isBag then
+        local wStr = K.paint(K.classHex(direct.winnerClass), direct.winner)
+        local iStr = K.paint(K.qualityHex(direct.quality), "[" .. (direct.itemName or "?") .. "]")
+        local _, dh = c:banner("directBan", 12, y + 8, iw, "ok", "Awarded directly to " .. wStr .. ".",
+          iStr .. " went to them immediately because they don't have " .. addonLabel() .. ".")
+        y = y + dh + 8
+      end
       y = drawItem(c, st, cur, y)
-      if st.council then
+      if st.confirm then
+        y = drawConfirmPending(c, st, y, iw, W, { mode = "corpse", redraw = UI.drawPopup })
+      elseif st.council then
         y = drawCouncil(c, st, y, iw)
         y = drawBankDE(c, st, y, iw)
       else
@@ -945,8 +1148,16 @@ function UI.drawPopup()
         y = drawBankDE(c, st, y, iw)
       end
     else
-      local _, h = c:banner("allDone", 12, y + 10, iw, "ok", "Every item here has a decision.", "Give them below, or save and send the list later from the loot tracker.")
-      y = y + h + 16
+      if direct and not direct.isBag then
+        local wStr = K.paint(K.classHex(direct.winnerClass), direct.winner)
+        local iStr = K.paint(K.qualityHex(direct.quality), "[" .. (direct.itemName or "?") .. "]")
+        local _, h = c:banner("allDone", 12, y + 10, iw, "ok", "Awarded directly to " .. wStr .. ".",
+          iStr .. " went to them immediately because they don't have " .. addonLabel() .. ".")
+        y = y + h + 16
+      else
+        local _, h = c:banner("allDone", 12, y + 10, iw, "ok", "Every item here has a decision.", "Give them below, or save and send the list later from the loot tracker.")
+        y = y + h + 16
+      end
       c:button("tracker", W - 12, y, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = function() UI.show("loot") end })
       y = y + 26
     end
@@ -962,31 +1173,38 @@ function UI.drawPopup()
         qi = qi + 1
         local qst = api("ml", "state", it.k)
         local key = "q" .. qi
-        c:icon(key .. "Ic", 12, y + 8, 22, it.icon or K.TEX.question)
-        local _, ow = c:button(key .. "Open", W - 12, y + 6, "Open", { sm = true, right = true, onClick = function() sel = it.k ovr = nil chg = nil UI.drawPopup() end })
-        local rightEdge = W - 12 - ow - 6
-        if it.slot then
-          local canSelf = api("loot", "selfCandidateIndex", it.slot) ~= nil
-          local slot = it.slot
-          local _, lsw = c:button(key .. "LootSelf", rightEdge, y + 6, "Loot to me", { variant = "ghost", sm = true, right = true, disabled = not canSelf, onClick = function()
-            api("loot", "lootToSelf", slot)
-            UI.drawPopup()
-          end })
-          rightEdge = rightEdge - lsw - 8
-        else
-          rightEdge = rightEdge - 2
-        end
-        local tagFs = c:text(key .. "Tag", queueTag(qst), rightEdge, y + 8, { size = 12, color = "ink3", right = true, mid = 22 })
-        local tw = math.ceil(tagFs:GetStringWidth())
-        local nameW = math.max(40, rightEdge - tw - 10 - 42)
-        c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = nameW })
         local qr = api("loot", "row", it.k)
-        c:itemHit(key .. "Tip", 12, y + 8, 30 + nameW, 22, {
-          slot = it.slot, k = it.k, link = it.link or (qr and qr.link),
-          item = it.item or (qr and qr.item), name = it.name or (qr and qr.name), quality = it.quality or (qr and qr.quality),
-        })
-        c:hline(key .. "Line", 0, y + 37, W)
-        y = y + 38
+        if qst and qst.confirm then
+          y = drawConfirmQueueRow(c, key, qst, {
+            slot = it.slot, icon = it.icon, name = it.name, quality = it.quality,
+            link = it.link or (qr and qr.link), item = it.item or (qr and qr.item),
+          }, y, W, false, function() sel = it.k ovr = nil chg = nil UI.drawPopup() end, UI.drawPopup)
+        else
+          c:icon(key .. "Ic", 12, y + 8, 22, it.icon or K.TEX.question)
+          local _, ow = c:button(key .. "Open", W - 12, y + 6, "Open", { sm = true, right = true, onClick = function() sel = it.k ovr = nil chg = nil UI.drawPopup() end })
+          local rightEdge = W - 12 - ow - 6
+          if it.slot then
+            local canSelf = api("loot", "selfCandidateIndex", it.slot) ~= nil
+            local slot = it.slot
+            local _, lsw = c:button(key .. "LootSelf", rightEdge, y + 6, "Loot to me", { variant = "ghost", sm = true, right = true, disabled = not canSelf, onClick = function()
+              api("loot", "lootToSelf", slot)
+              UI.drawPopup()
+            end })
+            rightEdge = rightEdge - lsw - 8
+          else
+            rightEdge = rightEdge - 2
+          end
+          local tagFs = c:text(key .. "Tag", queueTag(qst), rightEdge, y + 8, { size = 12, color = "ink3", right = true, mid = 22 })
+          local tw = math.ceil(tagFs:GetStringWidth())
+          local nameW = math.max(40, rightEdge - tw - 10 - 42)
+          c:text(key .. "N", "[" .. (it.name or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(it.quality), mid = 22, w = nameW })
+          c:itemHit(key .. "Tip", 12, y + 8, 30 + nameW, 22, {
+            slot = it.slot, k = it.k, link = it.link or (qr and qr.link),
+            item = it.item or (qr and qr.item), name = it.name or (qr and qr.name), quality = it.quality or (qr and qr.quality),
+          })
+          c:hline(key .. "Line", 0, y + 37, W)
+          y = y + 38
+        end
       end
     end
     for i, it in ipairs(decided) do
@@ -1171,13 +1389,16 @@ local function drawBagItem(c, st, entry, y)
   local chipW = 0
   if p then
     _, chipW = c:chip("promptChip", BW - 12, y + 10, "warn", "Prompt open · " .. mmss(left(p.endsAt)), { right = true, mid = 20 })
-  elseif st and st.last and not st.last.open then
+  elseif st and st.last and not st.last.open and not st.confirm then
     _, chipW = c:chip("promptChip", BW - 12, y + 10, "warn", "Prompt closed", { right = true, mid = 20 })
   end
-  local nameW = math.max(60, BW - 12 - (chipW > 0 and (chipW + 10) or 0) - 56)
-  c:text("itN", "[" .. name .. "]", 56, y + 10, { size = 14, color = K.qualityHex(quality), w = nameW })
   local bTone, bText = bagBadgeInfo(entry)
-  local _, badgeW = c:chip("bagBadge", BW - 12, y + 30, bTone, bText, { right = true, mid = 20 })
+  local badgeY = chipW > 0 and (y + 30) or (y + 10)
+  local badgeMid = chipW > 0 and 20 or 34
+  local _, badgeW = c:chip("bagBadge", BW - 12, badgeY, bTone, bText, { right = true, mid = badgeMid })
+  local rightBlock = chipW > 0 and (chipW + 10) or (badgeW + 10)
+  local nameW = math.max(60, BW - 12 - rightBlock - 56)
+  c:text("itN", "[" .. name .. "]", 56, y + 10, { size = 14, color = K.qualityHex(quality), w = nameW })
   local bindStr = st and bindText(st) or (entry.isBoP and "Binds when picked up" or "Does not bind on pickup")
   local bindW = math.max(60, BW - 12 - badgeW - 10 - 56)
   c:text("itBind", bindStr, 56, y + 30, { size = 12, color = "ink3", mid = 20, w = bindW })
@@ -1190,7 +1411,109 @@ local function drawBagItem(c, st, entry, y)
   return y + 58
 end
 
-local function drawBagDecide(c, pending, decided, y, iw)
+local function recoverableMeta(cand)
+  local parts = {}
+  if cand.boss and cand.boss ~= "" then parts[#parts + 1] = cand.boss end
+  if cand.tradedFrom and cand.tradedFrom ~= "" then
+    parts[#parts + 1] = "Traded by " .. cand.tradedFrom
+  elseif cand.source == "self-loot" then
+    parts[#parts + 1] = "Looted before Master Loot"
+  elseif cand.source == "bag-bop-timer" then
+    parts[#parts + 1] = "Tradeable in your bags"
+  end
+  if cand.isBoP and cand.timeLeftText then
+    parts[#parts + 1] = cand.timeLeftText .. " left to trade"
+  end
+  return table.concat(parts, " · ")
+end
+
+local function drawRecoverableSection(c, recoverable, y, iw, isTop)
+  if not recoverable or #recoverable == 0 then return y end
+  if not isTop then
+    c:rect("recTop", 0, y, BW, 2, "edge2", 1, "BACKGROUND", 2)
+    y = y + 10
+  else
+    y = y + 10
+  end
+  local gateOk, gateWhy = api("loot", "gate")
+  if not gateOk then
+    local head = gateWhy == "no-master" and "Switch to Master Loot to add these items."
+      or (gateWhy == "not-ml" and "Only the master looter can add these items."
+      or "Boss loot in your bags.")
+    local sub = gateWhy == "no-master"
+      and "Once loot method is Master Loot and you are the master looter, add them to run wishlist rolls, MS / OS rolls and trades."
+      or "You must be the master looter in a scheduled guild raid to add items to the loot queue."
+    local _, bh = c:banner("recGate", 12, y, iw, "info", head, sub)
+    y = y + bh + 10
+  end
+  local _, allW = c:button("recAddAll", BW - 12, y, "Add all to queue", {
+    variant = gateOk and "pri" or "ghost",
+    sm = true,
+    right = true,
+    mid = 26,
+    disabled = not gateOk,
+    onClick = function()
+      api("loot", "queueAllBagItems")
+      UI.drawBagQueue()
+    end,
+  })
+  c:text("recSec", "BOSS LOOT IN YOUR BAGS", 12, y, { size = 10.5, color = "gold", mid = 26, w = math.max(80, iw - allW - 10) })
+  y = y + 30
+  c:hline("recSecLine", 12, y, iw)
+  y = y + 2
+  for i, cand in ipairs(recoverable) do
+    local key = "br" .. i
+    local cid = cand.id
+    c:icon(key .. "Ic", 12, y + 8, 22, cand.icon or K.TEX.question)
+    local _, xw = c:button(key .. "Dismiss", BW - 12, y + 8, "x", {
+      variant = "ghost",
+      w = 22,
+      h = 22,
+      right = true,
+      close = true,
+      onClick = function()
+        api("loot", "dismissBagCandidate", cid)
+        UI.drawBagQueue()
+      end,
+    })
+    local _, aw = c:button(key .. "Add", BW - 12 - xw - 6, y + 8, "Add", {
+      variant = gateOk and "pri" or "ghost",
+      sm = true,
+      right = true,
+      disabled = not gateOk,
+      onClick = function()
+        api("loot", "queueBagItem", cid)
+        UI.drawBagQueue()
+      end,
+    })
+    local rightEdge = BW - 12 - xw - 6 - aw - 10
+    local nameW = math.max(60, rightEdge - 42)
+    c:text(key .. "N", "[" .. (cand.itemName or "?") .. "]", 42, y + 6, { size = 13, color = K.qualityHex(cand.quality), mid = 22, w = nameW })
+    local meta = recoverableMeta(cand)
+    local metaH = 0
+    if meta ~= "" then
+      local mf = c:text(key .. "Meta", meta, 42, y + 28, { size = 11.5, color = "ink3", w = iw - 30, wrap = true })
+      metaH = math.ceil(mf:GetHeight())
+    end
+    local rowH = math.max(46, 30 + metaH + 6)
+    c:itemHit(key .. "Tip", 12, y + 6, 30 + nameW, rowH - 10, {
+      inBag = true,
+      link = cand.itemLink,
+      item = cand.itemId,
+      name = cand.itemName,
+      quality = cand.quality,
+    })
+    c:hline(key .. "Line", 0, y + rowH - 1, BW)
+    y = y + rowH
+  end
+  return y
+end
+
+local function drawBagDecide(c, pending, decided, recoverable, y, iw)
+  if K.missingWishlistsInRaid() then
+    local _, wh = c:banner("wlWarn", 12, y + 8, iw, "warn", K.MISSING_WISHLIST_WARN, nil)
+    y = y + wh + 8
+  end
   local cur
   for _, e in ipairs(pending) do if e.id == bagSel then cur = e break end end
   cur = cur or pending[1]
@@ -1201,10 +1524,16 @@ local function drawBagDecide(c, pending, decided, y, iw)
     redraw = UI.drawBagQueue,
     onOverride = function(k) bagOvr = { k = k, reason = "" } UI.drawBagQueue() end,
   }
+  local recDrawnAtTop = false
   if cur then
+    if st and st.confirmNotice and st.confirmNotice.kind == "passed" then
+      y = drawPassNoticeBanner(c, st.confirmNotice, y, iw, "passBan")
+    end
     y = drawBagItem(c, st, cur, y)
     if st then
-      if st.council then
+      if st.confirm then
+        y = drawConfirmPending(c, st, y, iw, BW, ctx)
+      elseif st.council then
         y = drawCouncil(c, st, y, iw, ctx)
         y = drawBankDE(c, st, y, iw, ctx)
       else
@@ -1228,6 +1557,9 @@ local function drawBagDecide(c, pending, decided, y, iw)
       c:button("tracker", BW - 12, y, "Open loot tracker", { variant = "link", right = true, size = 12.5, onClick = function() UI.show("loot") end })
       y = y + 32
     end
+  elseif #(recoverable or {}) > 0 then
+    y = drawRecoverableSection(c, recoverable, y, iw, true)
+    recDrawnAtTop = true
   elseif #decided > 0 then
     local _, h = c:banner("allDone", 12, y + 10, iw, "ok", "All held items decided.", "Switch to Ready to trade to hand them out.",
       { action = "Ready to trade", onAction = function() bagTab = "trade" UI.drawBagQueue() end })
@@ -1247,20 +1579,27 @@ local function drawBagDecide(c, pending, decided, y, iw)
     for i, e in ipairs(otherPending) do
       local qst = e.rowKey and api("ml", "state", e.rowKey)
       local key = "bq" .. i
-      c:icon(key .. "Ic", 12, y + 8, 22, e.icon or e.texture or K.TEX.question)
       local eid = e.id
-      local _, ow = c:button(key .. "Open", BW - 12, y + 6, "Open", { sm = true, right = true, onClick = function() bagSel = eid bagOvr = nil UI.drawBagQueue() end })
-      local tagX = BW - 12 - ow - 8
-      local tagText = qst and queueTag(qst) or "In your bags"
-      local tagFs = c:text(key .. "Tag", tagText, tagX, y + 8, { size = 12, color = "ink3", right = true, mid = 22 })
-      local tw = math.ceil(tagFs:GetStringWidth())
-      local nameW = math.max(60, tagX - tw - 10 - 42)
-      c:text(key .. "N", "[" .. (e.itemName or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(e.quality), mid = 22, w = nameW })
-      c:itemHit(key .. "Tip", 12, y + 8, 30 + nameW, 22, {
-        k = e.rowKey, inBag = true, link = e.itemLink, item = e.itemId, name = e.itemName, quality = e.quality,
-      })
-      c:hline(key .. "Line", 0, y + 37, BW)
-      y = y + 38
+      if qst and qst.confirm then
+        y = drawConfirmQueueRow(c, key, qst, {
+          icon = e.icon or e.texture, name = e.itemName, quality = e.quality,
+          link = e.itemLink, item = e.itemId,
+        }, y, BW, true, function() bagSel = eid bagOvr = nil UI.drawBagQueue() end, UI.drawBagQueue)
+      else
+        c:icon(key .. "Ic", 12, y + 8, 22, e.icon or e.texture or K.TEX.question)
+        local _, ow = c:button(key .. "Open", BW - 12, y + 6, "Open", { sm = true, right = true, onClick = function() bagSel = eid bagOvr = nil UI.drawBagQueue() end })
+        local tagX = BW - 12 - ow - 8
+        local tagText = (st and st.confirm) and "Needs a decision" or (qst and queueTag(qst) or "In your bags")
+        local tagFs = c:text(key .. "Tag", tagText, tagX, y + 8, { size = 12, color = "ink3", right = true, mid = 22 })
+        local tw = math.ceil(tagFs:GetStringWidth())
+        local nameW = math.max(60, tagX - tw - 10 - 42)
+        c:text(key .. "N", "[" .. (e.itemName or "?") .. "]", 42, y + 8, { size = 13, color = K.qualityHex(e.quality), mid = 22, w = nameW })
+        c:itemHit(key .. "Tip", 12, y + 8, 30 + nameW, 22, {
+          k = e.rowKey, inBag = true, link = e.itemLink, item = e.itemId, name = e.itemName, quality = e.quality,
+        })
+        c:hline(key .. "Line", 0, y + 37, BW)
+        y = y + 38
+      end
     end
     for i, e in ipairs(decided) do
       local key = "bd" .. i
@@ -1282,14 +1621,23 @@ local function drawBagDecide(c, pending, decided, y, iw)
       y = y + 38
     end
   end
+  if not recDrawnAtTop and #(recoverable or {}) > 0 then
+    y = drawRecoverableSection(c, recoverable, y, iw, false)
+  end
   return y, st
 end
 
 local function drawBagTrade(c, y, iw)
   y = y + 10
   local tst = api("loot", "tradeState")
+  local direct = api("ml", "directNotice")
   if tst and tst.statusText then
     local _, bh = c:banner("trConfirm", 12, y, iw, "ok", tst.statusText, nil)
+    y = y + bh + 10
+  elseif direct and direct.isBag then
+    local wStr = K.paint(K.classHex(direct.winnerClass), direct.winner)
+    local _, bh = c:banner("trDirect", 12, y, iw, "ok", "Awarded directly to " .. wStr .. ".",
+      wStr .. " doesn't have " .. addonLabel() .. ". No confirmation popup was sent.")
     y = y + bh + 10
   end
   local groups = api("loot", "readyToTradeGroups") or {}
@@ -1365,6 +1713,17 @@ local function drawBagTrade(c, y, iw)
         k = e.rowKey, inBag = true, link = e.itemLink, item = e.itemId, name = e.itemName, quality = e.quality,
       })
       ry = ry + 30
+      if e.directNoAddon then
+        local noteStr
+        if e.directPassedFrom then
+          noteStr = K.paint(K.classHex(e.directPassedClass), e.directPassedFrom)
+            .. (" passed at rank %d. Awarded directly · no addon"):format(e.directPassedRank or 0)
+        else
+          noteStr = "Awarded directly · no addon"
+        end
+        local nh = wrapText(c, ikey .. "Note", noteStr, ix + 24, ry - 2, cardIw - 24, { size = 12, narrow = true, color = "ink3" })
+        ry = ry + nh + 6
+      end
     end
     local cardH = (ry + 4) - cardY
     c:box(key .. "Box", cardX, cardY, cardW, cardH, "bg2", "line", { sub = -6 })
@@ -1377,7 +1736,8 @@ function UI.drawBagQueue()
   if not bagPop or not bagPop:IsShown() then return end
   local pending = api("loot", "bagQueue", "pending") or {}
   local decided = api("loot", "bagQueue", "decided") or {}
-  if #pending + #decided > 0 then
+  local recoverable = api("loot", "recoverableBagItems") or {}
+  if #pending + #decided + #recoverable > 0 then
     bagPopHadItems = true
   elseif bagPopHadItems then
     bagPopHadItems = false
@@ -1389,12 +1749,12 @@ function UI.drawBagQueue()
   local c = bagPop.c
   c:begin()
   local iw = BW - 24
-  if #pending > 0 then
+  if #pending > 0 or #recoverable > 0 then
     manualEmptyDecide = false
   elseif #decided > 0 and bagTab == "decide" and not manualEmptyDecide then
     bagTab = "trade"
   end
-  bagTab = bagTab or (#pending > 0 and "decide" or (#decided > 0 and "trade" or "decide"))
+  bagTab = bagTab or ((#pending > 0 or #recoverable > 0) and "decide" or (#decided > 0 and "trade" or "decide"))
 
   c:icon("logo", 12, 11, 18, K.brandIcon(), { noBorder = true })
   c:text("title", "Loot in your bags", 38, 10, { size = 14, color = "gold", mid = 20 })
@@ -1416,7 +1776,7 @@ function UI.drawBagQueue()
     local tid = t.id
     c:hit(key .. "Hit", tx, 41, tw, 34, function()
       bagTab = tid
-      manualEmptyDecide = (tid == "decide" and #pending == 0 and #decided > 0)
+      manualEmptyDecide = (tid == "decide" and #pending == 0 and #recoverable == 0 and #decided > 0)
       bagOvr = nil
       UI.drawBagQueue()
     end)
@@ -1429,7 +1789,7 @@ function UI.drawBagQueue()
   if bagTab == "trade" then
     y = drawBagTrade(c, y, iw)
   else
-    y, st = drawBagDecide(c, pending, decided, y, iw)
+    y, st = drawBagDecide(c, pending, decided, recoverable, y, iw)
   end
 
   local ovEnd
@@ -1456,12 +1816,13 @@ end
 function UI.showBagQueue(tab)
   buildBagPopup()
   local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
-  bagPopHadItems = ((counts.pending or 0) + (counts.decided or 0)) > 0
+  local rec = api("loot", "recoverableBagItems") or {}
+  bagPopHadItems = ((counts.pending or 0) + (counts.decided or 0) + #rec) > 0
   if tab == "decide" or tab == "trade" then
     bagTab = tab
-    manualEmptyDecide = (tab == "decide" and (counts.pending or 0) == 0 and (counts.decided or 0) > 0)
+    manualEmptyDecide = (tab == "decide" and (counts.pending or 0) == 0 and #rec == 0 and (counts.decided or 0) > 0)
   else
-    bagTab = (counts.pending or 0) > 0 and "decide" or ((counts.decided or 0) > 0 and "trade" or "decide")
+    bagTab = ((counts.pending or 0) > 0 or #rec > 0) and "decide" or ((counts.decided or 0) > 0 and "trade" or "decide")
     manualEmptyDecide = false
   end
   bagOvr = nil
@@ -1617,6 +1978,137 @@ function UI.drawPrompt()
   ensureTicker()
 end
 
+-- ---------------------------------------------------------------- winner wishlist award confirmation popup (BLO-138)
+local function buildConfirmPopup()
+  if cfPop then return cfPop end
+  cfPop = CreateFrame("Frame", ADDON .. "ConfirmPrompt", UIParent)
+  cfPop:SetFrameStrata("FULLSCREEN_DIALOG")
+  cfPop:SetFrameLevel(25)
+  cfPop:EnableMouse(true)
+  cfPop:SetMovable(true)
+  if cfPop.SetClampedToScreen then cfPop:SetClampedToScreen(true) end
+  cfPop:RegisterForDrag("LeftButton")
+  cfPop:SetScript("OnDragStart", function(self) cfMoved = true self:StartMoving() end)
+  cfPop:SetScript("OnDragStop", cfPop.StopMovingOrSizing)
+  cfPop:SetSize(RW, 120)
+  cfPop:Hide()
+  cfPop:SetScript("OnHide", function(self) K.hideTipFor(self) end)
+  cfPop.c = K.canvas(cfPop)
+  UI.confirmPrompt = cfPop
+  return cfPop
+end
+
+local function drawConfirmMinimized(c, cf)
+  local w = 380
+  cfPop:SetWidth(w)
+  c:icon("cmIc", 10, 8, 28, itemIcon(cf))
+  local nm = c:text("cmN", "[" .. itemName(cf) .. "]", 48, 8, { size = 12.5, color = K.qualityHex(itemQuality(cf)), w = 170 })
+  local nw = math.min(170, math.ceil(nm:GetStringWidth()))
+  nm:SetWidth(nw)
+  c:itemHit("cmTip", 10, 8, 38 + nw, 28, {
+    link = cf.link, item = cf.item, name = itemName(cf), quality = itemQuality(cf),
+  })
+  local sw = w - 10 - 26 - 6 - 48 - nw
+  c:text("cmS", " · Confirm wishlist item", 48 + nw, 9, { size = 11, color = "warn", w = math.max(40, sw) })
+  c:button("cmRestore", w - 10, 10, "^", { variant = "ghost", w = 26, h = 24, right = true, onClick = function() api("ml", "minimizeConfirm", cf.id, false) end })
+  return 44
+end
+
+local function drawConfirmFull(c, cf)
+  cfPop:SetWidth(RW)
+  local iw = RW - 24
+  c:icon("logo", 12, 11, 18, K.brandIcon(), { noBorder = true })
+  c:text("title", "Confirm your wishlist item", 38, 10, { size = 14, color = "gold", mid = 20 })
+  c:button("minimize", RW - 12, 8, "-", { variant = "ghost", w = 26, h = 24, right = true, onClick = function() api("ml", "minimizeConfirm", cf.id, true) end })
+  c:hline("titleLine", 0, 40, RW)
+  local y = 54
+  c:icon("ic", 12, y, 34, itemIcon(cf))
+  c:text("item", "[" .. itemName(cf) .. "]", 56, y - 1, { size = 16, color = K.qualityHex(itemQuality(cf)), w = iw - 44 })
+  c:text("sub", itemSubtitle(cf.item, cf.link), 56, y + 20, { size = 12, color = "ink3", w = iw - 44 })
+  c:itemHit("itemTip", 12, y, iw, 36, {
+    link = cf.link, item = cf.item, name = itemName(cf), quality = itemQuality(cf),
+  })
+  y = y + 48
+
+  local who = cf.winner or (ns.usableStr and UnitName and ns.usableStr(UnitName("player"))) or "You"
+  local whyText, detailText
+  if cf.source == "NR" and cf.prevWinner then
+    whyText = ("%s, you are next for this item."):format(who)
+    local prev = K.paint(K.classHex(cf.prevClass), cf.prevWinner)
+    detailText = ("%s passed. You were the next-highest roller at wishlist rank %d (roll %d)."):format(prev, cf.rank or 0, cf.roll or 0)
+  elseif cf.source == "NK" and cf.prevWinner then
+    whyText = ("%s, you are next for this item."):format(who)
+    local prev = K.paint(K.classHex(cf.prevClass), cf.prevWinner)
+    detailText = ("%s passed at rank %d. You have the next open wishlist rank (%d)."):format(prev, cf.prevRank or 0, cf.rank or 0)
+  elseif cf.source == "R" and cf.roll then
+    whyText = ("%s, you won the roll-off."):format(who)
+    detailText = ("Wishlist rank %d · your roll %d"):format(cf.rank or 0, cf.roll)
+  else
+    whyText = ("%s, this is %s."):format(who, K.paint("gold", "wishlist rank " .. tostring(cf.rank or 0)))
+    detailText = "You have the best open rank for this item. No roll was needed."
+  end
+  y = y + wrapText(c, "why", whyText, 12, y, iw, { size = 14, narrow = false, color = "ink" }) + 4
+  y = y + wrapText(c, "detail", detailText, 12, y, iw, { size = 12.5, narrow = false, color = "ink2" }) + 10
+
+  local ask1 = cf.isBag and "Choose Want it and the master looter will trade the item to you."
+    or "Choose Want it and the master looter will give the item to you."
+  local ask2
+  if cf.nextKind == "R" and cf.nextName then
+    ask2 = ("Passing sends it to %s, the next-highest roller (%d)."):format(K.paint(K.classHex(cf.nextClass), cf.nextName), cf.nextVal or 0)
+  elseif cf.nextKind == "K" and cf.nextName then
+    ask2 = ("Passing sends it to %s, the next wishlist rank (%d)."):format(K.paint(K.classHex(cf.nextClass), cf.nextName), cf.nextVal or 0)
+  elseif cf.nextKind == "T" then
+    ask2 = ("Passing opens a roll-off at wishlist rank %d (%s raiders)."):format(cf.nextVal or 0, tostring(cf.nextName or ""))
+  else
+    ask2 = "Passing opens MS / OS rolls, bank, or disenchant."
+  end
+  y = y + wrapText(c, "ask", ask1 .. "\n" .. ask2, 12, y, iw, { size = 13, narrow = false, color = "ink2" }) + 12
+
+  local _, w1 = c:button("want", 12, y, "Want it", {
+    variant = "pri", h = 30, minW = 112, onClick = function()
+      api("ml", "answerConfirm", cf.id, "want")
+      UI.drawConfirm()
+    end,
+  })
+  c:button("pass", 12 + w1 + 8, y, "Pass", {
+    variant = "ghost", h = 30, minW = 112, onClick = function()
+      api("ml", "answerConfirm", cf.id, "pass")
+      UI.drawConfirm()
+    end,
+  })
+  y = y + 30 + 12
+
+  c:hline("footLine", 0, y, RW)
+  local fy = y + 1
+  local fh = wrapText(c, "footer", "No time limit. If the master looter decides before you answer, this popup closes.", 12, fy + 9, iw, { size = 12, narrow = true, color = "ink3" }) + 18
+  c:rect("footBg", 0, fy, RW, fh, "foot", 1, "BACKGROUND", -5)
+  return fy + fh
+end
+
+function UI.drawConfirm()
+  local cf = api("ml", "myConfirm")
+  if cf then
+    buildConfirmPopup()
+    scale(cfPop)
+    local c = cfPop.c
+    c:begin()
+    local h = cf.min and drawConfirmMinimized(c, cf) or drawConfirmFull(c, cf)
+    c:rect("bg", 0, 0, cfPop:GetWidth(), h, "bg", 1, "BACKGROUND", -8)
+    c:box("frame", 0, 0, cfPop:GetWidth(), h, nil, "edge", { layer = "OVERLAY" })
+    c:box("outer", -1, -1, cfPop:GetWidth() + 2, h + 2, nil, "black", { layer = "OVERLAY", sub = 1 })
+    c:finish()
+    cfPop:SetHeight(h)
+    if not cfMoved then
+      cfPop:ClearAllPoints()
+      local top = (rp and rp:IsShown()) and 340 or 120
+      cfPop:SetPoint("TOP", UIParent, "TOP", 0, -top)
+    end
+    cfPop:Show()
+  elseif cfPop then
+    cfPop:Hide()
+  end
+end
+
 -- ---------------------------------------------------------------- raider toast
 local function buildToast()
   if toast then return toast end
@@ -1687,6 +2179,13 @@ local function hook()
   if hooked or not ns.loot then return end
   hooked = true
   lastBagDecidedSeq = api("loot", "bagDecidedSeq") or 0
+  lastBagRecoverSeq = api("loot", "bagRecoverSeq") or 0
+  if ns.feed and type(ns.feed.onChange) == "table" then
+    table.insert(ns.feed.onChange, function()
+      if pop and pop:IsShown() then pcall(UI.drawPopup) end
+      if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
+    end)
+  end
   if type(ns.loot.onToast) == "table" then table.insert(ns.loot.onToast, function(text, r) UI.showToast(text, r) end) end
   if type(ns.loot.onChange) == "table" then
     table.insert(ns.loot.onChange, function()
@@ -1700,8 +2199,15 @@ local function hook()
         lastBagDecidedSeq = seq
         manualEmptyDecide = false
       end
+      local rseq = api("loot", "bagRecoverSeq") or 0
+      local newlyRecoverable = rseq > lastBagRecoverSeq
+      if newlyRecoverable then
+        lastBagRecoverSeq = rseq
+        manualEmptyDecide = false
+      end
       local counts = api("loot", "bagCounts") or { pending = 0, decided = 0 }
       local corpseOpen = (pop ~= nil and pop:IsShown()) and true or false
+      local inCombat = (InCombatLockdown and InCombatLockdown() == true) and true or false
       if pendingAutoOpenAfterClose and not corpseOpen then
         if clock() - pendingAutoOpenAfterClose <= 15 then
           if (counts.pending or 0) > 0 then
@@ -1714,6 +2220,11 @@ local function hook()
         else
           pendingAutoOpenAfterClose = nil
         end
+      elseif newlyRecoverable and not corpseOpen and not inCombat and api("loot", "gate") == true then
+        local rec = api("loot", "recoverableBagItems") or {}
+        if #rec > 0 and not (bagPop and bagPop:IsShown()) then
+          pcall(UI.showBagQueue, "decide")
+        end
       elseif newlyDecided and not corpseOpen and (counts.pending or 0) == 0 and (counts.decided or 0) > 0 then
         if not (bagPop and bagPop:IsShown()) then
           pcall(UI.showBagQueue, "trade")
@@ -1725,6 +2236,8 @@ local function hook()
       end
       local ok, err = pcall(UI.drawPrompt)
       if not ok and ns.ui and ns.ui.errors then ns.ui.errors[#ns.ui.errors + 1] = "drawPrompt: " .. tostring(err) end
+      local okc, errc = pcall(UI.drawConfirm)
+      if not okc and ns.ui and ns.ui.errors then ns.ui.errors[#ns.ui.errors + 1] = "drawConfirm: " .. tostring(errc) end
     end)
   end
 end
@@ -1732,7 +2245,10 @@ UI.hookPopup = hook
 if ns.commands then
   ns.commands.loot = function(arg)
     local a = (arg or ""):lower()
-    if a == "trade" or a == "ready" then
+    if a == "add" or a == "queue" then
+      if api("loot", "gate") == true then api("loot", "queueAllBagItems") end
+      UI.showBagQueue("decide")
+    elseif a == "trade" or a == "ready" then
       UI.showBagQueue("trade")
     elseif a == "decide" then
       UI.showBagQueue("decide")
@@ -1758,11 +2274,20 @@ if ns.on then
   ns.on("LOOT_OPENED", function()
     hook()
     sel, ovr, chg, msosErr = nil, nil, nil, nil
+    api("ml", "clearDirectNotice")
     pendingAutoOpenAfterClose = nil
     lootPopWasOpen = false
     UI.showPopup()
   end)
   ns.on("GET_ITEM_INFO_RECEIVED", function()
+    if pop and pop:IsShown() then pcall(UI.drawPopup) end
+    if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
+    if cfPop and cfPop:IsShown() then pcall(UI.drawConfirm) end
+  end)
+  ns.on("BAG_UPDATE_DELAYED", function()
+    if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
+  end)
+  ns.on("GUILD_ROSTER_UPDATE", function()
     if pop and pop:IsShown() then pcall(UI.drawPopup) end
     if bagPop and bagPop:IsShown() then pcall(UI.drawBagQueue) end
   end)

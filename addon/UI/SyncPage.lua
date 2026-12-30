@@ -67,7 +67,8 @@ local function freshChip(c, key, x, y, f, age, o)
   return c:chip(key, x, y, "mute", "None", chipOpt)
 end
 
-local function tiles(c, bw)
+local function tiles(c, bw, y0)
+  y0 = y0 or 0
   local tw = math.floor((bw - 20) / 3)
   local here = api("feed", "uploaderHere")
   local fetched = api("feed", "fetched")
@@ -88,14 +89,14 @@ local function tiles(c, bw)
   local h = 0
   for i, x in ipairs(t) do
     local tx = (i - 1) * (tw + 10)
-    c:icon("tile" .. i .. "I", tx + 12, 11, 30, x[1])
-    c:text("tile" .. i .. "T", x[2], tx + 53, 11, { size = 13, color = "gold", w = tw - 63 })
-    local fs = c:text("tile" .. i .. "X", x[3], tx + 53, 31, { size = 11.5, color = "ink3", w = tw - 65, wrap = true, spacing = 2 })
+    c:icon("tile" .. i .. "I", tx + 12, y0 + 11, 30, x[1])
+    c:text("tile" .. i .. "T", x[2], tx + 53, y0 + 11, { size = 13, color = "gold", w = tw - 63 })
+    local fs = c:text("tile" .. i .. "X", x[3], tx + 53, y0 + 31, { size = 11.5, color = "ink3", w = tw - 65, wrap = true, spacing = 2 })
     h = math.max(h, 31 + math.ceil(fs:GetStringHeight()))
   end
-  local cy = h + 7
-  local th = cy + 19 + 11
-  for i = 1, 3 do c:box("tile" .. i, (i - 1) * (tw + 10), 0, tw, th, "bg2", "line") end
+  local cy = y0 + h + 7
+  local th = h + 7 + 19 + 11
+  for i = 1, 3 do c:box("tile" .. i, (i - 1) * (tw + 10), y0, tw, th, "bg2", "line") end
   if here then c:chip("tile1C", 53, cy, "ok", "Running", { check = true }) else c:chip("tile1C", 53, cy, "mute", "Not running") end
   local x2 = tw + 10 + 53
   if here then c:chip("tile2C", x2, cy, "ok", "You're a relay", { check = true })
@@ -105,7 +106,7 @@ local function tiles(c, bw)
   -- Same left inset as "Running" / "You're a relay" (53), and 12 px of right padding so a long
   -- "Fresh · updated N min ago" chip does not run to the card edge.
   freshChip(c, "tile3C", 2 * (tw + 10) + 53, cy, f, age, { long = true, maxW = tw - 53 - 12 })
-  return th
+  return y0 + th
 end
 
 local SECTIONS = { { "raids", "Raids and nights" }, { "rosters", "Signups and rosters" }, { "me", "Your characters" },
@@ -242,11 +243,12 @@ local function waitingList(c, x, y, w, maxH, st)
   end
 end
 
-local function drawOutbox(c, st, bw, bh)
+local function drawOutbox(c, st, bw, bh, y0)
+  y0 = y0 or 0
   local list = api("outbox", "list") or {}
-  if #list == 0 then c:banner("none", 0, 0, bw, "info", "The outbox is empty.", "Signups, loot lists, guild bank and recipe captures wait here until the uploader posts them.") return end
-  c:hline("top", 0, 0, bw)
-  local y = 1
+  if #list == 0 then c:banner("none", 0, y0, bw, "info", "The outbox is empty.", "Signups, loot lists, guild bank and recipe captures wait here until the uploader posts them.") return end
+  c:hline("top", 0, y0, bw)
+  local y = y0 + 1
   local first = math.min(st.scroll or 0, math.max(0, #list - 1))
   st.scroll = first
   for i = first + 1, #list do
@@ -258,9 +260,10 @@ end
 -- Log: the sync log (newest first: strings saved, sends to a relay with their try number, no answer, asks, acks), then the
 -- verified site data. The log scrolls with the wheel; at least two site data rows stay in view.
 local LOG_DOT = { ok = "ok", warn = "warn", bad = "bad" }
-local function drawLog(c, st, bw, bh)
+local function drawLog(c, st, bw, bh, y0)
+  y0 = y0 or 0
   local lines = api("outbox", "logLines") or {}
-  local y = c:sec("logSec", 0, 0, bw, "Sync log", #lines > 0 and "newest first" or nil)
+  local y = c:sec("logSec", 0, y0, bw, "Sync log", #lines > 0 and "newest first" or nil)
   c:hline("logTop", 0, y, bw)
   local xs, ws = K.cols(bw, { 96, "fr" })
   local limit = bh - (16 + 20 + 1 + 2 * 32)
@@ -321,9 +324,14 @@ end
 function page.onTab(st) st.scroll = 0 end
 function page.render(c, st, bw, bh)
   st.tab = st.tab or "status"
-  if st.tab == "outbox" then return drawOutbox(c, st, bw, bh) end
-  if st.tab == "log" then return drawLog(c, st, bw, bh) end
-  local th = tiles(c, bw)
+  local y0 = 0
+  if K.missingWishlistsInRaid() then
+    local _, wh = c:banner("wlWarn", 0, 0, bw, "warn", K.MISSING_WISHLIST_WARN, nil)
+    y0 = wh + 10
+  end
+  if st.tab == "outbox" then return drawOutbox(c, st, bw, bh, y0) end
+  if st.tab == "log" then return drawLog(c, st, bw, bh, y0) end
+  local th = tiles(c, bw, y0)
   local lw = math.floor((bw - 20) * .45)
   local rw = bw - 20 - lw
   siteData(c, 0, th + 16, lw)

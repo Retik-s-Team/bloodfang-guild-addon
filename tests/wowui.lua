@@ -883,7 +883,13 @@ function Tooltip:SetBagItem(bag, slot)
     link = lnk or (iid and ("item:" .. tostring(iid)))
   end
   if not link then return end
-  self:SetText(link)
+  local lines = E2E_BAG_TOOLTIPS and E2E_BAG_TOOLTIPS[tostring(bag) .. ":" .. tostring(slot)]
+  if type(lines) == "table" and #lines > 0 then
+    self:SetText(lines[1])
+    for i = 2, #lines do self:AddLine(lines[i]) end
+  else
+    self:SetText(link)
+  end
   self._itemSource = { kind = "bag", bag = bag, slot = slot, link = link }
 end
 function Tooltip:FadeOut() self:Hide() end

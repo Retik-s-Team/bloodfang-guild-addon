@@ -181,12 +181,109 @@ def s4_secret_item_tooltip(label, flag):
     check(res[5] is True, label, flag, "S4 K.itemTip hover/leave with secret fields does not raise", res)
 
 
+def s5_secret_trade_and_bag_recovery(label, flag):
+    lua, ns = setup(label, flag)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wowui.lua"), encoding="utf-8") as fh:
+        lua.execute(fh.read())
+    check(fire(lua, "ENCOUNTER_END", 482, "Magistrate Barthilas", 1, 5, 1) is None, label, flag, "S5 encounter")
+    lua.execute(r'''
+      E2E_BAGS = {
+        [0] = {
+          [1] = { itemID = 13359, hyperlink = E2E_SECRET("|cffa335ee|Hitem:13359::::::::60:::::|h[Crown of Tyranny]|h|r"), stackCount = 1, isLocked = false },
+        },
+      }
+      E2E_BAG_TOOLTIPS = {
+        ["0:1"] = {
+          E2E_SECRET("Crown of Tyranny"),
+          E2E_SECRET("Binds when picked up"),
+          E2E_SECRET("You may trade this item with players that were also eligible to loot this item for the next 1 hr 50 min."),
+        },
+      }
+      C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 16 or 0 end,
+        GetContainerItemInfo = function(b, s) return E2E_BAGS[b] and E2E_BAGS[b][s] end,
+        GetContainerItemLink = function(b, s) local x = E2E_BAGS[b] and E2E_BAGS[b][s] return x and x.hyperlink end,
+      }
+      GetTradeTargetItemLink = function(s) if s == 1 then return E2E_SECRET("|cffa335ee|Hitem:13359::::::::60:::::|h[Crown of Tyranny]|h|r") end end
+      GetTradeTargetItemInfo = function(s) if s == 1 then return E2E_SECRET("Crown of Tyranny"), 134400, 1, 4 end end
+      local origUnitName = UnitName
+      UnitName = function(u) if u == "npc" then return E2E_SECRET("DruidDuo") end return origUnitName(u) end
+    ''')
+    for ev_name, args in (
+        ("TRADE_SHOW", ()),
+        ("TRADE_TARGET_ITEM_CHANGED", (1,)),
+        ("TRADE_ACCEPT_UPDATE", (1, 1)),
+        ("UI_INFO_MESSAGE", (0, "Trade complete.")),
+        ("TRADE_CLOSED", ()),
+    ):
+        err = fire(lua, ev_name, *args)
+        check(err is None, label, flag, "S5 " + ev_name + " raised", err)
+    ok_rec, err_rec = lua.eval("function(ns) return pcall(ns.loot.recoverableBagItems) end")(ns)
+    check(ok_rec is True, label, flag, "S5 recoverableBagItems raised", err_rec)
+    check(not saved_has_secret(lua), label, flag, "S5 secret stored in SavedVariables")
+
+
+def s6_secret_version_audit(label, flag):
+    lua, ns = setup(label, flag)
+    res = list(lua.eval(r'''function(ns)
+      local sPref = E2E_SECRET("SECRET_PREFIX")
+      local sMsg = E2E_SECRET("VER:0.9.9")
+      local sChan = E2E_SECRET("GUILD")
+      local sSender = E2E_SECRET("DruidDuo-Testrealm")
+      local sRet = E2E_SECRET("SECRET_RESULT")
+
+      -- Secret values on CHAT_MSG_ADDON (prefix, msg, channel, sender) must not error.
+      local ok1, e1 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", sPref, "VER:0.3.9", "GUILD", "DruidDuo-Testrealm")
+      local ok2, e2 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, sMsg, "GUILD", "DruidDuo-Testrealm")
+      local ok3, e3 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "VER:0.3.9", sChan, "DruidDuo-Testrealm")
+      local ok4, e4 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "VER:0.3.9", "GUILD", sSender)
+      local ok5, e5 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "VAR:0.3.9", "RAID", sSender)
+
+      -- Secret return value from C_ChatInfo.SendAddonMessage must not error and must report restricted failure.
+      local origSend = C_ChatInfo.SendAddonMessage
+      C_ChatInfo.SendAddonMessage = function() return sRet end
+      local ok6, e6 = pcall(function() ns.versionAudit.startCheck({ force = true }) end)
+      local snap = ns.versionAudit.snapshot()
+      C_ChatInfo.SendAddonMessage = origSend
+      return ok1 and ok2 and ok3 and ok4 and ok5 and ok6, e1 or e2 or e3 or e4 or e5 or e6, snap.sendError and snap.sendError.kind or nil
+    end''')(ns))
+    check(res[0] is True, label, flag, "S6 secret version audit raised", res)
+    check(res[2] == "restricted", label, flag, "S6 secret send result classified as restricted", res)
+    check(not saved_has_secret(lua), label, flag, "S6 secret stored in SavedVariables")
+
+
+def s7_secret_wishlist_confirm_and_raid_loot(label, flag):
+    lua, ns = setup(label, flag)
+    res = list(lua.eval(r'''function(ns)
+      local sName = E2E_SECRET("SECRET_PLAYER_NAME")
+      local sMsg = E2E_SECRET("MLC:1:abc123:17107:1:92:R:Testchar::0::M:::0:B")
+      local sChan = E2E_SECRET("SECRET_RAID_CHAN")
+      local ok1, e1 = pcall(ns.ml.noteAddonSeen, sName, "RAID")
+      local ok2, e2 = pcall(ns.ml.hasAddon, sName)
+      local ok3, e3 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, sMsg, sChan, sName)
+      local ok4, e4 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "MLCA:1:abc123:Y", "RAID", sName)
+      local ok5, e5 = pcall(E2E_FIRE, "CHAT_MSG_ADDON", ns.prefix, "MLCE:1:abc123", "RAID", sName)
+      -- Secret UnitName / GetLootMethod during Invite all raid conversion must not error.
+      local origUN, origGM = UnitName, GetLootMethod
+      UnitName = function(u) if u == "player" then return sName end return origUN(u) end
+      GetLootMethod = function() return E2E_SECRET("SECRET_MASTER_METHOD"), nil, nil end
+      local ok6, e6 = pcall(E2E_FIRE, "GROUP_ROSTER_UPDATE")
+      local ok7, e7 = pcall(E2E_FIRE, "PARTY_LOOT_METHOD_CHANGED")
+      UnitName, GetLootMethod = origUN, origGM
+      return ok1 and ok2 and ok3 and ok4 and ok5 and ok6 and ok7, e1 or e2 or e3 or e4 or e5 or e6 or e7
+    end''')(ns))
+    check(res[0] is True, label, flag, "S7 secret wishlist confirm / raid loot raised", res)
+    check(not saved_has_secret(lua), label, flag, "S7 secret stored in SavedVariables")
+
+
 def main():
     for label in ("luajit", "lua51"):
         for flag in (False, True):
-            for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target, s4_secret_item_tooltip):
+            for fn in (s1_encounter_end_secret_target, s2_loot_open_secret_source, s3_secret_chat_and_usable_target,
+                       s4_secret_item_tooltip, s5_secret_trade_and_bag_recovery, s6_secret_version_audit,
+                       s7_secret_wishlist_confirm_and_raid_loot):
                 fn(label, flag)
-    print("secret-value tests passed (4 x 2 flags x 2 runtimes)")
+    print("secret-value tests passed (7 x 2 flags x 2 runtimes)")
 
 
 if __name__ == "__main__":

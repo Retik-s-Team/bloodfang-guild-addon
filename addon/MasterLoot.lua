@@ -17,7 +17,8 @@ local loot = ns.loot
 
 ml.REASON_MIN, ml.REASON_MAX = 3, 200
 ml.DEFAULT_ROLL_TIME = 60 -- the Classic group-loot (Need/Greed) roll time, used until START_LOOT_ROLL reports one
-ml.MSG = { hello = "MLV", here = "MLY", prompt = "MLP", answer = "MLA", ended = "MLE", drop = "MLD" }
+ml.MSG = { hello = "MLV", here = "MLY", prompt = "MLP", answer = "MLA", ended = "MLE", drop = "MLD",
+  confirm = "MLC", confirmAns = "MLCA", confirmEnd = "MLCE" }
 local V = "1" -- version field of every master-loot addon message (SPEC 3.8.6)
 local DECISIONS = { ["rank-roll"] = true, council = true, ["ms-roll"] = true, ["os-roll"] = true, bank = true, disenchant = true, override = true }
 ml.DECISIONS = DECISIONS
@@ -25,10 +26,16 @@ ml.DECISIONS = DECISIONS
 local METHOD = { ["rank-roll"] = "MS", council = "COUNCIL", ["ms-roll"] = "MS", ["os-roll"] = "OS", bank = "BANK", disenchant = "DE", override = "MS" }
 ml.METHOD = METHOD
 
-local items = {}   -- row k -> { passed = { name = true }, prompt = pid, allPassed, nobody, early = reason }
+local items = {}   -- row k -> { passed = { name = true }, prompt = pid, confirm = cid, confirmNotice, allPassed, nobody, early = reason }
 local prompts = {} -- pid -> a prompt round (master looter side)
 local inbox = {}   -- pid -> a prompt this client received (raider side, the master looter's own included)
-local hasAddon = {} -- short name -> true: answered the presence check
+local confirms = {} -- cid -> a pending wishlist confirmation (master looter side)
+local confirmInbox = {} -- cid -> a pending wishlist confirmation this client received (winner side)
+local confirmSeq = 0
+local lastDirectNotice = nil
+local seenAddonFull = {}  -- fkey(sender) -> true: any addon message seen from this player this raid
+local seenAddonFirst = {} -- nkey(sender) -> fkey or "*": first-word index for surname-safe matching
+local wasInGroup = false
 local helloAt = -1e9
 
 local function db() return ns.db() end
@@ -181,7 +188,9 @@ end
 function ml.group()
   local s = loot.current()
   if s and s.group then return s.group end
-  local inst = loot.instanceInfo and select(1, loot.instanceInfo())
+  local inst, mapId
+  if loot.instanceInfo then inst, mapId = loot.instanceInfo() end
+  if inst and loot.instanceLabel then inst = loot.instanceLabel({ instance = inst, mapId = mapId }) or inst end
   local r = ns.feed.raidAt(now(), inst, call(UnitGUID, "player"))
   return r and r.group
 end
@@ -679,10 +688,31 @@ local function itemOf(k) items[k] = items[k] or { passed = {} } return items[k] 
 local function settings() return db().settings or {} end
 function ml.banker() local n = settings().banker return (type(n) == "string" and n ~= "") and n or nil end
 function ml.enchanter() local n = settings().enchanter return (type(n) == "string" and n ~= "") and n or nil end
-local send, finish, result
+local send, finish, result, buildConfirmOrder
 function ml.prompt(pid) return prompts[pid] end
+function ml.confirm(cid) return confirms[cid] end
+function ml.confirmForRow(k)
+  local it = k and items[k]
+  local cf = it and it.confirm and confirms[it.confirm]
+  return (cf and cf.open) and cf or nil
+end
+function ml.directNotice() return lastDirectNotice end
+function ml.clearDirectNotice() lastDirectNotice = nil end
+function ml.closeConfirm(k)
+  if not k then return end
+  local it = items[k]
+  if not (it and it.confirm) then return end
+  local cf = confirms[it.confirm]
+  it.confirm = nil
+  if cf and cf.open then
+    cf.open = false
+    if send then send(table.concat({ ml.MSG.confirmEnd, V, cf.id }, ":")) end
+    if ml.endConfirm then ml.endConfirm(cf.id, true) end
+  end
+end
 function ml.closePrompt(k)
   if not k then return end
+  ml.closeConfirm(k)
   local it = items[k]
   if not (it and it.prompt) then return end
   local p = prompts[it.prompt]
@@ -741,6 +771,10 @@ function ml.state(k)
   local p = it.prompt and prompts[it.prompt]
   st.prompt = (p and p.open) and p or nil
   st.last = st.prompt or (it.last and prompts[it.last]) or nil -- the round on show: the open one, else the last one
+  local cf = it.confirm and confirms[it.confirm]
+  st.confirm = (cf and cf.open) and cf or nil
+  st.confirmNotice = it.confirmNotice
+  if st.confirm and buildConfirmOrder then st.confirmOrder = buildConfirmOrder(k, st.confirm, it, st.line) end
   -- Present listed raiders with priority who haven't passed: while any is left, MS / OS needs an override (rules 8.2).
   local left = {}
   if st.line and not st.council then for _, rk in ipairs(st.line.ranks) do for _, x in ipairs(rk.raiders) do left[#left + 1] = x.name end end end
@@ -1052,9 +1086,37 @@ local function hello()
   send(ml.MSG.hello .. ":" .. V)
 end
 ml.hello = hello
+local function isGrouped()
+  if ns.group and ns.group.isInGroup then return ns.group.isInGroup() == true end
+  return call(IsInRaid) == true or call(IsInGroup) == true
+end
+function ml.noteAddonSeen(sender, channel)
+  local s = usableStr(sender)
+  if not s then return end
+  if channel ~= "RAID" and channel ~= "PARTY" and not isGrouped() then return end
+  if isGrouped() then wasInGroup = true end
+  local fk = fkey(s)
+  if not fk then return end
+  seenAddonFull[fk] = true
+  local nk = nkey(s)
+  if nk then
+    if seenAddonFirst[nk] == nil then seenAddonFirst[nk] = fk
+    elseif seenAddonFirst[nk] ~= fk then seenAddonFirst[nk] = "*" end
+  end
+end
 function ml.hasAddon(name)
-  local k = nkey(name)
-  return k ~= nil and (hasAddon[k] or sameName(name, selfRosterName() or me())) or false
+  local s = usableStr(name)
+  if not s then return false end
+  if isSelfName(s) then return true end
+  local fk = fkey(s)
+  if not fk then return false end
+  if seenAddonFull[fk] then return true end
+  local nk = nkey(s)
+  if not nk then return false end
+  if not fk:find("%s") then
+    return seenAddonFirst[nk] ~= nil
+  end
+  return seenAddonFull[nk] == true
 end
 
 local function itemText(p)
@@ -1173,10 +1235,178 @@ local function copyOf(k, name)
   local line = ml.line(r.item, {}, slotLink(k))
   for _, rk in ipairs((line and line.ranks) or {}) do for _, x in ipairs(rk.raiders) do if sameName(x.name, name) then return x.copy end end end
 end
+local function classOf(name, fallback)
+  if fallback and fallback ~= "" then return fallback end
+  local _, cl = loot.member(name)
+  if cl then return cl end
+  local m = ml.inRaid(name)
+  return m and m.class or nil
+end
+local function cleanField(s)
+  if type(s) ~= "string" then return "" end
+  return (s:gsub(":", ""))
+end
+local function isBagRow(k)
+  return loot.bagEntryForRow ~= nil and loot.bagEntryForRow(k) ~= nil
+end
 
--- The best rank: one raider gets it (no roll), two or more get a Roll / Pass prompt. Returns true and "single" /
--- "prompt", or nil and "decided", "council", "open" (a prompt is running), "none" (nobody listed is left), "busy".
-local function nextRank(k)
+-- Preview of what happens if `winner` passes on confirmation: next-highest roller, next wishlist rank, next rank roll-off, or MS/OS.
+local function nextAfterPass(k, winner, rank, rollers, passed)
+  if type(rollers) == "table" and #rollers > 0 then
+    local bestRoll, tied = nil, {}
+    for _, x in ipairs(rollers) do
+      local fk = fkey(x.name)
+      if x.status ~= "passed" and not sameName(x.name, winner) and not (fk and passed[fk]) then
+        if not bestRoll or (x.roll or 0) > bestRoll then
+          bestRoll, tied = x.roll or 0, { x }
+        elseif (x.roll or 0) == bestRoll then
+          tied[#tied + 1] = x
+        end
+      end
+    end
+    if #tied == 1 then
+      return { kind = "R", name = tied[1].name, class = classOf(tied[1].name, tied[1].class) or "", val = bestRoll }
+    elseif #tied > 1 then
+      return { kind = "T", name = tostring(#tied), class = "", val = rank or 0 }
+    end
+  end
+  local r = loot.row(k)
+  if not r then return { kind = "M", name = "", class = "", val = 0 } end
+  local nextPassed = {}
+  for pk, pv in pairs(passed or {}) do nextPassed[pk] = pv end
+  local wf = fkey(winner)
+  if wf then nextPassed[wf] = true end
+  local line = ml.line(r.item, nextPassed, slotLink(k))
+  local top = line and line.ranks[1]
+  if not top then return { kind = "M", name = "", class = "", val = 0 } end
+  if #top.raiders == 1 then
+    local x = top.raiders[1]
+    return { kind = "K", name = x.name, class = classOf(x.name, x.class) or "", val = top.rank or 0 }
+  end
+  return { kind = "T", name = tostring(#top.raiders), class = "", val = top.rank or 0 }
+end
+
+local function ordinal(n)
+  if n == 1 then return "1st" elseif n == 2 then return "2nd" elseif n == 3 then return "3rd" else return tostring(n) .. "th" end
+end
+
+buildConfirmOrder = function(k, cf, it, line)
+  if not cf then return nil end
+  local rows, seen = {}, {}
+  local hasRemainingRoller = false
+  if type(cf.rollers) == "table" and #cf.rollers > 0 then
+    local remIdx, pos = 0, 0
+    for _, x in ipairs(cf.rollers) do
+      local fk = fkey(x.name)
+      if fk and not seen[fk] then
+        seen[fk] = true
+        pos = pos + 1
+        local status, tone, current
+        if x.status == "passed" or (it and it.passed and it.passed[fk] and not sameName(x.name, cf.winner)) then
+          status, tone = "Passed", "ink3"
+        elseif sameName(x.name, cf.winner) then
+          status, tone, current = "Waiting for answer", "warn", true
+        else
+          remIdx = remIdx + 1
+          hasRemainingRoller = true
+          if remIdx == 1 then
+            status, tone = "Next if they pass", "ink2"
+          else
+            status, tone = ordinal(pos) .. " roller", "ink3"
+          end
+        end
+        rows[#rows + 1] = { rank = cf.rank, name = x.name, class = classOf(x.name, x.class), roll = x.roll, status = status, tone = tone, current = current }
+      end
+    end
+  else
+    local wf = fkey(cf.winner)
+    if wf then seen[wf] = true end
+    rows[1] = { rank = cf.rank, name = cf.winner, class = classOf(cf.winner, cf.winnerClass), roll = cf.roll, status = "Waiting for answer", tone = "warn", current = true }
+  end
+  if line and type(line.ranks) == "table" then
+    local firstNextRank = true
+    for _, rk in ipairs(line.ranks) do
+      local unadded = {}
+      for _, x in ipairs(rk.raiders) do
+        local fk = fkey(x.name)
+        if fk and not seen[fk] then unadded[#unadded + 1] = x end
+      end
+      if #unadded > 0 then
+        for _, x in ipairs(unadded) do
+          if #rows >= 6 then break end
+          local fk = fkey(x.name)
+          seen[fk] = true
+          local status, tone = "Next rank", "ink3"
+          if not hasRemainingRoller and firstNextRank and #unadded == 1 then
+            status, tone = "Next if they pass", "ink2"
+          end
+          rows[#rows + 1] = { rank = rk.rank, name = x.name, class = classOf(x.name, x.class), roll = nil, status = status, tone = tone, current = false }
+        end
+        firstNextRank = false
+      end
+      if #rows >= 6 then break end
+    end
+  end
+  return rows
+end
+
+local function encodeConfirm(cf)
+  local nxt = cf.next or { kind = "M", name = "", class = "", val = 0 }
+  local function buildMsg(prevN, nextN)
+    return table.concat({
+      ml.MSG.confirm, V, cf.id, tostring(cf.item or 0), tostring(cf.rank or 0), tostring(cf.roll or 0),
+      cf.source or "S", cleanField(cf.winner), cleanField(prevN), tostring(cf.prevRank or 0), cleanField(cf.prevClass),
+      nxt.kind or "M", cleanField(nextN), cleanField(nxt.class), tostring(nxt.val or 0), cf.isBag and "B" or "C",
+    }, ":")
+  end
+  local msg = buildMsg(cf.prevWinner or "", nxt.name or "")
+  if #msg > 255 then msg = buildMsg("", nxt.name or "") end
+  if #msg > 255 then msg = buildMsg("", "") end
+  return msg
+end
+
+local function startConfirm(k, f)
+  local r = loot.row(k)
+  if not r then return nil end
+  local it = itemOf(k)
+  if it.confirm then ml.closeConfirm(k) end
+  local cf = {
+    id = ns.randomHex(3),
+    k = k,
+    item = r.item,
+    iname = r.name,
+    link = slotLink(k),
+    winner = f.winner,
+    winnerClass = classOf(f.winner, f.winnerClass),
+    rank = f.rank,
+    copy = f.copy,
+    tied = f.tied or 1,
+    roll = f.roll,
+    source = f.source or (f.roll and "R" or "S"),
+    rollers = f.rollers,
+    round = f.round or 1,
+    prevWinner = f.prevWinner,
+    prevClass = f.prevClass and classOf(f.prevWinner, f.prevClass) or (f.prevWinner and classOf(f.prevWinner) or nil),
+    prevRank = f.prevRank,
+    open = true,
+    isBag = isBagRow(k),
+  }
+  cf.next = nextAfterPass(k, cf.winner, cf.rank, cf.rollers, it.passed)
+  confirms[cf.id] = cf
+  it.confirm = cf.id
+  send(encodeConfirm(cf))
+  if isSelfName(cf.winner) then
+    ml.receiveConfirm(cf.id, cf.item, cf.rank, cf.roll or 0, cf.source, cf.winner, cf.prevWinner or "", cf.prevRank or 0,
+      cf.prevClass or "", cf.next.kind, cf.next.name or "", cf.next.class or "", cf.next.val or 0, cf.isBag and "B" or "C",
+      cf.iname, cf.link)
+  end
+  changed()
+  return cf
+end
+
+-- The best rank: one raider gets confirmation (or direct award if no addon comms seen this raid);
+-- two or more get a Roll / Pass prompt. Returns true and "confirm" / "single" / "prompt", or nil and error code.
+local function nextRank(k, prevPass)
   local r = loot.row(k)
   local it = itemOf(k)
   local line = ml.line(r.item, it.passed, slotLink(k))
@@ -1184,11 +1414,35 @@ local function nextRank(k)
   if not top then it.allPassed = true changed() return nil, "none" end
   if #top.raiders == 1 then
     local x = top.raiders[1]
+    if ml.hasAddon(x.name) then
+      startConfirm(k, {
+        winner = x.name, winnerClass = x.class, rank = top.rank, copy = x.copy, tied = 1, roll = nil,
+        source = prevPass and "NK" or "S",
+        prevWinner = prevPass and prevPass.winner or nil,
+        prevClass = prevPass and prevPass.class or nil,
+        prevRank = prevPass and prevPass.rank or nil,
+      })
+      return true, "confirm"
+    end
     local itemStr = rowItemText(k)
+    r.directNoAddon = true
+    r.directPassedFrom = prevPass and prevPass.winner or nil
+    r.directPassedClass = prevPass and prevPass.class or nil
+    r.directPassedRank = prevPass and prevPass.rank or nil
+    lastDirectNotice = {
+      k = k, item = r.item, itemName = r.name, quality = r.quality,
+      winner = x.name, winnerClass = classOf(x.name, x.class), rank = top.rank,
+      isBag = isBagRow(k),
+      prevWinner = prevPass and prevPass.winner or nil,
+      prevClass = prevPass and prevPass.class or nil,
+      prevRank = prevPass and prevPass.rank or nil,
+    }
+    it.confirmNotice = nil
     apply(k, { decision = "rank-roll", name = x.name, rank = top.rank, copy = x.copy, tied = 1 })
-    chat(("%s goes to %s (rank %d, only one listed, no roll)."):format(itemStr, x.name, top.rank))
+    chat(("%s goes to %s (rank %d)."):format(itemStr, x.name, top.rank))
     return true, "single"
   end
+  it.rankFallbackRollers = nil
   open(k, "R", namesOf(top.raiders), { rank = top.rank, tied = #top.raiders })
   return true, "prompt"
 end
@@ -1200,9 +1454,151 @@ function ml.rankStart(k)
   if ml.isCouncil(r.item) ~= false then return nil, ml.wishlists() and "council" or "no-data" end
   local it = itemOf(k)
   if it.prompt and prompts[it.prompt] and prompts[it.prompt].open then return nil, "open" end
+  if it.confirm and confirms[it.confirm] and confirms[it.confirm].open then return nil, "confirm" end
   if ml.openPrompt() then return nil, "busy" end
   hello()
   return nextRank(k)
+end
+
+-- Master looter (or winner via MLCA:Y) confirms a pending wishlist award.
+function ml.confirmAccept(k)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.decision then return nil, "decided" end
+  local it = itemOf(k)
+  local cf = it.confirm and confirms[it.confirm]
+  if not (cf and cf.open) then return nil, "none" end
+  local itemStr = rowItemText(k)
+  ml.closeConfirm(k)
+  it.confirmNotice = nil
+  it.rankFallbackRollers = nil
+  r.directNoAddon, r.directPassedFrom, r.directPassedClass, r.directPassedRank = nil, nil, nil, nil
+  if lastDirectNotice and lastDirectNotice.k == k then lastDirectNotice = nil end
+  apply(k, { decision = "rank-roll", name = cf.winner, rank = cf.rank, copy = cf.copy, tied = cf.tied or 1, roll = cf.roll })
+  if cf.roll then
+    chat(("%s goes to %s (rank %d roll %d)."):format(itemStr, cf.winner, cf.rank or 0, cf.roll))
+  else
+    chat(("%s goes to %s (rank %d)."):format(itemStr, cf.winner, cf.rank or 0))
+  end
+  return true
+end
+
+-- Master looter (or winner via MLCA:P) passes a pending wishlist award to the next candidate.
+function ml.confirmPass(k)
+  local r = loot.row(k)
+  if not r then return nil, "row" end
+  if r.decision then return nil, "decided" end
+  local it = itemOf(k)
+  local cf = it.confirm and confirms[it.confirm]
+  if not (cf and cf.open) then return nil, "none" end
+  local itemStr = rowItemText(k)
+  ml.closeConfirm(k)
+  local wf = fkey(cf.winner)
+  if wf then it.passed[wf] = true end
+  if type(cf.rollers) == "table" then
+    for _, x in ipairs(cf.rollers) do
+      if sameName(x.name, cf.winner) then x.status = "passed" end
+    end
+    local bestRoll, tied = nil, {}
+    for _, x in ipairs(cf.rollers) do
+      local fk = fkey(x.name)
+      if x.status ~= "passed" and not (fk and it.passed[fk]) then
+        if not bestRoll or (x.roll or 0) > bestRoll then
+          bestRoll, tied = x.roll or 0, { x }
+        elseif (x.roll or 0) == bestRoll then
+          tied[#tied + 1] = x
+        end
+      end
+    end
+    if #tied > 1 then
+      local fallback = {}
+      local tiedSet = {}
+      for _, x in ipairs(tied) do local fk = fkey(x.name) if fk then tiedSet[fk] = true end end
+      for _, x in ipairs(cf.rollers) do
+        local fk = fkey(x.name)
+        if x.status ~= "passed" and fk and not tiedSet[fk] and not it.passed[fk] then
+          fallback[#fallback + 1] = x
+        end
+      end
+      it.rankFallbackRollers = fallback
+      it.confirmNotice = { kind = "passed", prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank, via = "tie-roll", rank = cf.rank }
+      chat(("%s passed on %s. Next: rank %d roll-off."):format(cf.winner, itemStr, cf.rank or 0))
+      open(k, "R", namesOf(tied), { rank = cf.rank, tied = cf.tied, round = (cf.round or 1) + 1 })
+      return true, "prompt"
+    elseif #tied == 1 then
+      local nxt = tied[1]
+      chat(("%s passed on %s. Next: %s."):format(cf.winner, itemStr, nxt.name))
+      if ml.hasAddon(nxt.name) then
+        it.confirmNotice = {
+          kind = "passed", prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank,
+          winner = nxt.name, winnerClass = classOf(nxt.name, nxt.class), rank = cf.rank, roll = nxt.roll, via = "next-roll",
+        }
+        startConfirm(k, {
+          winner = nxt.name, winnerClass = nxt.class, rank = cf.rank, copy = nxt.copy or copyOf(k, nxt.name),
+          tied = cf.tied, roll = nxt.roll, source = "NR", rollers = cf.rollers, round = cf.round,
+          prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank,
+        })
+        return true, "confirm"
+      end
+      r.directNoAddon = true
+      r.directPassedFrom = cf.winner
+      r.directPassedClass = cf.winnerClass
+      r.directPassedRank = cf.rank
+      lastDirectNotice = {
+        k = k, item = r.item, itemName = r.name, quality = r.quality,
+        winner = nxt.name, winnerClass = classOf(nxt.name, nxt.class), rank = cf.rank, roll = nxt.roll,
+        isBag = cf.isBag, prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank,
+      }
+      it.confirmNotice = nil
+      apply(k, { decision = "rank-roll", name = nxt.name, rank = cf.rank, copy = nxt.copy or copyOf(k, nxt.name), tied = cf.tied, roll = nxt.roll })
+      chat(("%s goes to %s (rank %d roll %d)."):format(itemStr, nxt.name, cf.rank or 0, nxt.roll))
+      return true, "single"
+    end
+  end
+  -- No remaining rollers at this rank: move to the next wishlist rank (or MS/OS fallback if last candidate).
+  local line = ml.line(r.item, it.passed, slotLink(k))
+  local top = line and line.ranks[1]
+  if not top then
+    it.allPassed = true
+    it.rankFallbackRollers = nil
+    it.confirmNotice = { kind = "passed", prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank, via = "msos" }
+    chat(("%s passed on %s. Everyone listed passed. MS / OS can open."):format(cf.winner, itemStr))
+    changed()
+    return true, "msos"
+  end
+  if #top.raiders > 1 then
+    it.rankFallbackRollers = nil
+    it.confirmNotice = { kind = "passed", prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank, via = "next-rank-roll", rank = top.rank }
+    chat(("%s passed on %s. Rank %d is next."):format(cf.winner, itemStr, top.rank))
+    open(k, "R", namesOf(top.raiders), { rank = top.rank, tied = #top.raiders })
+    return true, "prompt"
+  end
+  local x = top.raiders[1]
+  chat(("%s passed on %s. Next: %s."):format(cf.winner, itemStr, x.name))
+  if ml.hasAddon(x.name) then
+    it.confirmNotice = {
+      kind = "passed", prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank,
+      winner = x.name, winnerClass = classOf(x.name, x.class), rank = top.rank, via = "next-rank",
+    }
+    startConfirm(k, {
+      winner = x.name, winnerClass = x.class, rank = top.rank, copy = x.copy, tied = 1, roll = nil,
+      source = "NK", prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank,
+    })
+    return true, "confirm"
+  end
+  r.directNoAddon = true
+  r.directPassedFrom = cf.winner
+  r.directPassedClass = cf.winnerClass
+  r.directPassedRank = cf.rank
+  lastDirectNotice = {
+    k = k, item = r.item, itemName = r.name, quality = r.quality,
+    winner = x.name, winnerClass = classOf(x.name, x.class), rank = top.rank,
+    isBag = cf.isBag, prevWinner = cf.winner, prevClass = cf.winnerClass, prevRank = cf.rank,
+  }
+  it.confirmNotice = nil
+  apply(k, { decision = "rank-roll", name = x.name, rank = top.rank, copy = x.copy, tied = 1 })
+  chat(("%s goes to %s (rank %d)."):format(itemStr, x.name, top.rank))
+  return true, "single"
 end
 
 -- MS / OS for every raider present. Locked while a present listed raider with priority hasn't passed, unless a reason is
@@ -1310,14 +1706,57 @@ finish = function(pid)
         result(p, "everyone listed passed. MS / OS can open.")
       end
     elseif #tied > 1 then
+      local tiedSet = {}
+      for _, n in ipairs(tied) do tiedSet[n] = true end
+      local nonTied = {}
+      for n, x in pairs(p.rolls) do
+        if not tiedSet[n] then
+          local nm = p.set[n]
+          nonTied[#nonTied + 1] = { name = nm, class = classOf(nm), roll = x.roll, copy = copyOf(p.k, nm) }
+        end
+      end
+      table.sort(nonTied, function(a, b) if a.roll ~= b.roll then return a.roll > b.roll end return a.name < b.name end)
+      local merged = {}
+      for _, e in ipairs(nonTied) do merged[#merged + 1] = e end
+      for _, e in ipairs(it.rankFallbackRollers or {}) do merged[#merged + 1] = e end
+      it.rankFallbackRollers = merged
       result(p, ("rank %d: %s tied at %d and roll again."):format(p.rank or 0, joinNames(tied), best))
       local names = {}
       for _, n in ipairs(tied) do names[#names + 1] = p.set[n] end
       open(p.k, "R", names, { rank = p.rank, tied = p.tied, round = p.round + 1 })
     else
       local who = p.set[tied[1]]
-      apply(p.k, { decision = "rank-roll", name = who, rank = p.rank, copy = copyOf(p.k, who), tied = p.tied, roll = best })
-      result(p, ("goes to %s (rank %d roll %d)."):format(who, p.rank or 0, best))
+      local rollers, seenR = {}, {}
+      for n, x in pairs(p.rolls) do
+        local nm = p.set[n]
+        if nm then
+          seenR[fkey(nm) or n] = true
+          rollers[#rollers + 1] = { name = nm, class = classOf(nm), roll = x.roll, copy = copyOf(p.k, nm) }
+        end
+      end
+      table.sort(rollers, function(a, b) if a.roll ~= b.roll then return a.roll > b.roll end return a.name < b.name end)
+      for _, e in ipairs(it.rankFallbackRollers or {}) do
+        local fk = fkey(e.name)
+        if fk and not seenR[fk] then seenR[fk] = true rollers[#rollers + 1] = e end
+      end
+      it.rankFallbackRollers = nil
+      if ml.hasAddon(who) then
+        startConfirm(p.k, {
+          winner = who, winnerClass = classOf(who), rank = p.rank, copy = copyOf(p.k, who),
+          tied = p.tied, roll = best, source = "R", rollers = rollers, round = p.round,
+        })
+      else
+        r.directNoAddon = true
+        r.directPassedFrom, r.directPassedClass, r.directPassedRank = nil, nil, nil
+        lastDirectNotice = {
+          k = p.k, item = r.item, itemName = r.name, quality = r.quality,
+          winner = who, winnerClass = classOf(who), rank = p.rank, roll = best,
+          isBag = isBagRow(p.k),
+        }
+        it.confirmNotice = nil
+        apply(p.k, { decision = "rank-roll", name = who, rank = p.rank, copy = copyOf(p.k, who), tied = p.tied, roll = best })
+        result(p, ("goes to %s (rank %d roll %d)."):format(who, p.rank or 0, best))
+      end
     end
   else
     local kind = (p.kind == "O") and "OS" or ((p.kind == "M") and "MS" or nil)
@@ -1575,12 +2014,85 @@ function ml.answer(pid, what)
   return true
 end
 
+-- ---------- raider side: wishlist award confirmation ----------
+function ml.receiveConfirm(cid, item, rank, roll, source, winner, prevWinner, prevRank, prevClass, nextKind, nextName, nextClass, nextVal, mode, iname, link)
+  if not cid or cid == "" or not isSelfName(winner) then return nil end
+  confirmSeq = confirmSeq + 1
+  local rollNum = tonumber(roll) or 0
+  local icf = {
+    id = cid,
+    seq = confirmSeq,
+    item = tonumber(item) or item,
+    iname = iname or select(1, ns.getItemInfo(tonumber(item) or item)),
+    link = link or select(2, ns.getItemInfo(tonumber(item) or item)),
+    rank = tonumber(rank) or 0,
+    roll = rollNum > 0 and rollNum or nil,
+    source = source or (rollNum > 0 and "R" or "S"),
+    winner = winner,
+    prevWinner = (type(prevWinner) == "string" and prevWinner ~= "") and prevWinner or nil,
+    prevRank = (tonumber(prevRank) or 0) > 0 and tonumber(prevRank) or nil,
+    prevClass = (type(prevClass) == "string" and prevClass ~= "") and prevClass or nil,
+    nextKind = (type(nextKind) == "string" and nextKind ~= "") and nextKind or "M",
+    nextName = (type(nextName) == "string" and nextName ~= "") and nextName or nil,
+    nextClass = (type(nextClass) == "string" and nextClass ~= "") and nextClass or nil,
+    nextVal = (tonumber(nextVal) or 0) > 0 and tonumber(nextVal) or nil,
+    isBag = mode ~= "C",
+    done = false,
+    min = false,
+  }
+  confirmInbox[cid] = icf
+  changed()
+  return icf
+end
+function ml.endConfirm(cid, quiet)
+  local icf = confirmInbox[cid]
+  if icf and not icf.done then icf.done = true if not quiet then changed() end end
+end
+-- The wishlist confirmation popup this raider should answer now (oldest open one), or nil.
+function ml.myConfirm()
+  local best
+  for _, c in pairs(confirmInbox) do
+    if not c.done and not c.answered and (not best or (c.seq or 0) < (best.seq or 0)) then best = c end
+  end
+  return best
+end
+function ml.minimizeConfirm(cid, on)
+  local icf = confirmInbox[cid]
+  if icf then icf.min = on and true or false changed() end
+end
+function ml.answerConfirm(cid, what)
+  local icf = confirmInbox[cid]
+  if not icf or icf.done or icf.answered then return nil end
+  if what ~= "want" and what ~= "pass" then return nil end
+  icf.answered = what
+  icf.done = true
+  local cf = confirms[cid]
+  if cf and cf.open then
+    if what == "want" then ml.confirmAccept(cf.k) else ml.confirmPass(cf.k) end
+    return true
+  end
+  send(table.concat({ ml.MSG.confirmAns, V, cid, what == "want" and "Y" or "P" }, ":"))
+  changed()
+  return true
+end
+
 -- ---------- wiring ----------
+local function splitColon(s)
+  local out = {}
+  local pos = 1
+  while true do
+    local i = s:find(":", pos, true)
+    if not i then out[#out + 1] = s:sub(pos) break end
+    out[#out + 1] = s:sub(pos, i - 1)
+    pos = i + 1
+  end
+  return out
+end
 local function handlers()
   if not (ns.comms and ns.comms.handlers) then return end
   local H = ns.comms.handlers
   H[ml.MSG.hello] = function(sender) if fromML(sender) then send(ml.MSG.here .. ":" .. V) end end
-  H[ml.MSG.here] = function(sender) local n = nkey(sender) if n then hasAddon[n] = true end end
+  H[ml.MSG.here] = function(sender) ml.noteAddonSeen(sender, "RAID") end
   H[ml.MSG.prompt] = function(sender, rest)
     if not fromML(sender) then return end -- never trust a prompt that doesn't come from the current master looter
     local v, pid, kind, item, secs, rank, tied, names = rest:match("^(%d+):(%w+):([RBMO]):(%d+):(%d+):(%d+):(%d+):(.+)$")
@@ -1600,8 +2112,37 @@ local function handlers()
     local p = prompts[pid]
     if p and p.open and code == "P" then ml.onPass(sender) end
   end
+  H[ml.MSG.confirm] = function(sender, rest)
+    if not fromML(sender) then return end
+    local f = splitColon(rest)
+    if f[1] ~= V or not f[2] or f[2] == "" or not tonumber(f[3]) then return end
+    ml.receiveConfirm(f[2], tonumber(f[3]), tonumber(f[4]), tonumber(f[5]), f[6], f[7], f[8], tonumber(f[9]), f[10],
+      f[11], f[12], f[13], tonumber(f[14]), f[15])
+  end
+  H[ml.MSG.confirmEnd] = function(sender, rest)
+    if not fromML(sender) then return end
+    local v, cid = rest:match("^(%d+):(%w+)$")
+    if v == V then ml.endConfirm(cid) end
+  end
+  H[ml.MSG.confirmAns] = function(sender, rest)
+    local v, cid, code = rest:match("^(%d+):(%w+):([YP])$")
+    if v ~= V then return end
+    local cf = confirms[cid]
+    if not (cf and cf.open and sameName(sender, cf.winner)) then return end
+    if code == "Y" then ml.confirmAccept(cf.k) else ml.confirmPass(cf.k) end
+  end
 end
 handlers()
+
+ns.on("GROUP_ROSTER_UPDATE", function()
+  local g = isGrouped()
+  if not g then
+    seenAddonFull, seenAddonFirst = {}, {}
+    confirms, confirmInbox, lastDirectNotice = {}, {}, nil
+    for _, it in pairs(items) do it.confirm = nil it.confirmNotice = nil end
+  end
+  wasInGroup = g
+end)
 
 -- Raid chat "pass" from a prompted raider counts as Pass (and dismisses this raider's own local prompt).
 local function onChat(msg, sender)
@@ -1710,4 +2251,7 @@ ns.on("PLAYER_LOGIN", hookMasterLooterFrame)
 ns.on("ADDON_LOADED", hookMasterLooterFrame)
 
 -- Test hook: forget every prompt (a new raid night, or a test).
-function ml.reset() items, prompts, inbox, hasAddon, helloAt, lastRosterAsk, tooltipCache = {}, {}, {}, {}, -1e9, -1e9, {} end
+function ml.reset()
+  items, prompts, inbox, confirms, confirmInbox, confirmSeq, lastDirectNotice = {}, {}, {}, {}, {}, 0, nil
+  seenAddonFull, seenAddonFirst, wasInGroup, helloAt, lastRosterAsk, tooltipCache = {}, {}, false, -1e9, -1e9, {}
+end

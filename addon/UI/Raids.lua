@@ -346,14 +346,75 @@ local function refresh()
   if UI.shown and UI.shown() and UI.current == "raids" and UI.state("raids").view == "roster" then UI.redraw() end
 end
 
+-- One-shot loot setup after Invite all converts a party to a raid: sets Master Looter to the player, then sets the
+-- loot threshold to Rare (3) once master loot settles. Never fights a later manual change; clears if conversion fails,
+-- times out, leadership changes, or the player leaves the group.
+local pendingRaidLoot
+local LOOT_SETTLE_WAIT = 5
+local function setLootMethodFn() return SetLootMethod or (C_PartyInfo and C_PartyInfo.SetLootMethod) end
+local function setLootThresholdFn() return SetLootThreshold or (C_PartyInfo and C_PartyInfo.SetLootThreshold) end
+local function currentLootMethod()
+  if ns.getLootMethod then return (ns.getLootMethod()) end
+  if type(GetLootMethod) == "function" then
+    local ok, m = pcall(GetLootMethod)
+    if ok and not ns.unusable(m) then return m end
+  end
+end
+local function applyPendingRaidLoot()
+  local p = pendingRaidLoot
+  if not p then return end
+  if not inGroup() or not isLeader() then pendingRaidLoot = nil return end
+  if p.stage == "wait_raid" then
+    if now() - (p.armedAt or 0) > INVITE_WAIT then pendingRaidLoot = nil return end
+    if not inRaid() then return end
+    local me = unitName("player")
+    local setMethod = setLootMethodFn()
+    if not readable(me) or type(setMethod) ~= "function" then pendingRaidLoot = nil return end
+    local ok = pcall(setMethod, "master", me)
+    if not ok then pendingRaidLoot = nil return end
+    p.stage = "wait_master"
+    p.masterSentAt = now()
+    if currentLootMethod() == "master" then
+      local setThresh = setLootThresholdFn()
+      pendingRaidLoot = nil
+      if type(setThresh) == "function" then pcall(setThresh, 3) end
+      return
+    end
+    if C_Timer and type(C_Timer.After) == "function" then
+      local token = p
+      C_Timer.After(0.5, function() if pendingRaidLoot == token then applyPendingRaidLoot() end end)
+      C_Timer.After(LOOT_SETTLE_WAIT, function() if pendingRaidLoot == token then pendingRaidLoot = nil end end)
+    end
+    return
+  end
+  if p.stage == "wait_master" then
+    if not inRaid() then pendingRaidLoot = nil return end
+    if currentLootMethod() == "master" then
+      local setThresh = setLootThresholdFn()
+      pendingRaidLoot = nil
+      if type(setThresh) == "function" then pcall(setThresh, 3) end
+      return
+    end
+    if now() - (p.masterSentAt or 0) >= LOOT_SETTLE_WAIT then
+      pendingRaidLoot = nil
+    end
+  end
+end
+function UI.pendingRaidLoot() return pendingRaidLoot end
+
 -- Asks the client to turn the party into a raid. Returns true when it did, else prints what the player can do.
 local CONVERT_HELP = "Make the party a raid (right-click your portrait, Convert to Raid), then click Invite all again."
 local function convert()
   local f = convertFn()
   if inCombat() then ns.print("Invite all: a party can't become a raid in combat. Click Invite all again after the fight.") return false end
   if not f or not isLeader() then ns.print("Invite all: only the party leader can make it a raid. " .. CONVERT_HELP) return false end
+  local wasInRaid = inRaid()
   local ok, err = pcall(f)
   if not ok then ns.print("Invite all: the party couldn't be made a raid (" .. tostring(err) .. "). " .. CONVERT_HELP) return false end
+  if not wasInRaid then
+    pendingRaidLoot = { stage = "wait_raid", armedAt = now() }
+    if inRaid() then applyPendingRaidLoot() end
+  end
   return true
 end
 
@@ -397,6 +458,7 @@ end
 local function stop(msg)
   flushIntro(queue)
   queue = nil
+  if pendingRaidLoot and pendingRaidLoot.stage == "wait_raid" and not inRaid() then pendingRaidLoot = nil end
   if driver then driver:SetScript("OnUpdate", nil) end
   if msg then ns.print(msg) end
   refresh()
@@ -497,6 +559,7 @@ end
 
 local function toRaid(q)
   q.phase, q.at = "send", now()
+  applyPendingRaidLoot()
   prune(q)
   q.cap = q.done + math.max(0, RAID_MAX - groupSize())
   q.needRaid = false
@@ -1338,9 +1401,9 @@ local function drawPanel(o, st, ow, oh)
 end
 
 -- ---------------------------------------------------------------- addon version audit tab (mockup 01)
-local AUD_STATUS_LABEL = { none = "No response", old = "Out of date", ok = "Up to date", pending = "Checking..." }
-local AUD_VER_COLOR = { none = "bad", old = "warn", ok = "ink2", pending = "ink3" }
-local AUD_ST_COLOR = { none = "bad", old = "warn", ok = "ink3", pending = "ink3" }
+local AUD_STATUS_LABEL = { none = "No response", old = "Out of date", ok = "Up to date", pending = "Checking...", unavailable = "Not checked" }
+local AUD_VER_COLOR = { none = "bad", old = "warn", ok = "ink2", pending = "ink3", unavailable = "ink3" }
+local AUD_ST_COLOR = { none = "bad", old = "warn", ok = "ink3", pending = "ink3", unavailable = "ink3" }
 local EM_DASH = "\226\128\148"
 
 local function drawVersions(c, st, bw, bh)
@@ -1386,6 +1449,8 @@ local function drawVersions(c, st, bw, bh)
     drawCount("vaCntOld", cnt.old, "out of date", "warn", "warn")
     if snap.checking and cnt.pending > 0 then
       drawCount("vaCntNone", cnt.pending, "checking", "ink2", "ink3")
+    elseif snap.sendError then
+      drawCount("vaCntNone", cnt.unavailable or 0, "not checked", "ink2", "ink3")
     else
       drawCount("vaCntNone", cnt.none, "no response", "bad", "bad")
     end
@@ -1405,6 +1470,14 @@ local function drawVersions(c, st, bw, bh)
     local cf = c:text("vaCmd", cmdStr, bw, y, { size = 12, narrow = true, color = "ink2", right = true })
     c:text("vaChk", "Same list:", bw - math.ceil(cf:GetStringWidth()) - 4, y, { size = 12, narrow = true, color = "ink3", right = true })
     return
+  end
+
+  if snap.sendError then
+    local _, banH = c:banner("vaErr", 0, y, bw, "warn", "Could not check addon versions", snap.sendError.message)
+    y = y + banH + 10
+  elseif snap.sendNotice then
+    local _, banH = c:banner("vaNotice", 0, y, bw, "warn", "Using guild fallback", snap.sendNotice.message)
+    y = y + banH + 10
   end
 
   -- Two side-by-side columns, split with first half in left column.
@@ -1449,7 +1522,17 @@ local function drawVersions(c, st, bw, bh)
         c:chip(rk .. "You", nameX + nw + 7, ry, "gold", "YOU", { mid = ROW_H, h = 16, size = 10.5, narrow = true, pad = 5 })
       end
       c:text(rk .. "V", r.version or EM_DASH, cx + xs[2], ry, { size = 13, narrow = true, color = AUD_VER_COLOR[r.status] or "ink2", mid = ROW_H })
-      c:text(rk .. "S", AUD_STATUS_LABEL[r.status] or "", cx + xs[3], ry, { size = 12.5, narrow = true, color = AUD_ST_COLOR[r.status] or "ink3", mid = ROW_H })
+      local stLabel = AUD_STATUS_LABEL[r.status] or ""
+      if r.stale then stLabel = stLabel .. "*" end
+      c:text(rk .. "S", stLabel, cx + xs[3], ry, { size = 12.5, narrow = true, color = AUD_ST_COLOR[r.status] or "ink3", mid = ROW_H })
+      if r.stale then
+        local seenAt = r.seenAt
+        c:hit(rk .. "StTip", cx + xs[2], ry, ws[2] + ws[3] + 8, ROW_H, nil, function(tt)
+          tt:SetText(r.name or "?", 1, 1, 1)
+          local whenStr = seenAt and K.time(seenAt) or "earlier"
+          K.tipLine(tt, "Last known version from an earlier check (" .. whenStr .. ").", "ink2", true)
+        end, true)
+      end
       c:hline(rk .. "L", cx, ry + ROW_H, colW)
     end
   end
@@ -1467,13 +1550,14 @@ local function drawVersions(c, st, bw, bh)
   local leftEnd = fx + math.ceil(l2:GetStringWidth())
 
   local cmdStr = (ns.cmd or ("/" .. ADDON:lower())) .. " audit"
+  local stalePrefix = (snap.counts.stale and snap.counts.stale > 0) and "* Earlier check · " or ""
   local chkPrefix
   if snap.checkedAt then
-    chkPrefix = "Checked " .. K.time(snap.checkedAt) .. " · same list:"
+    chkPrefix = stalePrefix .. "Checked " .. K.time(snap.checkedAt) .. " · same list:"
   elseif snap.checking then
-    chkPrefix = "Checking... · same list:"
+    chkPrefix = stalePrefix .. "Checking... · same list:"
   else
-    chkPrefix = "Same list:"
+    chkPrefix = stalePrefix .. "Same list:"
   end
   local cf = c:text("vaCmd", cmdStr, bw, fy, { size = 12, narrow = true, color = "ink2", right = true })
   local cw = math.ceil(cf:GetStringWidth())
@@ -1501,8 +1585,9 @@ local function redrawRoster()
   if UI.shown and UI.shown() and UI.current == "raids" and UI.state("raids").view == "roster" then UI.redraw() end
 end
 if ns.on then
-  ns.on("GROUP_ROSTER_UPDATE", function() onGroupChange() redrawRoster() end)
-  ns.on("PARTY_LEADER_CHANGED", redrawRoster)
+  ns.on("GROUP_ROSTER_UPDATE", function() applyPendingRaidLoot() onGroupChange() redrawRoster() end)
+  ns.on("PARTY_LEADER_CHANGED", function() applyPendingRaidLoot() redrawRoster() end)
+  ns.on("PARTY_LOOT_METHOD_CHANGED", applyPendingRaidLoot)
   ns.on("PLAYER_REGEN_ENABLED", onGroupChange)
   ns.on("CHAT_MSG_SYSTEM", onReply) -- returns at once outside a run and its few seconds after
   ns.on("GUILD_ROSTER_UPDATE", function() guild.dirty = true end)

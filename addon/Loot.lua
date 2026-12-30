@@ -21,7 +21,9 @@ local slotRow, givenSlot, recentRolls = {}, {}, {}
 local pendingSelfLoot, recentPendingSelf = {}, {}
 local promoteSelfLoot, clearBagEntriesForSession, clearBagEntriesForRow, isSelfBagLootChat
 local findLootCandidate, bumpPendingBagCounts, countItemInBags
-local givingDirect, hadSelfLootInVisit, bagDecidedSeq = false, false, 0
+local givingDirect, hadSelfLootInVisit, bagDecidedSeq, bagRecoverSeq = false, false, 0, 0
+local recordKillForRecovery, recordCorpseDropsForRecovery, recordChatDropForRecovery
+local onLootMethodChangedForRecovery, clearKillCountForSession
 
 -- Known UBRS bosses by creature ID (including non-ENCOUNTER_END bosses: Jed, Goraluk, Valthalak).
 local BOSS_NPC = {
@@ -51,10 +53,13 @@ local function call(fn, ...) if type(fn) ~= "function" then return nil end retur
 local function usable(v) return ns.usableStr(v) end
 local function store()
   local d = db()
-  d.loot = d.loot or { sessions = {}, bagQueue = {}, historyEdits = {} }
+  d.loot = d.loot or { sessions = {}, bagQueue = {}, historyEdits = {}, recentKills = {}, recentDrops = {}, dismissedBag = {} }
   d.loot.sessions = d.loot.sessions or {}
   d.loot.bagQueue = d.loot.bagQueue or {}
   d.loot.historyEdits = d.loot.historyEdits or {}
+  d.loot.recentKills = d.loot.recentKills or {}
+  d.loot.recentDrops = d.loot.recentDrops or {}
+  d.loot.dismissedBag = d.loot.dismissedBag or {}
   return d.loot
 end
 
@@ -104,6 +109,17 @@ function loot.isLeader() return call(UnitIsGroupLeader, "player") == true end
 -- end + 4 h], SPEC 3.6.3, which is also "the same night"). Any other group (a pug, a raid with another looter, an
 -- instance nothing is scheduled for) gets no session and no rows, so nothing is queued for upload.
 -- Returns true, raid, event id; or false and why: "no-instance", "no-master", "not-ml" or "no-event".
+-- Scheduled guild raid check without requiring Master Loot (used to passively observe boss kills, drops, and
+-- raid-member trades so loot received before switching to Master Loot can be queued once Master Loot is on).
+local function scheduledRaid()
+  local name, mapId = loot.instanceInfo()
+  if not name then return nil, nil, nil, nil, "no-instance" end
+  local label = loot.instanceLabel({ instance = name, mapId = mapId }) or name
+  local raid, event = ns.feed.raidAt(now(), label, usable(call(UnitGUID, "player")), { instance = true })
+  if not raid then return nil, nil, nil, nil, "no-event" end
+  return raid, event, label, mapId
+end
+
 function loot.gate()
   local name, mapId = loot.instanceInfo()
   if not name then return false, "no-instance" end
@@ -433,6 +449,8 @@ function loot.syncPlace()
     if s then
       s.recording = true
       s.instance, s.mapId = name, mapId or s.mapId
+      loot.matchRaid(s)
+      loot.captureRole(s)
       L.current = s.id
     end
   else
@@ -652,6 +670,7 @@ function loot.deleteSession(id)
   L.sessions[id] = nil
   if L.current == id then L.current = nil end
   if clearBagEntriesForSession then clearBagEntriesForSession(id) end
+  if clearKillCountForSession then clearKillCountForSession(id) end
   ns.outbox.drop("loot:" .. id)
   changed()
   return true
@@ -930,8 +949,8 @@ end
 -- other raider's loot, which are not the master looter's to hand out.
 local function award(s, who, link)
   local id, name, q, icon = itemInfo(link)
-  if not s or not id or (q or 0) < loot.qualityMin() then return end
-  if isSelfBagLootChat and isSelfBagLootChat(who, id, link) then return end
+  if not s or not id or (q or 0) < loot.qualityMin() then return false end
+  if isSelfBagLootChat and isSelfBagLootChat(who, id, link) then return true end
   loot.captureRole(s)
   local guid, _, short = loot.member(who)
   local t = now()
@@ -946,13 +965,13 @@ local function award(s, who, link)
           local was = x.looted
           x.looted = true
           if not was then changed() end
-          return
+          return true
         end
       elseif x.winner and x.winner == guid and (not x.looted or t - recent < 5) then
         local was = x.looted
         x.looted = true
         if not was then changed() end
-        return
+        return true
       end
     end
   end
@@ -966,7 +985,7 @@ local function award(s, who, link)
       break
     end
   end
-  if not r then return end
+  if not r then return false end
   if link and not r.link then r.link = link end
   if not r.edited then r.winner, r.wname = guid, short end
   r.looted = true
@@ -981,6 +1000,7 @@ local function award(s, who, link)
     local text = ("%s receives %s · %s"):format(short or "?", name and ("[" .. name .. "]") or "an item", r.boss or "")
     for _, fn in ipairs(loot.onToast) do pcall(fn, text, r) end
   end
+  return true
 end
 
 -- Record a boss kill detected outside ENCOUNTER_END (BOSS_KILL in TestRaids.lua).
@@ -1000,10 +1020,17 @@ function loot.recordBossKill(name, enc, src)
   if loot.inRaidInstance() and not session() then loot.start(false) end
   local s = session()
   if s then s.bosses = (s.bosses or 0) + 1 changed() end
+  if recordKillForRecovery then recordKillForRecovery(name, enc, src, s and s.id or nil) end
 end
 
 ns.on("PLAYER_ENTERING_WORLD", function() loot.syncPlace() end)
-ns.on("PARTY_LOOT_METHOD_CHANGED", function() changed() end)
+ns.on("PARTY_LOOT_METHOD_CHANGED", function()
+  if onLootMethodChangedForRecovery then onLootMethodChangedForRecovery() end
+  changed()
+end)
+ns.on("GROUP_ROSTER_UPDATE", function()
+  if onLootMethodChangedForRecovery and onLootMethodChangedForRecovery() then changed() end
+end)
 ns.on("ENCOUNTER_START", function() inEncounter = true end)
 ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
   inEncounter = false
@@ -1024,6 +1051,7 @@ ns.on("ENCOUNTER_END", function(enc, name, _, _, success)
     if loot.inRaidInstance() and not session() then loot.start(false) end
     local s = session()
     if s and not dup then s.bosses = (s.bosses or 0) + 1 changed() end
+    if recordKillForRecovery then recordKillForRecovery(name, tonumber(enc), src or (dup and prev.src) or nil, (s and not dup) and s.id or nil) end
   end
 end)
 function loot.inEncounter() return inEncounter end
@@ -1048,7 +1076,11 @@ ns.on("LOOT_OPENED", function()
   lootOpen = true
   hadSelfLootInVisit = false
   slotRow, givenSlot, pendingSelfLoot = {}, {}, {}
-  if not loot.gate() then changed() return end
+  if not loot.gate() then
+    if recordCorpseDropsForRecovery then recordCorpseDropsForRecovery() end
+    changed()
+    return
+  end
   local s = session()
   local minQ = loot.qualityMin()
   local usedInOpen = {}
@@ -1177,7 +1209,9 @@ ns.on("CHAT_MSG_LOOT", function(msg)
   local pid = tonumber(link:match("item:(%d+)"))
   if pid and isSelfBagLootChat and isSelfBagLootChat(who, pid, link) then return end
   local s = session()
-  if s then award(s, who, link) else toastOnly(who, link) end
+  local handled = s and award(s, who, link) or false
+  if not s then toastOnly(who, link) end
+  if not handled and recordChatDropForRecovery then recordChatDropForRecovery(who, link) end
 end)
 local function nkey(name)
   if ns.nameKey then return ns.nameKey(name) end
@@ -1336,12 +1370,18 @@ end
 -- ---------- Master Looter loot-to-self, in-bag decision queue & auto-trade ----------
 do
   local BOP_WINDOW = 2 * 3600 -- 2-hour Classic BoP raid trade window
+  local BOSS_DROP_WINDOW = 600 -- 10-minute window after a boss kill for non-ML corpse/chat loot attribution
   local MAX_TRADE_SLOTS = 6
   local scanTip
-  local tradeState = { open = false, partnerName = nil, partnerKey = nil, partnerGuid = nil, slotted = {}, manualSlotted = {}, playerAccepted = false,
-    targetAccepted = false, bothAccepted = false, completed = false, cancelled = false, statusText = nil, preTradeCounts = {} }
+  local tradeState = { open = false, partnerName = nil, partnerKey = nil, partnerGuid = nil, partnerInGroup = false,
+    slotted = {}, manualSlotted = {}, incoming = {}, preIncomingCounts = {}, incomingDone = false,
+    playerAccepted = false, targetAccepted = false, bothAccepted = false, completed = false, cancelled = false,
+    statusText = nil, preTradeCounts = {} }
   local pendingBagVerify = nil
+  local pendingIncomingVerify = nil
+  local pendingRecoverNotify = nil
   local recentTradeIntent = nil
+  local lastGateOk = false
   local markSeenInBags, reconcileBagQueue
 
   local function clock() return GetTime and GetTime() or now() end
@@ -1486,6 +1526,7 @@ do
     if d == "council" or (not d and r.method == "COUNCIL") then return "Council" end
     if d == "rank-roll" then
       if r.roll and (r.tied or 0) > 1 then return ("Rank %d · Roll %d"):format(r.rank or 0, r.roll) end
+      if r.directPassedFrom then return ("Rank %d"):format(r.rank or 0) end
       return ("Rank %d · only one"):format(r.rank or 0)
     elseif d == "ms-roll" then
       return r.roll and ("MS " .. r.roll) or "MS"
@@ -1813,6 +1854,10 @@ do
         e.recipientClass = recipClass
         e.destinationKind = destKind
         e.decisionLabel = formatDecisionLabel(r)
+        e.directNoAddon = r.directNoAddon or nil
+        e.directPassedFrom = r.directPassedFrom or nil
+        e.directPassedClass = r.directPassedClass or nil
+        e.directPassedRank = r.directPassedRank or nil
         e.tradeMeta = e.tradeMeta or {}
         local sameRowWinner = (not recipName) or (not r.wname) or (fullNameKey(recipName) == fullNameKey(r.wname))
         local effGuid = recipGuid or (sameRowWinner and r.winner or nil)
@@ -2411,6 +2456,924 @@ do
     return resolveTradePartner(raw, guid), guid
   end
 
+  local function isGroupPartner(partnerName, partnerGuid)
+    local members = (ns.group and ns.group.members) and ns.group.members() or {}
+    local myg = myGuid()
+    if type(UnitIsUnit) == "function" then
+      for _, m in ipairs(members) do
+        if m.unit and not m.isMe and call(UnitIsUnit, "npc", m.unit) == true then return true end
+      end
+    end
+    if partnerGuid then
+      if myg and partnerGuid == myg then return false end
+      for _, m in ipairs(members) do
+        if not m.isMe and m.guid and m.guid == partnerGuid then return true end
+      end
+    end
+    local pf = partnerName and fullNameKey(partnerName)
+    if pf then
+      local myf = myFullKey()
+      if myf and pf == myf then return false end
+      for _, m in ipairs(members) do
+        if not m.isMe and type(m.name) == "string" and fullNameKey(m.name) == pf then return true end
+      end
+      if not pf:find("%s") then
+        local pfirst = nkey(partnerName)
+        if pfirst then
+          local count = 0
+          for _, m in ipairs(members) do
+            if not m.isMe and type(m.name) == "string" and nkey(m.name) == pfirst then count = count + 1 end
+          end
+          if count == 1 then return true end
+        end
+      end
+    end
+    return false
+  end
+
+  local function isSelfOrGroupMember(who)
+    local wf = who and fullNameKey(who)
+    if not wf then return false, false end
+    local myf = myFullKey()
+    if myf and wf == myf then return true, true end
+    local members = (ns.group and ns.group.members) and ns.group.members() or {}
+    for _, m in ipairs(members) do
+      if type(m.name) == "string" and fullNameKey(m.name) == wf then
+        return true, m.isMe == true
+      end
+    end
+    if not wf:find("%s") then
+      local wfirst = nkey(who)
+      if wfirst then
+        local match, count = nil, 0
+        for _, m in ipairs(members) do
+          if type(m.name) == "string" and nkey(m.name) == wfirst then match, count = m, count + 1 end
+        end
+        if count == 1 and match then return true, match.isMe == true end
+      end
+    end
+    return false, false
+  end
+
+  local function samePersonName(a, b)
+    local fa, fb = fullNameKey(a), fullNameKey(b)
+    if not fa or not fb then return false end
+    if fa == fb then return true end
+    if fa:find("%s") and fb:find("%s") then return false end
+    local na, nb = nkey(a), nkey(b)
+    return na ~= nil and na == nb
+  end
+
+  local function pruneRecoveryData()
+    local L = store()
+    local cutoff = now() - BOP_WINDOW
+    local kills = {}
+    for _, k in ipairs(L.recentKills or {}) do
+      if type(k) == "table" and (k.at or 0) > cutoff then kills[#kills + 1] = k end
+    end
+    L.recentKills = kills
+    local drops = {}
+    for _, d in ipairs(L.recentDrops or {}) do
+      if type(d) == "table" and (d.droppedAt or d.seenAt or 0) > cutoff then drops[#drops + 1] = d end
+    end
+    L.recentDrops = drops
+    local dis = L.dismissedBag or {}
+    for k, at in pairs(dis) do
+      if type(at) ~= "number" or at <= cutoff then dis[k] = nil end
+    end
+    L.dismissedBag = dis
+  end
+
+  local function sameKillInstance(rec, instLabel, mapId)
+    if type(rec) ~= "table" then return false end
+    if mapId and rec.mapId and mapId == rec.mapId then
+      if ns.testRaids and ns.testRaids.enabled() and mapId == 229 then
+        return instLabel ~= nil and rec.instance ~= nil and rec.instance == instLabel
+      end
+      return true
+    end
+    if instLabel and rec.instance and rec.instance == instLabel then return true end
+    return false
+  end
+
+  local function recentBossForInstance(maxAge, instLabel, mapId)
+    pruneRecoveryData()
+    if not instLabel and not mapId then
+      local rawName, rawMap = loot.instanceInfo()
+      if not rawName then return nil end
+      instLabel = loot.instanceLabel({ instance = rawName, mapId = rawMap }) or rawName
+      mapId = rawMap
+    end
+    local cutoff = now() - (maxAge or BOP_WINDOW)
+    local kills = store().recentKills or {}
+    for i = #kills, 1, -1 do
+      local k = kills[i]
+      if (k.at or 0) >= cutoff and sameKillInstance(k, instLabel, mapId) then
+        return k
+      end
+    end
+    return nil
+  end
+
+  clearKillCountForSession = function(sessId)
+    if not sessId then return end
+    for _, k in ipairs(store().recentKills or {}) do
+      if k.countedInSession == sessId then k.countedInSession = nil end
+    end
+  end
+
+  recordKillForRecovery = function(name, enc, src, countedSessId)
+    local rawName, rawMap = loot.instanceInfo()
+    if not rawName then return end
+    pruneRecoveryData()
+    local instLabel = usable(loot.instanceLabel({ instance = rawName, mapId = rawMap }) or rawName)
+    name, src = usable(name), usable(src)
+    local t = now()
+    local kills = store().recentKills
+    local prev = kills[#kills]
+    if prev and (t - (prev.at or 0)) <= 10 and sameKillInstance(prev, instLabel, rawMap) and (
+      (src and prev.src and prev.src == src) or
+      (name and prev.name and prev.name:lower() == name:lower())
+    ) then
+      if src and not prev.src then prev.src = src end
+      if enc and not prev.enc then prev.enc = tonumber(enc) end
+      if countedSessId and not prev.countedInSession then prev.countedInSession = countedSessId end
+      return
+    end
+    local method = ns.getLootMethod()
+    kills[#kills + 1] = {
+      id = ns.randomHex(6),
+      name = name or "Boss",
+      enc = tonumber(enc),
+      at = t,
+      src = src,
+      instance = instLabel,
+      mapId = rawMap,
+      lootMethod = type(method) == "string" and method or nil,
+      countedInSession = countedSessId,
+    }
+  end
+
+  recordCorpseDropsForRecovery = function()
+    local raid, _, instLabel, instMap = scheduledRaid()
+    if not raid then return end
+    pruneRecoveryData()
+    local minQ = loot.qualityMin()
+    local kill = recentBossForInstance(BOSS_DROP_WINDOW, instLabel, instMap)
+    local drops = store().recentDrops
+    local meG = myGuid()
+    local slotCounts = {}
+    for slot = 1, call(GetNumLootItems) or 0 do
+      local link = usable(call(GetLootSlotLink, slot))
+      local _, _, _, _, q = call(GetLootSlotInfo, slot)
+      if type(q) ~= "number" or ns.unusable(q) then q = nil end
+      local id, name, q2, icon = itemInfo(link)
+      q = q or q2
+      if id and (q or 0) >= minQ then
+        local src = usable(call(GetLootSourceInfo, slot))
+        local boss, enc = bossForSource(src)
+        if boss == "Trash" and src == nil and kill then
+          boss, enc = kill.name, kill.enc
+        end
+        if boss and boss ~= "Trash" then
+          local base = (kill and kill.id or "") .. ":" .. (src or boss) .. ":" .. id
+          slotCounts[base] = (slotCounts[base] or 0) + 1
+          local ckey = base .. ":" .. slotCounts[base]
+          local exists = false
+          for _, d in ipairs(drops) do
+            if d.corpseKey == ckey and belongsToMe(d) then
+              if link and not d.link then d.link = link end
+              exists = true
+              break
+            end
+          end
+          if not exists then
+            local t = now()
+            drops[#drops + 1] = {
+              id = ns.randomHex(8),
+              ownerGuid = meG,
+              corpseKey = ckey,
+              itemId = id,
+              link = link,
+              name = usable(name),
+              quality = q,
+              icon = not ns.unusable(icon) and icon or nil,
+              boss = usable(boss) or "Boss",
+              enc = tonumber(enc),
+              killId = kill and kill.id or nil,
+              instance = usable(instLabel),
+              mapId = instMap,
+              droppedAt = (kill and kill.at) or t,
+              seenAt = t,
+              isBoP = loot.detectIsBoP(link, id) and true or false,
+              source = "corpse",
+              inMyBags = false,
+              consumed = false,
+            }
+          end
+        end
+      end
+    end
+  end
+
+  recordChatDropForRecovery = function(who, link)
+    local raid, _, instLabel, instMap = scheduledRaid()
+    if not raid then return end
+    local kill = recentBossForInstance(BOSS_DROP_WINDOW, instLabel, instMap)
+    if not kill then return end
+    -- Only observe drops when loot method is not Master Loot now, the player is not ML now, or the kill happened under non-ML.
+    if loot.gate() and kill.lootMethod == "master" then return end
+    local id, name, q, icon = itemInfo(link)
+    if not id or (q or 0) < loot.qualityMin() then return end
+    local inGroup, isSelf = isSelfOrGroupMember(who)
+    if not inGroup then return end
+    local guid, _, short = loot.member(who)
+    local drops = store().recentDrops
+    local t = now()
+    -- Try to pair with an unclaimed corpse drop from the same kill.
+    for _, d in ipairs(drops) do
+      if belongsToMe(d) and not d.consumed and not d.dismissed and d.itemId == id and d.source == "corpse"
+          and not d.looterName and (not d.killId or d.killId == kill.id) then
+        d.looterName = cleanWinnerName(short or who)
+        d.looterGuid = guid
+        d.isSelf = isSelf
+        d.inMyBags = isSelf and true or d.inMyBags
+        d.lootedAt = t
+        if link and not d.link then d.link = link end
+        if isSelf then d.source = "self-loot" end
+        if isSelf and loot.gate() then
+          bagRecoverSeq = bagRecoverSeq + 1
+          changed()
+        end
+        return
+      end
+    end
+    drops[#drops + 1] = {
+      id = ns.randomHex(8),
+      ownerGuid = myGuid(),
+      itemId = id,
+      link = link,
+      name = usable(name),
+      quality = q,
+      icon = not ns.unusable(icon) and icon or nil,
+      boss = kill.name or "Boss",
+      enc = kill.enc,
+      killId = kill.id,
+      instance = usable(instLabel),
+      mapId = instMap,
+      droppedAt = kill.at or t,
+      lootedAt = t,
+      seenAt = t,
+      looterName = cleanWinnerName(short or who),
+      looterGuid = guid,
+      isSelf = isSelf,
+      isBoP = loot.detectIsBoP(link, id) and true or false,
+      source = isSelf and "self-loot" or "raid-loot",
+      inMyBags = isSelf and true or false,
+      consumed = false,
+    }
+    if isSelf and loot.gate() then
+      bagRecoverSeq = bagRecoverSeq + 1
+      changed()
+    end
+  end
+
+  local function parseTradeTimeRemaining(str)
+    if type(str) ~= "string" then return nil end
+    local low = str:lower()
+    local h = tonumber(low:match("(%d+)%s*h")) or 0
+    local m = tonumber(low:match("(%d+)%s*m")) or 0
+    local s = tonumber(low:match("(%d+)%s*s")) or 0
+    local total = h * 3600 + m * 60 + s
+    if total > 0 then return math.min(BOP_WINDOW, total) end
+    if low:find("min") or low:find("sec") then return 60 end
+    return nil
+  end
+
+  local function scanBagSlotTradeTimer(bag, slot)
+    if not scanTip and type(CreateFrame) == "function" then
+      local ok, tip = pcall(CreateFrame, "GameTooltip", (ns.name or "Addon") .. "BagScanTip", nil, "GameTooltipTemplate")
+      if ok and tip and tip.SetOwner and tip.SetHyperlink and tip.NumLines then
+        if tip.Hide then pcall(tip.Hide, tip) end
+        scanTip = tip
+      else
+        scanTip = false
+      end
+    end
+    if not (scanTip and scanTip.SetBagItem) then return nil, nil, nil end
+    local ok = pcall(function()
+      scanTip:SetOwner(_G.WorldFrame or _G.UIParent, "ANCHOR_NONE")
+      scanTip:ClearLines()
+      scanTip:SetBagItem(bag, slot)
+    end)
+    if not ok then
+      if scanTip.Hide then pcall(scanTip.Hide, scanTip) end
+      return nil, nil, nil
+    end
+    local tipName = scanTip.GetName and scanTip:GetName()
+    local nLines = call(scanTip.NumLines, scanTip) or 0
+    local bopStr = usable(_G.ITEM_BIND_ON_PICKUP) or "Binds when picked up"
+    local rawTradeFmt = usable(_G.BIND_TRADE_TIME_REMAINING) or "You may trade this item with players that were also eligible to loot this item for the next %s."
+    local tradePat = pattern(rawTradeFmt)
+    local hasTimer, remSecs, isBoP = false, nil, nil
+    for i = 1, nLines do
+      local fs = tipName and _G[tipName .. "TextLeft" .. i]
+      local txt = fs and fs.GetText and usable(call(fs.GetText, fs))
+      if txt then
+        local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == bopStr or clean:find(bopStr, 1, true) then isBoP = true end
+        local timePart = tradePat and clean:match(tradePat)
+        if not timePart then
+          timePart = clean:match("trade this item.-for the next%s+(.+)%.?$")
+        end
+        if timePart then
+          hasTimer = true
+          remSecs = parseTradeTimeRemaining(timePart)
+        end
+      end
+    end
+    if scanTip.Hide then pcall(scanTip.Hide, scanTip) end
+    if hasTimer then return true, remSecs, isBoP end
+    if nLines >= 2 then return false, nil, isBoP end
+    return nil, nil, isBoP
+  end
+
+  local function snapshotTradeTargetItems()
+    if not tradeState.open or tradeState.completed or tradeState.cancelled then return end
+    if not tradeState.partnerName or not tradeState.partnerInGroup then
+      local p2, g2 = readTradePartner()
+      if p2 and not tradeState.partnerName then
+        tradeState.partnerName = p2
+        tradeState.partnerKey = fullNameKey(p2)
+      end
+      if g2 and not tradeState.partnerGuid then tradeState.partnerGuid = g2 end
+      tradeState.partnerInGroup = isGroupPartner(tradeState.partnerName, tradeState.partnerGuid)
+    end
+    local items = {}
+    for tSlot = 1, MAX_TRADE_SLOTS do
+      local lnk = usable(call(GetTradeTargetItemLink, tSlot))
+      local tName, tTex, tQty, tQual
+      if type(GetTradeTargetItemInfo) == "function" then
+        local n, tex, qty, qual = call(GetTradeTargetItemInfo, tSlot)
+        tName = usable(n)
+        if not ns.unusable(tex) then tTex = tex end
+        if type(qty) == "number" and not ns.unusable(qty) then tQty = qty end
+        if type(qual) == "number" and not ns.unusable(qual) then tQual = qual end
+      end
+      if lnk then
+        local iid, nm, q, ic = itemInfo(lnk)
+        if iid then
+          if tradeState.preIncomingCounts[iid] == nil and totalBagSlots() > 0 then
+            tradeState.preIncomingCounts[iid] = countItemInBags(iid)
+          end
+          items[#items + 1] = {
+            tradeSlot = tSlot,
+            itemId = iid,
+            itemLink = lnk,
+            name = nm or tName,
+            quality = q or tQual,
+            icon = ic or tTex,
+            quantity = tQty or 1,
+          }
+        end
+      end
+    end
+    tradeState.incoming = items
+  end
+
+  local function itemsEnteredBags(incoming, preCounts)
+    if not (incoming and #incoming > 0 and preCounts) then return false end
+    local needed = {}
+    for _, it in ipairs(incoming) do
+      if it.itemId then needed[it.itemId] = (needed[it.itemId] or 0) + 1 end
+    end
+    local checkedAny = false
+    for itemId, need in pairs(needed) do
+      local before = preCounts[itemId]
+      if type(before) == "number" then
+        checkedAny = true
+        if countItemInBags(itemId) - before < need then return false end
+      end
+    end
+    return checkedAny
+  end
+
+  local function findPartnerRowState(itemId, partnerName, partnerGuid)
+    local s = loot.current()
+    if not (s and type(s.rows) == "table") then return nil, false end
+    local reclaimKey, hasDecided = nil, false
+    for i = #s.rows, 1, -1 do
+      local r = s.rows[i]
+      if r.item == itemId and not r.gone and not r.inBags and not loot.rowBelowThreshold(r) then
+        local samePartner = (partnerGuid and r.winner and r.winner == partnerGuid)
+          or (partnerName and r.wname and samePersonName(r.wname, partnerName))
+        if samePartner then
+          if r.decision then
+            hasDecided = true
+          elseif not reclaimKey then
+            reclaimKey = r.k
+          end
+        end
+      end
+    end
+    return reclaimKey, hasDecided
+  end
+
+  local function finalizeIncomingTrade(incoming, partnerName, partnerGuid, partnerInGroup)
+    if not (incoming and #incoming > 0 and partnerInGroup) then return false end
+    local raid, _, instLabel, instMap = scheduledRaid()
+    if not raid then return false end
+    local kill = recentBossForInstance(BOP_WINDOW, instLabel, instMap)
+    if not kill then return false end
+    local minQ = loot.qualityMin()
+    local drops = store().recentDrops
+    local t = now()
+    local addedAny = false
+    local usedReclaim = {}
+    for _, it in ipairs(incoming) do
+      local q = it.quality
+      if type(q) ~= "number" or ns.unusable(q) then
+        local _, _, q2 = ns.getItemInfo(it.itemLink or it.itemId)
+        if type(q2) == "number" and not ns.unusable(q2) then q = q2 end
+      end
+      if it.itemId and (q or 0) >= minQ and not loot.belowThreshold(q) then
+        local reclaimKey, partnerDecided = findPartnerRowState(it.itemId, partnerName, partnerGuid)
+        if reclaimKey and usedReclaim[reclaimKey] then reclaimKey = nil end
+        -- First try to match an existing drop from this raid (preferring one looted by this trade partner).
+        local matched = nil
+        for pass = 1, 2 do
+          for _, d in ipairs(drops) do
+            if belongsToMe(d) and not d.consumed and not d.dismissed and not d.inMyBags
+                and d.itemId == it.itemId and sameKillInstance(d, instLabel, instMap) then
+              local looterMatch = (partnerGuid and d.looterGuid and d.looterGuid == partnerGuid)
+                or (partnerName and d.looterName and samePersonName(d.looterName, partnerName))
+              if (pass == 1 and looterMatch) or (pass == 2 and (not d.looterName or looterMatch or d.source == "corpse")) then
+                matched = d
+                break
+              end
+            end
+          end
+          if matched then break end
+        end
+        if matched then
+          matched.inMyBags = true
+          matched.tradedFrom = cleanWinnerName(partnerName)
+          matched.tradedFromGuid = partnerGuid
+          matched.tradedAt = t
+          if it.itemLink then matched.link = it.itemLink end
+          if it.name and not matched.name then matched.name = it.name end
+          if q and not matched.quality then matched.quality = q end
+          if it.icon and not matched.icon then matched.icon = it.icon end
+          if reclaimKey and not matched.reclaimRowKey then
+            matched.reclaimRowKey = reclaimKey
+            usedReclaim[reclaimKey] = true
+          end
+          addedAny = true
+        else
+          -- No recorded drop: accept only BoP items traded from a raid member (guaranteed from a recent kill in this raid),
+          -- and skip if this partner already has an explicitly ML-decided award for this item.
+          local isBoP = loot.detectIsBoP(it.itemLink, it.itemId) == true
+          if isBoP and not partnerDecided then
+            if reclaimKey then usedReclaim[reclaimKey] = true end
+            drops[#drops + 1] = {
+              id = ns.randomHex(8),
+              ownerGuid = myGuid(),
+              itemId = it.itemId,
+              link = it.itemLink,
+              name = usable(it.name),
+              quality = q,
+              icon = not ns.unusable(it.icon) and it.icon or nil,
+              boss = kill.name or "Boss",
+              enc = kill.enc,
+              killId = kill.id,
+              instance = usable(instLabel),
+              mapId = instMap,
+              droppedAt = kill.at or t,
+              tradedAt = t,
+              seenAt = t,
+              tradedFrom = cleanWinnerName(partnerName),
+              tradedFromGuid = partnerGuid,
+              isBoP = true,
+              source = "traded-bop",
+              inMyBags = true,
+              consumed = false,
+              reclaimRowKey = reclaimKey,
+            }
+            addedAny = true
+          end
+        end
+      end
+    end
+    if addedAny then
+      if loot.gate() then
+        if #(loot.recoverableBagItems()) > 0 then
+          pendingRecoverNotify = nil
+          bagRecoverSeq = bagRecoverSeq + 1
+        else
+          pendingRecoverNotify = clock()
+        end
+      end
+      changed()
+    end
+    return addedAny
+  end
+
+  local function formatTimeLeftShort(rem)
+    if type(rem) ~= "number" or rem <= 0 then return nil end
+    local h = math.floor(rem / 3600)
+    local m = math.floor((rem % 3600) / 60)
+    if h > 0 then return ("%dh %dm"):format(h, m) end
+    return ("%dm"):format(math.max(1, m))
+  end
+
+  -- Eligible boss items currently in the player's bags from a recent kill (traded in from raid members, looted while
+  -- not master loot, or holding a live BoP raid trade window timer) that are not already queued or decided.
+  function loot.recoverableBagItems()
+    local raid, _, instLabel, instMap = scheduledRaid()
+    if not raid then return {} end
+    pruneRecoveryData()
+    if totalBagSlots() == 0 then return {} end
+
+    -- Index every item currently in the player's bags.
+    local bagSlots = {}
+    for bag = 0, bagCount() do
+      for slot = 1, getContainerNumSlots(bag) do
+        local info = getContainerSlotData(bag, slot)
+        if info and info.itemId then
+          bagSlots[info.itemId] = bagSlots[info.itemId] or {}
+          bagSlots[info.itemId][#bagSlots[info.itemId] + 1] = {
+            bag = bag,
+            slot = slot,
+            link = info.link,
+            itemId = info.itemId,
+            count = info.count or 1,
+          }
+        end
+      end
+    end
+
+    -- Subtract items already accounted for in active bagQueue or already awarded to the player in tonight's session.
+    local reserved = {}
+    local reservedRowKeys = {}
+    for _, e in ipairs(bagList()) do
+      if belongsToMe(e) and e.itemId then
+        if e.state == "pending" or e.state == "decided" then
+          reserved[e.itemId] = (reserved[e.itemId] or 0) + 1
+          if e.rowKey then reservedRowKeys[e.rowKey] = true end
+        elseif e.state == "traded" and e.tradeMeta and e.tradeMeta.selfWon then
+          reserved[e.itemId] = (reserved[e.itemId] or 0) + 1
+          if e.rowKey then reservedRowKeys[e.rowKey] = true end
+        end
+      end
+    end
+    local curSess = loot.findTonight(instLabel, instMap) or loot.current()
+    local myg, myn = myGuid(), myName()
+    if curSess and type(curSess.rows) == "table" then
+      for _, r in ipairs(curSess.rows) do
+        if r.item and not r.gone and not reservedRowKeys[r.k] and not loot.rowBelowThreshold(r) then
+          local wonByMe = (myg and r.winner and r.winner == myg) or (myn and r.wname and samePersonName(r.wname, myn))
+          if wonByMe then
+            reserved[r.item] = (reserved[r.item] or 0) + 1
+            reservedRowKeys[r.k] = true
+          end
+        end
+      end
+    end
+
+    local availByItem = {}
+    for itemId, slots in pairs(bagSlots) do
+      local skip = reserved[itemId] or 0
+      local list = {}
+      for i = skip + 1, #slots do list[#list + 1] = slots[i] end
+      if #list > 0 then availByItem[itemId] = list end
+    end
+
+    local t = now()
+    local minQ = loot.qualityMin()
+    local out = {}
+    local consumedSlots = {}
+    local dismissed = store().dismissedBag or {}
+
+    local function takeBagSlot(itemId, wantLink, isBoP)
+      local list = availByItem[itemId]
+      if not list then return nil end
+      -- Prefer exact link match, then any remaining slot for itemId, verifying BoP tradeability via tooltip when full tooltip exists.
+      for pass = 1, 2 do
+        for idx, sl in ipairs(list) do
+          local key = sl.bag .. ":" .. sl.slot
+          if not consumedSlots[key] and ((pass == 1 and wantLink and sl.link == wantLink) or pass == 2) then
+            if isBoP then
+              local hasTimer, remSecs, tipBoP = scanBagSlotTradeTimer(sl.bag, sl.slot)
+              if hasTimer == false and tipBoP ~= false then
+                -- Full bag tooltip confirms BoP with no trade window remaining: expired or permanently bound.
+                sl._expired = true
+              else
+                return sl, key, hasTimer, remSecs
+              end
+            else
+              return sl, key, nil, nil
+            end
+          end
+        end
+      end
+      return nil
+    end
+
+    -- Pass 1: tracked non-ML drops and raid-member trades currently in the player's bags.
+    for _, d in ipairs(store().recentDrops or {}) do
+      if belongsToMe(d) and d.inMyBags and not d.consumed and not d.dismissed
+          and sameKillInstance(d, instLabel, instMap) and d.itemId then
+        local q = d.quality
+        if type(q) ~= "number" or ns.unusable(q) then
+          local _, _, q2 = ns.getItemInfo(d.link or d.itemId)
+          if type(q2) == "number" and not ns.unusable(q2) then q = q2 end
+        end
+        -- Skip if reclaimRowKey already received an explicit ML decision.
+        local reclaimValid = true
+        if d.reclaimRowKey then
+          local rr = loot.row(d.reclaimRowKey)
+          if rr and (rr.decision or rr.gone or rr.inBags) then reclaimValid = false end
+        end
+        if reclaimValid and (q or 0) >= minQ and not loot.belowThreshold(q) then
+          local isBoP = d.isBoP == true
+          local sl, skey, hasTimer, remSecs = takeBagSlot(d.itemId, d.link, isBoP)
+          if sl then
+            local lootedAt = d.droppedAt or d.lootedAt or d.tradedAt or t
+            local timeLeft = nil
+            local expired = false
+            if isBoP then
+              if hasTimer == true and remSecs then
+                timeLeft = remSecs
+                lootedAt = t - math.max(0, BOP_WINDOW - remSecs)
+              else
+                timeLeft = math.max(0, lootedAt + BOP_WINDOW - t)
+              end
+              if timeLeft <= 0 then expired = true end
+            end
+            if not expired then
+              consumedSlots[skey] = true
+              local lnk = sl.link or d.link
+              local _, nm, q2, ic = itemInfo(lnk)
+              out[#out + 1] = {
+                id = d.id,
+                dropId = d.id,
+                itemId = d.itemId,
+                itemLink = lnk,
+                itemName = d.name or nm or ("Item " .. tostring(d.itemId)),
+                quality = q or q2,
+                icon = d.icon or ic,
+                boss = d.boss or "Boss",
+                enc = d.enc,
+                killId = d.killId,
+                isBoP = isBoP,
+                lootedAt = lootedAt,
+                timeLeft = timeLeft,
+                timeLeftText = formatTimeLeftShort(timeLeft),
+                tradedFrom = d.tradedFrom,
+                source = d.source,
+                bag = sl.bag,
+                slot = sl.slot,
+                reclaimRowKey = d.reclaimRowKey,
+              }
+            end
+          end
+        end
+      end
+    end
+
+    -- Pass 2: live bag-tooltip fallback for BoP items carrying a BIND_TRADE_TIME_REMAINING timer after a recent kill.
+    local kill = recentBossForInstance(BOP_WINDOW, instLabel, instMap)
+    if kill then
+      local itemIds = {}
+      for itemId in pairs(availByItem) do itemIds[#itemIds + 1] = itemId end
+      table.sort(itemIds)
+      for _, itemId in ipairs(itemIds) do
+        local list = availByItem[itemId]
+        for _, sl in ipairs(list) do
+          local skey = sl.bag .. ":" .. sl.slot
+          if not consumedSlots[skey] and not sl._expired then
+            local hasTimer, remSecs = scanBagSlotTradeTimer(sl.bag, sl.slot)
+            if hasTimer == true and (remSecs == nil or remSecs > 0) then
+              local disKey = kill.id .. ":" .. itemId .. ":" .. skey
+              if not dismissed[disKey] then
+                local _, nm, q, ic = itemInfo(sl.link)
+                if q == nil then
+                  local _, _, q2 = ns.getItemInfo(itemId)
+                  if type(q2) == "number" and not ns.unusable(q2) then q = q2 end
+                end
+                if (q or 0) >= minQ and not loot.belowThreshold(q) then
+                  consumedSlots[skey] = true
+                  local tl = remSecs or math.max(0, (kill.at or t) + BOP_WINDOW - t)
+                  if tl > 0 then
+                    out[#out + 1] = {
+                      id = "bag:" .. disKey,
+                      dismissKey = disKey,
+                      itemId = itemId,
+                      itemLink = sl.link,
+                      itemName = nm or ("Item " .. tostring(itemId)),
+                      quality = q,
+                      icon = ic,
+                      boss = kill.name or "Boss",
+                      enc = kill.enc,
+                      killId = kill.id,
+                      isBoP = true,
+                      lootedAt = remSecs and (t - math.max(0, BOP_WINDOW - remSecs)) or (kill.at or t),
+                      timeLeft = tl,
+                      timeLeftText = formatTimeLeftShort(tl),
+                      tradedFrom = nil,
+                      source = "bag-bop-timer",
+                      bag = sl.bag,
+                      slot = sl.slot,
+                    }
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+
+    return out
+  end
+
+  local function queueSingleCandidate(cand)
+    local s, sw = session() or loot.start(false)
+    if not s then return nil, sw end
+    loot.captureRole(s)
+    if cand.killId then
+      for _, k in ipairs(store().recentKills or {}) do
+        if k.id == cand.killId then
+          if k.countedInSession ~= s.id then
+            s.bosses = (s.bosses or 0) + 1
+            k.countedInSession = s.id
+          end
+          break
+        end
+      end
+    end
+    local r
+    if cand.reclaimRowKey then
+      local rr = loot.row(cand.reclaimRowKey, s)
+      if rr and not rr.gone and not rr.decision and not rr.inBags then
+        r = rr
+        r.winner, r.wname, r.method, r.roll = nil, nil, nil, nil
+        r.ed = math.max(now(), r.at or 0)
+        if cand.itemLink and not r.link then r.link = cand.itemLink end
+      end
+    end
+    if not r then
+      local err
+      r, err = loot.addRow({
+        item = cand.itemId,
+        name = cand.itemName,
+        quality = cand.quality,
+        icon = cand.icon,
+        link = cand.itemLink,
+        boss = cand.boss,
+        enc = cand.enc,
+      })
+      if not r then return nil, err or "row" end
+      s.seen = s.seen or {}
+      local base = (cand.boss or "") .. ":" .. cand.itemId
+      local idx = 1
+      while s.seen[base .. ":" .. idx] do idx = idx + 1 end
+      s.seen[base .. ":" .. idx] = r.k
+    end
+    local entry = {
+      id = ns.randomHex(8),
+      rowKey = r.k,
+      sessionId = s.id,
+      ownerGuid = myGuid(),
+      itemLink = cand.itemLink or r.link,
+      itemId = cand.itemId,
+      itemName = cand.itemName or r.name,
+      texture = cand.icon or r.icon,
+      icon = cand.icon or r.icon,
+      quality = cand.quality or r.quality,
+      bossName = cand.boss or r.boss or "Loot",
+      lootedAt = cand.lootedAt or now(),
+      isBoP = cand.isBoP and true or false,
+      state = "pending",
+      recipientName = nil,
+      recipientClass = nil,
+      destinationKind = nil,
+      decisionLabel = nil,
+      tradeMeta = { recovered = true, tradedFrom = cand.tradedFrom, source = cand.source },
+      seenInBags = true,
+    }
+    bagList()[#bagList() + 1] = entry
+    r.inBags = true
+    r.bagEntryId = entry.id
+    r.looted = true
+    if entry.itemLink and not r.link then r.link = entry.itemLink end
+    if cand.dropId then
+      for _, d in ipairs(store().recentDrops or {}) do
+        if d.id == cand.dropId then
+          d.consumed = true
+          d.rowKey = r.k
+          d.bagEntryId = entry.id
+          break
+        end
+      end
+    end
+    return entry, r
+  end
+
+  -- Move a single recoverable bag item into the Master Looter's in-bag loot queue (identical to "Loot to me").
+  function loot.queueBagItem(candId)
+    local ok, why = loot.gate()
+    if not ok then return nil, why end
+    local cands = loot.recoverableBagItems()
+    local target
+    for _, c in ipairs(cands) do
+      if c.id == candId then target = c break end
+    end
+    if not target then return nil, "missing" end
+    local entry, r = queueSingleCandidate(target)
+    if not entry then return nil, r end
+    if ns.ml and ns.ml.hello then ns.ml.hello() end
+    changed()
+    return entry, r
+  end
+
+  -- Move all recoverable boss items currently in bags into the Master Looter's in-bag loot queue ("Loot all to myself").
+  function loot.queueAllBagItems()
+    local ok, why = loot.gate()
+    if not ok then return 0, why end
+    local cands = loot.recoverableBagItems()
+    local added = {}
+    for _, c in ipairs(cands) do
+      local entry = queueSingleCandidate(c)
+      if entry then added[#added + 1] = entry end
+    end
+    if #added > 0 then
+      if ns.ml and ns.ml.hello then ns.ml.hello() end
+      changed()
+    end
+    return #added, added
+  end
+
+  function loot.dismissBagCandidate(candId)
+    if not candId then return false end
+    local found = false
+    for _, d in ipairs(store().recentDrops or {}) do
+      if d.id == candId and belongsToMe(d) then
+        d.dismissed = true
+        found = true
+        break
+      end
+    end
+    if not found then
+      local disKey = type(candId) == "string" and candId:match("^bag:(.+)$") or nil
+      if disKey then
+        store().dismissedBag[disKey] = now()
+        found = true
+      end
+    end
+    if found then changed() end
+    return found
+  end
+
+  function loot.bagRecoverSeq() return bagRecoverSeq end
+
+  onLootMethodChangedForRecovery = function()
+    local nowGate = (loot.gate() == true)
+    local transitioned = (nowGate ~= lastGateOk)
+    local bumped = false
+    if nowGate then
+      if transitioned then
+        loot.syncPlace()
+        -- If a boss was already killed in this raid instance while not Master Loot, start/resume tonight's session now
+        -- and count that kill so switching to Master Loot fully initializes the raid session.
+        local kill = recentBossForInstance(BOP_WINDOW)
+        if kill and not kill.countedInSession then
+          local s = session() or loot.start(false)
+          if s then
+            loot.captureRole(s)
+            s.bosses = (s.bosses or 0) + 1
+            kill.countedInSession = s.id
+            bumped = true
+          end
+        end
+      end
+      if ns.ml and ns.ml.hello then ns.ml.hello() end
+      if ns.feed and ns.feed.section and not ns.feed.section("wishlists")
+          and (not ns.feed.pending or ns.feed.pending() == 0)
+          and ns.relay and ns.relay.requestFeed then
+        ns.relay.requestFeed()
+      end
+      if not lastGateOk and #(loot.recoverableBagItems()) > 0 then
+        bagRecoverSeq = bagRecoverSeq + 1
+        bumped = true
+      end
+    elseif transitioned then
+      loot.syncPlace()
+    end
+    lastGateOk = nowGate
+    return bumped
+  end
+
   ns.on("TRADE_SHOW", function()
     local partner, npcGuid = readTradePartner()
     tradeState = {
@@ -2418,8 +3381,12 @@ do
       partnerName = partner,
       partnerKey = partner and fullNameKey(partner) or nil,
       partnerGuid = npcGuid,
+      partnerInGroup = isGroupPartner(partner, npcGuid),
       slotted = {},
       manualSlotted = {},
+      incoming = {},
+      preIncomingCounts = {},
+      incomingDone = false,
       playerAccepted = false,
       targetAccepted = false,
       bothAccepted = false,
@@ -2429,19 +3396,22 @@ do
       preTradeCounts = {},
     }
     pendingBagVerify = nil
+    pendingIncomingVerify = nil
     if markSeenInBags then markSeenInBags() end
     local placed = (partner or npcGuid) and autoSlotForPartner(partner, npcGuid) or 0
     if placed == 0 and C_Timer and C_Timer.After then
       local curTrade = tradeState
       C_Timer.After(0.05, function()
-        if tradeState ~= curTrade or not tradeState.open or #tradeState.slotted > 0 then return end
+        if tradeState ~= curTrade or not tradeState.open then return end
         local p2, g2 = readTradePartner()
         if p2 then
           tradeState.partnerName = p2
           tradeState.partnerKey = fullNameKey(p2)
         end
         if g2 and not tradeState.partnerGuid then tradeState.partnerGuid = g2 end
-        if (tradeState.partnerName or tradeState.partnerGuid) and autoSlotForPartner(tradeState.partnerName, tradeState.partnerGuid) > 0 then
+        tradeState.partnerInGroup = isGroupPartner(tradeState.partnerName, tradeState.partnerGuid)
+        if #tradeState.slotted == 0 and (tradeState.partnerName or tradeState.partnerGuid)
+            and autoSlotForPartner(tradeState.partnerName, tradeState.partnerGuid) > 0 then
           changed()
         end
       end)
@@ -2454,9 +3424,15 @@ do
     snapshotTradePlayerItems()
   end)
 
+  ns.on("TRADE_TARGET_ITEM_CHANGED", function()
+    if not tradeState.open then return end
+    snapshotTradeTargetItems()
+  end)
+
   ns.on("TRADE_ACCEPT_UPDATE", function(playerAccepted, targetAccepted)
     if not tradeState.open then return end
     snapshotTradePlayerItems()
+    snapshotTradeTargetItems()
     local pa = (not ns.unusable(playerAccepted)) and (playerAccepted == 1 or playerAccepted == true) or false
     local ta = (not ns.unusable(targetAccepted)) and (targetAccepted == 1 or targetAccepted == true) or false
     tradeState.playerAccepted = pa
@@ -2468,7 +3444,9 @@ do
     tradeState.cancelled = true
     tradeState.statusText = nil
     tradeState.manualSlotted = {}
+    tradeState.incoming = {}
     pendingBagVerify = nil
+    pendingIncomingVerify = nil
     changed()
   end)
 
@@ -2485,6 +3463,19 @@ do
       local slotted = (#comb > 0 and comb)
         or (pendingBagVerify and pendingBagVerify.slotted)
       local partner = tradeState.partnerName or (pendingBagVerify and pendingBagVerify.partnerName)
+      if not tradeState.incomingDone then
+        local inc = (#tradeState.incoming > 0 and tradeState.incoming)
+          or (pendingIncomingVerify and pendingIncomingVerify.incoming)
+        local incPartner = tradeState.partnerName or (pendingIncomingVerify and pendingIncomingVerify.partnerName)
+        local incGuid = tradeState.partnerGuid or (pendingIncomingVerify and pendingIncomingVerify.partnerGuid)
+        local incInGroup = tradeState.partnerInGroup or (pendingIncomingVerify and pendingIncomingVerify.partnerInGroup)
+        if inc and #inc > 0 then
+          tradeState.incomingDone = true
+          tradeState.incoming = {}
+          pendingIncomingVerify = nil
+          finalizeIncomingTrade(inc, incPartner, incGuid, incInGroup)
+        end
+      end
       if slotted and #slotted > 0 then
         finalizeSlottedTrade(slotted, partner)
       else
@@ -2494,7 +3485,9 @@ do
       tradeState.cancelled = true
       tradeState.statusText = nil
       tradeState.manualSlotted = {}
+      tradeState.incoming = {}
       pendingBagVerify = nil
+      pendingIncomingVerify = nil
       changed()
     end
   end)
@@ -2502,16 +3495,39 @@ do
   ns.on("TRADE_CLOSED", function()
     if not tradeState.open then return end
     snapshotTradePlayerItems()
+    snapshotTradeTargetItems()
     tradeState.open = false
     local slotted = combinedTradeSlotted()
+    local incoming = tradeState.incoming
     local partner = tradeState.partnerName
+    local partnerGuid = tradeState.partnerGuid
+    local partnerInGroup = tradeState.partnerInGroup
     if tradeState.cancelled then
       tradeState.slotted = {}
       tradeState.manualSlotted = {}
+      tradeState.incoming = {}
       tradeState.statusText = nil
       pendingBagVerify = nil
+      pendingIncomingVerify = nil
       changed()
       return
+    end
+    if not tradeState.incomingDone and incoming and #incoming > 0 then
+      if tradeState.completed or tradeState.bothAccepted or itemsEnteredBags(incoming, tradeState.preIncomingCounts) then
+        tradeState.incomingDone = true
+        tradeState.incoming = {}
+        finalizeIncomingTrade(incoming, partner, partnerGuid, partnerInGroup)
+      else
+        pendingIncomingVerify = {
+          incoming = incoming,
+          preCounts = tradeState.preIncomingCounts,
+          partnerName = partner,
+          partnerGuid = partnerGuid,
+          partnerInGroup = partnerInGroup,
+          at = clock(),
+        }
+        tradeState.incoming = {}
+      end
     end
     if tradeState.completed or tradeState.bothAccepted then
       tradeState.statusText = nil
@@ -2566,6 +3582,28 @@ do
 
   local function onBagUpdate()
     checkPendingSelfFromBags()
+    if pendingIncomingVerify and not tradeState.cancelled then
+      if clock() - (pendingIncomingVerify.at or 0) <= 3 then
+        if itemsEnteredBags(pendingIncomingVerify.incoming, pendingIncomingVerify.preCounts) then
+          local piv = pendingIncomingVerify
+          pendingIncomingVerify = nil
+          finalizeIncomingTrade(piv.incoming, piv.partnerName, piv.partnerGuid, piv.partnerInGroup)
+        end
+      else
+        pendingIncomingVerify = nil
+      end
+    end
+    if pendingRecoverNotify then
+      if clock() - pendingRecoverNotify <= 5 then
+        if loot.gate() and #(loot.recoverableBagItems()) > 0 then
+          pendingRecoverNotify = nil
+          bagRecoverSeq = bagRecoverSeq + 1
+          changed()
+        end
+      else
+        pendingRecoverNotify = nil
+      end
+    end
     if pendingBagVerify and not tradeState.cancelled then
       if clock() - (pendingBagVerify.at or 0) <= 3 then
         if itemsLeftBags(pendingBagVerify.slotted, pendingBagVerify.preTradeCounts) then
@@ -2583,6 +3621,8 @@ do
   ns.on("BAG_UPDATE_DELAYED", onBagUpdate)
   ns.on("BAG_UPDATE", onBagUpdate)
   ns.on("PLAYER_ENTERING_WORLD", function()
+    lastGateOk = (loot.gate() == true)
+    pruneRecoveryData()
     markSeenInBags()
     reconcileBagQueue()
   end)

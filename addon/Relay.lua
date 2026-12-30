@@ -31,6 +31,8 @@ local bulkq = {}            -- queued bulk transfers { target, kind, payload }
 local bulkActive = false
 local budget, lastTick = RATE, nil
 local lastBeacon, asked, askPending = -1e9, {}, false
+local lastFeedReq = -1e9
+local FEED_REQ_COOLDOWN = 30
 local ticker
 local RETRY = { 60, 120, 300, 600, 900 } -- seconds to the next try after 1, 2, 3, 4, 5+ failed tries
 local INFLIGHT = 90         -- seconds to wait for a relay's OK
@@ -186,19 +188,37 @@ function relay.beacon(force)
 end
 
 -- After a 2-8 s random wait, ask the best relay for the guild sections we lack.
-local function ask()
+local function ask(forceMissing)
   if askPending or ns.feed.uploaderHere() or not ns.feed.available() then return end
   askPending = true
   C_Timer.After(2 + math.random() * 6, function()
     askPending = false
     local p = relay.peers()[1]
-    if not p or p.rev == ns.feed.combinedRev() or p.t < ns.feed.guildT() then return end
+    if not p or p.rev == ns.feed.combinedRev() or (not forceMissing and p.t < ns.feed.guildT()) then return end
     if asked[p.name] and asked[p.name] == p.rev then return end
     asked[p.name] = p.rev
     local have = {}
     for _, s in ipairs(ns.feed.guildSections()) do have[#have + 1] = s.name .. "." .. s.rev end
     send("REQ " .. (#have > 0 and table.concat(have, ",") or "-"), "WHISPER", p.name)
   end)
+end
+
+-- Ask a guild relay for missing guild feed sections (e.g. wishlists when switching to master loot).
+-- No-op when this PC runs the uploader; throttled so repeated loot-method/roster events never spam.
+function relay.requestFeed()
+  if ns.feed.uploaderHere() or not ns.feed.available() or not (IsInGuild and IsInGuild()) then return false end
+  local t = clock()
+  if t - lastFeedReq < FEED_REQ_COOLDOWN then return false end
+  local p = relay.peers()[1]
+  if p then
+    if p.rev == ns.feed.combinedRev() then return false end
+    lastFeedReq = t
+    asked[p.name] = nil
+    ask(true)
+    return true
+  end
+  lastFeedReq = t
+  return relay.askWho("ml")
 end
 
 -- Relay side: the guild sections the asker lacks, one bulk transfer each.

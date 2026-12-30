@@ -159,28 +159,60 @@ end
 
 local function drawBagBanner(c, bw)
   local bc = api("loot", "bagCounts")
-  if not (bc and (bc.total or 0) > 0) then return 0 end
-  local total, nDec, nTrd = bc.total or 0, bc.pending or 0, bc.decided or 0
+  local rec = api("loot", "recoverableBagItems") or {}
+  local total, nDec, nTrd = (bc and bc.total) or 0, (bc and bc.pending) or 0, (bc and bc.decided) or 0
+  if total == 0 and #rec == 0 then return 0 end
   local cmd = (ns.cmd or ("/" .. ADDON:lower())) .. " loot"
   local h = 34
   c:box("bagBanner", 0, 0, bw, h, "infoBg", "edge", { sub = -6 })
   c:icon("bagBannerIc", 10, 9, 16, K.TEX.bag)
-  local _, btnW = c:button("bagBannerBtn", bw - 8, 0, "Open loot queue", {
-    variant = "pri",
-    sm = true,
-    right = true,
-    mid = h,
-    onClick = function()
-      if UI.showBagQueue then UI.showBagQueue(nDec > 0 and "decide" or "trade") end
-    end,
-  })
-  local msg = ("%s in your bags · %d to decide · %d ready to trade · or type %s"):format(K.plural(total, "item"), nDec, nTrd, cmd)
-  c:text("bagBannerText", msg, 34, 0, { size = 12, color = "ink2", mid = h, w = math.max(80, bw - 8 - btnW - 10 - 34) })
+  if total > 0 then
+    local _, btnW = c:button("bagBannerBtn", bw - 8, 0, "Open loot queue", {
+      variant = "pri",
+      sm = true,
+      right = true,
+      mid = h,
+      onClick = function()
+        if UI.showBagQueue then UI.showBagQueue((nDec > 0 or #rec > 0) and "decide" or "trade") end
+      end,
+    })
+    local msg
+    if #rec > 0 then
+      msg = ("%s in your bags · %d to decide · %d ready to trade · %d more to add"):format(K.plural(total, "item"), nDec, nTrd, #rec)
+    else
+      msg = ("%s in your bags · %d to decide · %d ready to trade · or type %s"):format(K.plural(total, "item"), nDec, nTrd, cmd)
+    end
+    c:text("bagBannerText", msg, 34, 0, { size = 12, color = "ink2", mid = h, w = math.max(80, bw - 8 - btnW - 10 - 34) })
+  else
+    local gateOk = api("loot", "gate") == true
+    local bossName = rec[1] and rec[1].boss or "boss"
+    for i = 2, #rec do
+      if rec[i].boss ~= bossName then bossName = "recent bosses" break end
+    end
+    local _, btnW = c:button("bagBannerBtn", bw - 8, 0, gateOk and "Add to loot queue" or "Open loot queue", {
+      variant = gateOk and "pri" or "ghost",
+      sm = true,
+      right = true,
+      mid = h,
+      onClick = function()
+        if gateOk then api("loot", "queueAllBagItems") end
+        if UI.showBagQueue then UI.showBagQueue("decide") end
+      end,
+    })
+    local msg = gateOk
+      and ("%s from %s in your bags · add to distribute"):format(K.plural(#rec, "boss item"), bossName)
+      or ("%s from %s in your bags · switch to Master Loot"):format(K.plural(#rec, "boss item"), bossName)
+    c:text("bagBannerText", msg, 34, 0, { size = 12, color = "ink2", mid = h, w = math.max(80, bw - 8 - btnW - 10 - 34) })
+  end
   return h + 8
 end
 
 local function drawRaid(c, st, bw, bh)
   local y0 = drawBagBanner(c, bw)
+  if K.missingWishlistsInRaid() then
+    local _, wh = c:banner("wlWarn", 0, y0, bw, "warn", K.MISSING_WISHLIST_WARN, nil)
+    y0 = y0 + wh + 8
+  end
   local s = session()
   if not s then
     -- Recording is automatic: no Start button. It begins at the first boss kill in a raid instance, and "Add an item"

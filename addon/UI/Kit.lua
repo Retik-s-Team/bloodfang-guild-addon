@@ -351,6 +351,12 @@ function K.feedAvailable()
   if v == nil then return ns.sitePubKey ~= nil and ns.sitePubKey ~= "" end
   return v
 end
+K.MISSING_WISHLIST_WARN = "No wishlist data. /reload to load it"
+function K.missingWishlistsInRaid()
+  local s = api("loot", "current")
+  if not (s and api("loot", "isRecording", s)) then return false end
+  return api("ml", "wishlists") == nil
+end
 
 -- ---------------------------------------------------------------- composites (regions on a canvas frame)
 local Comp = {}
