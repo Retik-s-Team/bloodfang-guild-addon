@@ -3044,14 +3044,14 @@ def r33_change_decided_before_given(label):
 
 
 def r33_announce_single_and_early_close(label):
-    # 1. Initial single-player wishlist award posts exactly one raid-chat line (rank 1, only one listed, no roll).
+    # 1. Initial single-player wishlist award posts exactly one raid-chat line (rank 1).
     lua, ns, ks = rt(label)
     chat(lua)
     ok = list(ev(lua, "function(ns, k) return ns.ml.rankStart(k) end", ns, ks[F.STAFF]))
     check(ok == [True, "single"], label, "R33 initial single award ok", ok)
     lines = chat(lua)
     check(len(lines) == 1 and lines[0].startswith("RAID|") and "[Staff of Dominance]" in lines[0]
-          and lines[0].endswith(" goes to Testspark (rank 1, only one listed, no roll)."),
+          and lines[0].endswith(" goes to Testspark (rank 1)."),
           label, "R33 initial single award announces once", lines)
 
     # 2. Later-rank single award after earlier ranks all passed posts "everyone passed" then the single-award line once.
@@ -3073,7 +3073,7 @@ def r33_announce_single_and_early_close(label):
           and lines[0].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[0]
           and lines[0].endswith(" rank 1: everyone passed. Rank 2 is next.")
           and lines[1].startswith("RAID|") and "[Dragon's Blood Cape]" in lines[1]
-          and lines[1].endswith(" goes to Testcurse (rank 2, only one listed, no roll)."),
+          and lines[1].endswith(" goes to Testcurse (rank 2)."),
           label, "R33 later-rank single award after earlier rank passed", lines)
     r = row(lua, ns, k)
     check((r["decision"], r["wname"], r["rank"], r["tied"], r.get("roll")) == ("rank-roll", "Testcurse", 2, 1, None),

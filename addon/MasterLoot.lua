@@ -1188,7 +1188,7 @@ local function nextRank(k)
     local x = top.raiders[1]
     local itemStr = rowItemText(k)
     apply(k, { decision = "rank-roll", name = x.name, rank = top.rank, copy = x.copy, tied = 1 })
-    chat(("%s goes to %s (rank %d, only one listed, no roll)."):format(itemStr, x.name, top.rank))
+    chat(("%s goes to %s (rank %d)."):format(itemStr, x.name, top.rank))
     return true, "single"
   end
   open(k, "R", namesOf(top.raiders), { rank = top.rank, tied = #top.raiders })
